@@ -18,7 +18,8 @@
     <TickerPanel 
       v-model:activeTab="activeTab" 
       :ticker="ticker" 
-      balance="1000.012344" 
+      :balance="balance"
+      :bePrice="bePrice"
     />
     
     <!-- Stats Table -->
@@ -62,6 +63,7 @@ const ticker = ref<TickerData>({
 
 const stats = ref<StatData[]>([])
 const orders = ref<OrderData[]>([])
+const balance = ref('0.00')
 
 const loadData = async () => {
   try {
@@ -69,6 +71,7 @@ const loadData = async () => {
     ticker.value = await provider.getTicker(pair)
     stats.value = await provider.getStats(pair, activeTimeFilter.value)
     orders.value = await provider.getOrders(pair)
+    balance.value = await provider.getBalance('USDT')
   } catch (err) {
     console.error('Failed to load API data:', err)
   }
@@ -91,6 +94,11 @@ const avgBuyPrice = computed(() => {
 const avgSellPrice = computed(() => {
   const stat = stats.value.find(s => s.type === OrderSide.SELL)
   return stat ? parseFloat(stat.avgPrice) : 0
+})
+
+const bePrice = computed(() => {
+  const stat = stats.value.find(s => s.type === OrderSide.BUY)
+  return stat?.bePrice || '0.00'
 })
 </script>
 

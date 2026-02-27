@@ -2,12 +2,12 @@
   <div class="mt-4 mb-2 overflow-hidden">
     <table class="w-full text-xs text-left">
       <thead>
-        <tr class="text-text-secondary">
-          <th class="font-normal pb-2 text-left">type</th>
-          <th class="font-normal pb-2 text-right pr-[1.2rem]">count</th>
-          <th class="font-normal pb-2 text-right truncate pr-[1.5rem]">~buy/sell (USD)</th>
-          <th class="font-normal pb-2 text-right pr-[0.8rem]">amount (USD)</th>
-          <th class="font-normal pb-2 text-right">profit (USD)</th>
+        <tr class="text-text-secondary cursor-help">
+          <th class="font-normal pb-2 text-left" title="Order direction: Buy or Sell">type</th>
+          <th class="font-normal pb-2 text-right pr-[1.2rem]" title="Total trades executed (total coin quantity acquired/disposed)">count</th>
+          <th class="font-normal pb-2 text-right truncate pr-[1.5rem]" title="Volume-weighted average price (USD)">~buy/sell (USD)</th>
+          <th class="font-normal pb-2 text-right pr-[0.8rem]" title="Total USD spent on buys or received on sells">amount (USD)</th>
+          <th class="font-normal pb-2 text-right" title="Unrealized PnL (potential) for Buy / Realized PnL (actual) for Sell">profit (USD)</th>
         </tr>
       </thead>
       <tbody>

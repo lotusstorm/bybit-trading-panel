@@ -16,6 +16,7 @@ export interface StatData {
     avgPrice: string;
     amount: string;
     profit: string;
+    bePrice?: string;
 }
 
 export interface OrderData {
@@ -74,6 +75,11 @@ export interface ITradingProvider {
      * Fetches raw executed trades for a specific pair and timeframe
      */
     getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]>;
+
+    /**
+     * Fetches user balance for a specific asset
+     */
+    getBalance(asset: string): Promise<string>;
 
     /**
      * Cancels all orders for a pair

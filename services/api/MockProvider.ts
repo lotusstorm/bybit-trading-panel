@@ -77,6 +77,11 @@ export class MockProvider implements ITradingProvider {
         return true;
     }
 
+    async getBalance(asset: string): Promise<string> {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return '1000.012344';
+    }
+
     async cancelAllOrders(pair: string): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 300));
         this.mockOrders = [];

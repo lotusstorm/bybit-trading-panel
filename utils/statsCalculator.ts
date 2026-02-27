@@ -52,9 +52,16 @@ export function calculateStats(trades: TradeData[], currentPrice: number): StatD
         ? (currentPrice - avgBuyPrice) * remainingCoins
         : 0;
 
+    // Calculate Break-Even Price (BE Price)
+    // Formula: (Total Buy Amount - Total Sell Amount) / (Total Buy Coins - Total Sell Coins)
+    const netAmount = buyAmount - sellAmount;
+    const netCoins = buyCoins - sellCoins;
+    const bePrice = netCoins > 0 ? (netAmount / netCoins) : 0;
+
     // Format Helpers
     const formatMoney = (val: number) => val.toFixed(2);
     const formatCoins = (val: number) => Number.isInteger(val) ? val.toString() : val.toFixed(4);
+    const formatBEPrice = (val: number) => val > 0 ? val.toFixed(2) : '0.00';
     const formatProfit = (val: number, isRealized: boolean) => {
         const prefix = val > 0 ? '+' : '';
         const formatted = `${prefix}${formatMoney(val)}`;
@@ -68,7 +75,8 @@ export function calculateStats(trades: TradeData[], currentPrice: number): StatD
             coins: Number(formatCoins(buyCoins)),
             avgPrice: formatMoney(avgBuyPrice),
             amount: formatMoney(buyAmount),
-            profit: formatProfit(unrealizedProfit, false)
+            profit: formatProfit(unrealizedProfit, false),
+            bePrice: formatBEPrice(bePrice)
         },
         {
             type: OrderSide.SELL,

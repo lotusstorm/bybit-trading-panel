@@ -9,6 +9,7 @@
         {{ ticker.price }}
       </span>
       <span class="text-white text-[9px] font-bold">≈{{ ticker.priceUsd }} USD</span>
+      <span class="text-text-secondary text-[8px] mt-0.5">BE Price: <span class="text-white font-bold">{{ bePrice }}</span></span>
     </div>
     
     <!-- Статистика за 24 часа -->
@@ -67,7 +68,8 @@ const props = defineProps<{
     high24h: string,
     low24h: string,
   },
-  balance: string
+  balance: string,
+  bePrice: string
 }>()
 
 const emit = defineEmits<{
