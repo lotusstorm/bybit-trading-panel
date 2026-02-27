@@ -1,7 +1,9 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { checkAuth } from '~/server/utils/jwt';
 import { calculateStats } from '~/utils/statsCalculator';
 
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
     const query = getQuery(event);
     const symbol = (query.symbol as string) || 'SOLUSDT';
 

@@ -1,6 +1,8 @@
 import { useBybitClient } from "~/server/utils/bybit";
+import { checkAuth } from '~/server/utils/jwt';
 
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
     const body = await readBody(event);
     const { orderId, symbol } = body;
 

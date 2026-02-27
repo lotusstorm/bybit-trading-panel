@@ -8,7 +8,8 @@ export default defineNuxtConfig({
     '@pinia/nuxt',
     'nuxt-lucide-icons',
     '@nuxt/eslint',
-    '@nuxt/image'
+    '@nuxt/image',
+    '@vueuse/nuxt'
   ],
 
   css: ['~/assets/css/main.css'],
@@ -29,6 +30,8 @@ export default defineNuxtConfig({
     bybitApiKey: process.env.BYBIT_API_KEY,
     bybitApiSecret: process.env.BYBIT_API_SECRET,
     bybitTestnet: process.env.BYBIT_TESTNET === 'true',
+    jwtSecret: process.env.JWT_SECRET || 'super-secret-master-key-change-it',
+    masterPassword: process.env.MASTER_PASSWORD || 'trading-panel-admin-2026',
     // Public keys (client & server)
     public: {
       // Add any public config here if needed

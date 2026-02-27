@@ -1,9 +1,11 @@
 import { useBybitClient } from "~/server/utils/bybit";
+import { checkAuth } from '~/server/utils/jwt';
 
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
     const query = getQuery(event);
     const symbol = (query.symbol as string) || 'SOLUSDT';
-
+    console.log(`[Nitro] Fetching ticker for symbol: ${symbol}`);
     const client = useBybitClient();
 
     try {
@@ -13,11 +15,14 @@ export default defineEventHandler(async (event) => {
         });
 
         if (response.retCode !== 0) {
+            console.error(`[Nitro] Bybit error fetching ticker: ${response.retCode} - ${response.retMsg}`);
             throw createError({
                 statusCode: 400,
                 statusMessage: response.retMsg,
             });
         }
+
+        console.log(`[Nitro] Successfully fetched ticker for ${symbol}`);
 
         const data = response.result.list[0];
         if (!data) {

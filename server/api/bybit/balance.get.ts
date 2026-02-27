@@ -1,9 +1,11 @@
 import { useBybitClient } from '../../utils/bybit';
+import { checkAuth } from '~/server/utils/jwt';
 
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
     const query = getQuery(event);
     const coin = (query.coin as string) || 'USDT';
-
+    console.log(`[Nitro] Fetching balance for coin: ${coin}`);
     const client = useBybitClient();
 
     try {
@@ -13,12 +15,15 @@ export default defineEventHandler(async (event) => {
         });
 
         if (response.retCode !== 0) {
+            console.error(`[Nitro] Bybit error fetching balance: ${response.retCode} - ${response.retMsg}`);
             // Fallback or specific error handling can go here
             throw createError({
                 statusCode: 400,
                 statusMessage: response.retMsg,
             });
         }
+
+        console.log(`[Nitro] Successfully fetched balance for ${coin}`);
 
         const account = response.result.list[0];
         const asset = account?.coin.find((c: any) => c.coin === coin);

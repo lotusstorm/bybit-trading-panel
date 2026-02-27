@@ -10,9 +10,12 @@ export const useBybitClient = () => {
         });
     }
 
-    return new RestClientV5({
+    const clientConfig: any = {
         key: config.bybitApiKey,
         secret: config.bybitApiSecret,
         testnet: config.bybitTestnet,
-    });
+        demoTrading: false,
+    };
+
+    return new RestClientV5(clientConfig);
 };

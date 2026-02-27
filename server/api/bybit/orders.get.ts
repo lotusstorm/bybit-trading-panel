@@ -1,10 +1,12 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { checkAuth } from '~/server/utils/jwt';
 import { OrderSide } from '~/utils/constants';
 
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
     const query = getQuery(event);
     const symbol = (query.symbol as string) || 'SOLUSDT';
-
+    console.log(`[Nitro] Fetching orders for symbol: ${symbol}`);
     const client = useBybitClient();
 
     try {
@@ -16,11 +18,14 @@ export default defineEventHandler(async (event) => {
         });
 
         if (response.retCode !== 0) {
+            console.error(`[Nitro] Bybit error fetching orders: ${response.retCode} - ${response.retMsg}`);
             throw createError({
                 statusCode: 400,
                 statusMessage: response.retMsg,
             });
         }
+
+        console.log(`[Nitro] Successfully fetched ${response.result.list.length} orders`);
 
         // Filter for truly "active" orders (New, PartiallyFilled)
         const activeStatuses = ['New', 'PartiallyFilled'];
