@@ -30,6 +30,8 @@
       :orders="orders" 
       :avgBuyPrice="avgBuyPrice" 
       :avgSellPrice="avgSellPrice" 
+      :activeTab="activeTab"
+      :netCoins="netCoins"
     />
   </div>
 </template>
@@ -99,6 +101,14 @@ const avgSellPrice = computed(() => {
 const bePrice = computed(() => {
   const stat = stats.value.find(s => s.type === OrderSide.BUY)
   return stat?.bePrice || '0.00'
+})
+
+const netCoins = computed(() => {
+  const buyStat = stats.value.find(s => s.type === OrderSide.BUY)
+  const sellStat = stats.value.find(s => s.type === OrderSide.SELL)
+  const totalBought = buyStat?.coins || 0
+  const totalSold = sellStat?.coins || 0
+  return Math.max(0, totalBought - totalSold)
 })
 </script>
 

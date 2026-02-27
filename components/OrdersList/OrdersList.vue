@@ -1,7 +1,14 @@
 <template>
   <div class="mt-2 pb-6">
-    <!-- Кнопка Cancel All -->
-    <div class="flex justify-end mb-2">
+    <!-- Кнопка Cancel All & Toggle Filter -->
+    <div class="flex justify-between items-center mb-2 gap-2">
+      <button 
+        @click="showAll = !showAll"
+        class="text-[10px] uppercase px-2 py-1 rounded-[3px] border transition-colors"
+        :class="showAll ? 'bg-bg-dark border-text-secondary text-text-secondary' : 'bg-[#1a1a1a] border-[#2a2a2a] text-white'"
+      >
+        {{ showAll ? 'Show Matching' : 'Show All' }}
+      </button>
       <button class="bg-brand-red text-white text-[10px] uppercase transition-opacity px-2 py-1 rounded-[3px]">
         Cancel All
       </button>
@@ -10,7 +17,7 @@
     <!-- Карточки списка ордеров -->
     <div class="flex flex-col gap-[2px]">
       <div 
-        v-for="order in orders" 
+        v-for="order in filteredOrders" 
         :key="order.id" 
         class="flex items-stretch border h-[26px]"
         :class="order.type === OrderSide.SELL ? 'border-brand-red' : 'border-brand-green'"
@@ -99,8 +106,35 @@ const props = defineProps<{
     estProfit: string
   }>,
   avgBuyPrice: number,
-  avgSellPrice: number
+  avgSellPrice: number,
+  activeTab: OrderSide,
+  netCoins: number
 }>()
+
+const showAll = ref(false)
+
+const filteredOrders = computed(() => {
+  // 1. Сначала фильтруем по текущему типу (BUY/SELL)
+  const typedOrders = props.orders.filter(o => o.type === props.activeTab)
+  
+  // 2. Если включено "Show All", возвращаем все ордера этого типа
+  if (showAll.value) return typedOrders
+  
+  // 3. Если "Show Matching", фильтруем только те, что покрывают netCoins
+  //    Примечание: Ожидаемое поведение - фильтруем SELL ордера по netCoins (Long позиция)
+  //    или BUY ордера (если когда-нибудь будет расчет для Short - пока берем симметрично)
+  let accumulatedCoins = 0
+  const result = []
+  
+  for (const order of typedOrders) {
+    result.push(order)
+    accumulatedCoins += parseFloat(order.qty) || 0
+    if (accumulatedCoins >= props.netCoins) break
+  }
+  
+  // Если netCoins = 0, а мы на соответствующей вкладке, то список будет пуст по умолчанию
+  return result
+})
 
 // Храним оригинальные значения для отмены изменений
 const originalOrders = ref(new Map<string, { price: string, qty: string }>())

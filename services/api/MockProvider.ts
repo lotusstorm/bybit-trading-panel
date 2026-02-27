@@ -16,7 +16,20 @@ export class MockProvider implements ITradingProvider {
         { id: '1', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
         { id: '2', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
         { id: '3', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
-        { id: '4', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' }
+        { id: '4', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '5', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '6', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '7', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '8', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '9', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '10', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '11', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '12', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '13', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '14', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '15', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '16', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '17', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' }
     ];
 
     private mockTrades: TradeData[] = [

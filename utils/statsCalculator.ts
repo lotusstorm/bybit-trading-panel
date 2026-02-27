@@ -72,7 +72,7 @@ export function calculateStats(trades: TradeData[], currentPrice: number): StatD
         {
             type: OrderSide.BUY,
             count: buyCount,
-            coins: Number(formatCoins(buyCoins)),
+            coins: buyCoins,
             avgPrice: formatMoney(avgBuyPrice),
             amount: formatMoney(buyAmount),
             profit: formatProfit(unrealizedProfit, false),
@@ -81,7 +81,7 @@ export function calculateStats(trades: TradeData[], currentPrice: number): StatD
         {
             type: OrderSide.SELL,
             count: sellCount,
-            coins: Number(formatCoins(sellCoins)),
+            coins: sellCoins,
             avgPrice: formatMoney(avgSellPrice),
             amount: formatMoney(sellAmount),
             profit: formatProfit(realizedProfit, true)
