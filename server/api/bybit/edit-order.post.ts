@@ -1,0 +1,29 @@
+import { useBybitClient } from '~/server/utils/bybit';
+
+export default defineEventHandler(async (event) => {
+    const body = await readBody(event);
+    const { orderId, symbol, price, qty } = body;
+
+    const client = useBybitClient();
+
+    try {
+        const response = await client.amendOrder({
+            category: 'spot',
+            symbol: symbol,
+            orderId: orderId,
+            price: price,
+            qty: qty,
+        });
+
+        if (response.retCode !== 0) {
+            throw createError({ statusCode: 400, statusMessage: response.retMsg });
+        }
+
+        return { success: true };
+    } catch (error: any) {
+        throw createError({
+            statusCode: error.statusCode || 500,
+            statusMessage: error.message || 'Failed to edit order',
+        });
+    }
+});

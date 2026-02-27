@@ -64,12 +64,12 @@ export interface ITradingProvider {
     /**
      * Edits an existing order
      */
-    editOrder(orderId: string, newPrice: string, newQty: string): Promise<boolean>;
+    editOrder(symbol: string, orderId: string, newPrice: string, newQty: string): Promise<boolean>;
 
     /**
      * Cancels a specific order
      */
-    cancelOrder(orderId: string): Promise<boolean>;
+    cancelOrder(symbol: string, orderId: string): Promise<boolean>;
 
     /**
      * Fetches raw executed trades for a specific pair and timeframe

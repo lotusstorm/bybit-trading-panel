@@ -22,11 +22,18 @@ export default defineNuxtConfig({
 
   compatibilityDate: '2024-04-03',
 
-  nitro: {
-    preset: 'static'
-  },
-
   ssr: false,
+
+  runtimeConfig: {
+    // Private keys (server-only)
+    bybitApiKey: process.env.BYBIT_API_KEY,
+    bybitApiSecret: process.env.BYBIT_API_SECRET,
+    bybitTestnet: process.env.BYBIT_TESTNET === 'true',
+    // Public keys (client & server)
+    public: {
+      // Add any public config here if needed
+    }
+  },
 
   app: {
     head: {

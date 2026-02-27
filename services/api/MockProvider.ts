@@ -70,7 +70,7 @@ export class MockProvider implements ITradingProvider {
         return [...this.mockOrders];
     }
 
-    async editOrder(orderId: string, newPrice: string, newQty: string): Promise<boolean> {
+    async editOrder(symbol: string, orderId: string, newPrice: string, newQty: string): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 200));
         const idx = this.mockOrders.findIndex(o => o.id === orderId);
         if (idx !== -1) {
@@ -84,7 +84,7 @@ export class MockProvider implements ITradingProvider {
         return false;
     }
 
-    async cancelOrder(orderId: string): Promise<boolean> {
+    async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 200));
         this.mockOrders = this.mockOrders.filter(o => o.id !== orderId);
         return true;

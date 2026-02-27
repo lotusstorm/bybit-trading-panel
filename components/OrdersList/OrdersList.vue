@@ -84,7 +84,11 @@
           </div>
           
           <!-- Иначе показываем крестик удаления -->
-          <button v-else title="Cancel Order" class="text-text-secondary hover:text-brand-red transition-colors outline-none flex items-center justify-center">
+          <button 
+            @click="emit('cancel', order.id)" 
+            title="Cancel Order" 
+            class="text-text-secondary hover:text-brand-red transition-colors outline-none flex items-center justify-center"
+          >
             <LucideX class="w-4 h-4" />
           </button>
           
@@ -95,7 +99,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, watch, computed } from 'vue'
+import { useTradingProvider } from '../../services/api'
+import { OrderSide } from '../../utils/constants'
+
+const provider = useTradingProvider()
 
 const props = defineProps<{
   orders: Array<{
@@ -108,7 +116,13 @@ const props = defineProps<{
   avgBuyPrice: number,
   avgSellPrice: number,
   activeTab: OrderSide,
-  netCoins: number
+  netCoins: number,
+  activePair: string
+}>()
+
+const emit = defineEmits<{
+  (e: 'order-updated'): void,
+  (e: 'cancel', id: string): void
 }>()
 
 const showAll = ref(false)
@@ -121,8 +135,6 @@ const filteredOrders = computed(() => {
   if (showAll.value) return typedOrders
   
   // 3. Если "Show Matching", фильтруем только те, что покрывают netCoins
-  //    Примечание: Ожидаемое поведение - фильтруем SELL ордера по netCoins (Long позиция)
-  //    или BUY ордера (если когда-нибудь будет расчет для Short - пока берем симметрично)
   let accumulatedCoins = 0
   const result = []
   
@@ -132,7 +144,6 @@ const filteredOrders = computed(() => {
     if (accumulatedCoins >= props.netCoins) break
   }
   
-  // Если netCoins = 0, а мы на соответствующей вкладке, то список будет пуст по умолчанию
   return result
 })
 
@@ -208,17 +219,19 @@ const isDirty = (id: string) => {
   return orig.price !== edit.price || orig.qty !== edit.qty
 }
 
-const saveOrder = (id: string) => {
+const saveOrder = async (id: string) => {
   const edit = editingOrders.value.get(id)
   if (edit) {
-    // В реальном приложении здесь был бы API запрос, а затем обновление originalOrders
-    originalOrders.value.set(id, { ...edit })
-    
-    // Обновляем пропс (двустороннее связывание, если родитель слушает, или просто мутируем локально для демо)
-    const order = props.orders.find(o => o.id === id)
-    if (order) {
-      order.price = edit.price
-      order.qty = edit.qty
+    const success = await provider.editOrder(props.activePair, id, edit.price, edit.qty)
+    if (success) {
+      emit('order-updated')
+      originalOrders.value.set(id, { ...edit })
+      
+      const order = props.orders.find(o => o.id === id)
+      if (order) {
+        order.price = edit.price
+        order.qty = edit.qty
+      }
     }
   }
 }

@@ -32,6 +32,9 @@
       :avgSellPrice="avgSellPrice" 
       :activeTab="activeTab"
       :netCoins="netCoins"
+      :activePair="activePair"
+      @order-updated="refreshData"
+      @cancel="handleCancelOrder"
     />
   </div>
 </template>
@@ -67,7 +70,7 @@ const stats = ref<StatData[]>([])
 const orders = ref<OrderData[]>([])
 const balance = ref('0.00')
 
-const loadData = async () => {
+const refreshData = async () => {
   try {
     const pair = activePair.value
     ticker.value = await provider.getTicker(pair)
@@ -79,9 +82,18 @@ const loadData = async () => {
   }
 }
 
+const handleCancelOrder = async (id: string) => {
+  if (confirm('Cancel order?')) {
+    const success = await provider.cancelOrder(activePair.value, id)
+    if (success) await refreshData()
+  }
+}
+
+watch([activePair, activeTimeFilter, activeTab], refreshData)
+
 onMounted(async () => {
   await provider.init()
-  await loadData()
+  await refreshData()
 })
 
 onUnmounted(() => {
