@@ -1,0 +1,85 @@
+import type { ITradingProvider, TickerData, StatData, OrderData, TradeData } from '../../types';
+import { OrderSide } from '../../utils/constants';
+import type { TimeFilter } from '../../utils/constants';
+import { calculateStats } from '../../utils/statsCalculator';
+
+export class MockProvider implements ITradingProvider {
+    private mockTicker: TickerData = {
+        price: '85.43',
+        priceUsd: '85.43',
+        change24h: '-3.58%',
+        high24h: '89.15',
+        low24h: '84.32'
+    };
+
+    private mockOrders: OrderData[] = [
+        { id: '1', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '2', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '3', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' },
+        { id: '4', type: OrderSide.SELL, price: '110', qty: '1', estProfit: '+24.57' }
+    ];
+
+    private mockTrades: TradeData[] = [
+        { id: 't1', type: OrderSide.BUY, price: '80.00', qty: '10', timestamp: Date.now() - 1000000 },
+        { id: 't2', type: OrderSide.BUY, price: '82.00', qty: '5', timestamp: Date.now() - 800000 },
+        { id: 't3', type: OrderSide.SELL, price: '90.00', qty: '3', timestamp: Date.now() - 500000 },
+        { id: 't4', type: OrderSide.SELL, price: '95.00', qty: '2', timestamp: Date.now() - 300000 },
+    ];
+
+    async init(): Promise<void> {
+        // Simulate connection delay
+        await new Promise(resolve => setTimeout(resolve, 300));
+        console.log('[MockProvider] Initialized');
+    }
+
+    destroy(): void {
+        console.log('[MockProvider] Destroyed');
+    }
+
+    async getTicker(pair: string): Promise<TickerData> {
+        await new Promise(resolve => setTimeout(resolve, 100)); // Network latency sim
+        return { ...this.mockTicker };
+    }
+
+    async getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]> {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const currentPrice = parseFloat(this.mockTicker.price);
+        return calculateStats(this.mockTrades, currentPrice);
+    }
+
+    async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return [...this.mockTrades];
+    }
+
+    async getOrders(pair: string): Promise<OrderData[]> {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return [...this.mockOrders];
+    }
+
+    async editOrder(orderId: string, newPrice: string, newQty: string): Promise<boolean> {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const idx = this.mockOrders.findIndex(o => o.id === orderId);
+        if (idx !== -1) {
+            const order = this.mockOrders[idx];
+            if (order) {
+                order.price = newPrice;
+                order.qty = newQty;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    async cancelOrder(orderId: string): Promise<boolean> {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        this.mockOrders = this.mockOrders.filter(o => o.id !== orderId);
+        return true;
+    }
+
+    async cancelAllOrders(pair: string): Promise<boolean> {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        this.mockOrders = [];
+        return true;
+    }
+}
