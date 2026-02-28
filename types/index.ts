@@ -2,36 +2,36 @@ import { OrderSide } from '../utils/constants';
 import type { TimeFilter } from '../utils/constants';
 
 export interface TickerData {
-    price: string;
-    priceUsd: string;
-    change24h: string;
-    high24h: string;
-    low24h: string;
+    price: number;
+    priceUsd: number;
+    change24h: number;
+    high24h: number;
+    low24h: number;
 }
 
 export interface StatData {
     type: OrderSide;
     count: number;
     coins: number;
-    avgPrice: string;
-    amount: string;
-    profit: string;
-    bePrice?: string;
+    avgPrice: number;
+    amount: number;
+    bePrice?: number;
 }
 
 export interface OrderData {
     id: string;
     type: OrderSide;
-    price: string;
-    qty: string;
-    estProfit: string;
+    price: number;
+    qty: number;
+    estProfit: number;
 }
 
 export interface TradeData {
     id: string;
     type: OrderSide;
-    price: string;
-    qty: string;
+    price: number;
+    qty: number;
+    amount?: number;
     timestamp: number;
 }
 
@@ -47,11 +47,6 @@ export interface ITradingProvider {
     destroy(): void;
 
     /**
-     * Fetches ticker information for a specific pair
-     */
-    getTicker(pair: string): Promise<TickerData>;
-
-    /**
      * Fetches aggregated statistics for a pair over a specific timeframe
      */
     getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]>;
@@ -64,7 +59,7 @@ export interface ITradingProvider {
     /**
      * Edits an existing order
      */
-    editOrder(symbol: string, orderId: string, newPrice: string, newQty: string): Promise<boolean>;
+    editOrder(symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean>;
 
     /**
      * Cancels a specific order
@@ -79,7 +74,7 @@ export interface ITradingProvider {
     /**
      * Fetches user balance for a specific asset
      */
-    getBalance(asset: string): Promise<string>;
+    getBalance(asset: string): Promise<number>;
 
     /**
      * Cancels all orders for a pair

@@ -16,8 +16,8 @@
     <div class="flex gap-3 text-[9px] font-sans">
       <div class="flex flex-col items-center">
         <span class="text-text-secondary mb-0.5">24H Change</span>
-        <span class="font-bold pr-2" :class="ticker.change24h.startsWith('+') ? 'text-brand-green' : 'text-brand-red'">
-          {{ ticker.change24h }}
+        <span class="font-bold pr-2" :class="ticker.change24h > 0 ? 'text-brand-green' : 'text-brand-red'">
+          {{ change24h }}%
         </span>
       </div>
       <div class="flex flex-col items-center">
@@ -62,19 +62,21 @@ import { computed } from 'vue'
 const props = defineProps<{
   activeTab: OrderSide,
   ticker: {
-    price: string,
-    priceUsd: string,
-    change24h: string,
-    high24h: string,
-    low24h: string,
+    price: number,
+    priceUsd: number,
+    change24h: number,
+    high24h: number,
+    low24h: number,
   },
-  balance: string,
-  bePrice: string
+  balance: number,
+  bePrice: number
 }>()
 
 const emit = defineEmits<{
   (e: 'update:activeTab', val: OrderSide): void
 }>()
 
-const priceIsUp = computed(() => !props.ticker.change24h.startsWith('-'))
+const change24h = computed(() => props.ticker.change24h.toFixed(2))
+
+const priceIsUp = computed(() => props.ticker.change24h > 0)
 </script>

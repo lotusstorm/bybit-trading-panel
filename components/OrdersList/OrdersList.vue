@@ -33,7 +33,7 @@
         <!-- Лимитная цена -->
         <div class="flex items-center justify-center w-[80px] bg-bg-dark">
           <input 
-            type="text" 
+            type="number"
             :value="editingOrders.get(order.id)?.price"
             @input="(e) => updatePrice(order.id, (e.target as HTMLInputElement).value)"
             class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans" 
@@ -47,7 +47,7 @@
           :class="order.type === OrderSide.SELL ? 'bg-brand-red' : 'bg-brand-green'"
         >
           <input
-            type="text" 
+            type="number"
             :value="editingOrders.get(order.id)?.qty"
             @input="(e) => updateQty(order.id, (e.target as HTMLInputElement).value)"
             class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans" 
@@ -109,9 +109,9 @@ const props = defineProps<{
   orders: Array<{
     id: string,
     type: OrderSide,
-    price: string,
-    qty: string,
-    estProfit: string
+    price: number,
+    qty: number,
+    estProfit: number
   }>,
   avgBuyPrice: number,
   avgSellPrice: number,
@@ -128,29 +128,31 @@ const emit = defineEmits<{
 const showAll = ref(false)
 
 const filteredOrders = computed(() => {
-  // 1. Сначала фильтруем по текущему типу (BUY/SELL)
-  const typedOrders = props.orders.filter(o => o.type === props.activeTab)
-  
-  // 2. Если включено "Show All", возвращаем все ордера этого типа
-  if (showAll.value) return typedOrders
-  
   // 3. Если "Show Matching", фильтруем только те, что покрывают netCoins
   let accumulatedCoins = 0
   const result = []
-  
-  for (const order of typedOrders) {
-    result.push(order)
-    accumulatedCoins += parseFloat(order.qty) || 0
-    if (accumulatedCoins >= props.netCoins) break
+    
+  for (const order of props.orders) {
+    if (order.type === props.activeTab) {
+      if (showAll.value) {
+        result.push(order)
+      } else if (
+        props.avgBuyPrice <= order.price
+        && accumulatedCoins >= props.netCoins
+      ) {
+        accumulatedCoins += order.qty || 0
+        result.push(order)
+      }
+    }
   }
-  
+
   return result
 })
 
 // Храним оригинальные значения для отмены изменений
-const originalOrders = ref(new Map<string, { price: string, qty: string }>())
+const originalOrders = ref(new Map<string, { price: number, qty: number }>())
 // Храним текущие (редактируемые) значения
-const editingOrders = ref(new Map<string, { price: string, qty: string }>())
+const editingOrders = ref(new Map<string, { price: number, qty: number }>())
 
 // Инициализируем стейт
 watch(() => props.orders, (newOrders) => {
@@ -162,37 +164,24 @@ watch(() => props.orders, (newOrders) => {
   })
 }, { immediate: true, deep: true })
 
-// Валидация ввода (только цифры и одна точка)
-const validateNumber = (val: string): string => {
-  if (!val) return ''
-  // Разрешаем только цифры и точку
-  let cleaned = val.replace(/[^0-9.]/g, '')
-  // Оставляем только первую точку
-  const parts = cleaned.split('.')
-  if (parts.length > 2) {
-    cleaned = parts[0] + '.' + parts.slice(1).join('')
-  }
-  return cleaned
-}
-
 const updatePrice = (id: string, val: string) => {
   const current = editingOrders.value.get(id)
   if (current) {
-    current.price = validateNumber(val)
+    current.price = Number(val)
   }
 }
 
 const updateQty = (id: string, val: string) => {
   const current = editingOrders.value.get(id)
   if (current) {
-    current.qty = validateNumber(val)
+    current.qty = Number(val)
   }
 }
 
 // Динамический расчет профита во время редактирования
-const getEstProfit = (order: { id: string, type: OrderSide, price: string, qty: string, estProfit: string }) => {
-  const currentPrice = parseFloat(editingOrders.value.get(order.id)?.price ?? order.price) || 0
-  const currentQty = parseFloat(editingOrders.value.get(order.id)?.qty ?? order.qty) || 0
+const getEstProfit = (order: { id: string, type: OrderSide, price: number, qty: number, estProfit: number }) => {
+  const currentPrice = editingOrders.value.get(order.id)?.price ?? order.price
+  const currentQty = editingOrders.value.get(order.id)?.qty ?? order.qty
   
   if (currentPrice === 0 || currentQty === 0) return '+0.00'
   

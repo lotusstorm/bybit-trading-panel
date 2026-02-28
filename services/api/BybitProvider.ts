@@ -1,4 +1,4 @@
-import type { ITradingProvider, TickerData, StatData, OrderData, TradeData } from '../../types';
+import type { ITradingProvider, StatData, OrderData, TradeData } from '../../types';
 import type { TimeFilter } from '../../utils/constants';
 import { useAuthStore } from '../../stores/auth';
 
@@ -18,11 +18,6 @@ export class BybitProvider implements ITradingProvider {
         };
     }
 
-    async getTicker(pair: string): Promise<TickerData> {
-        const symbol = pair.replace('/', '');
-        return await $fetch<TickerData>(`/api/bybit/ticker?symbol=${symbol}`, { headers: this.headers });
-    }
-
     async getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]> {
         const symbol = pair.replace('/', '');
         return await $fetch<StatData[]>(`/api/bybit/stats?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
@@ -33,7 +28,7 @@ export class BybitProvider implements ITradingProvider {
         return await $fetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers });
     }
 
-    async editOrder(symbol: string, orderId: string, newPrice: string, newQty: string): Promise<boolean> {
+    async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean> {
         const bybitSymbol = symbol.replace('/', '');
         try {
             await $fetch('/api/bybit/edit-order', {
@@ -63,8 +58,8 @@ export class BybitProvider implements ITradingProvider {
         }
     }
 
-    async getBalance(asset: string): Promise<string> {
-        return await $fetch<string>(`/api/bybit/balance?coin=${asset}`, { headers: this.headers });
+    async getBalance(asset: string): Promise<number> {
+        return await $fetch<number>(`/api/bybit/balance?coin=${asset}`, { headers: this.headers });
     }
 
     async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {

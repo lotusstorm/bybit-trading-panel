@@ -29,7 +29,7 @@
     </div>
 
     <!-- Pinned Pairs -->
-    <TabsPinned 
+    <TabsPinned
       :pinned="pinnedPairs" 
       :activePair="activePair" 
       @update:activePair="activePair = $event" 
@@ -37,7 +37,7 @@
     />
     
     <!-- Ticker Info -->
-    <TickerPanel 
+    <TickerPanel
       v-model:activeTab="activeTab" 
       :ticker="market.currentTicker" 
       :balance="balance"
@@ -45,10 +45,14 @@
     />
     
     <!-- Stats Table -->
-    <StatsTable :stats="stats" />
-    
+    <StatsTable
+      :stats="stats"
+      :potentialProfit="potentialProfit"
+      :totalProfit="totalProfit"
+    />
+
     <!-- OrdersList -->
-    <OrdersList 
+    <OrdersList
       :orders="ordersStore.activeOrders" 
       :avgBuyPrice="avgBuyPrice" 
       :avgSellPrice="avgSellPrice" 
@@ -76,8 +80,11 @@ const market = useMarketStore()
 const ordersStore = useOrdersStore()
 const provider = useTradingProvider()
 
-const activePair = ref('SOL/USDT')
-const activeTimeFilter = ref<TimeFilter>('180d')
+const activePair = computed({
+  get: () => market.activePair,
+  set: (val) => market.setActivePair(val)
+})
+const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[0])
 const activeTab = ref(OrderSide.SELL)
 const pinnedPairs = ref(['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
 
@@ -99,10 +106,10 @@ const handleLogin = async () => {
 }
 
 // Websockets
-const { status: wsStatus } = useBybitWS()
+useBybitWS()
 
 const stats = ref<StatData[]>([])
-const balance = ref('0.00')
+const balance = ref(0)
 
 const unpinPair = (pair: string) => {
   pinnedPairs.value = pinnedPairs.value.filter(p => p !== pair)
@@ -114,13 +121,11 @@ const refreshData = async () => {
   try {
     const pair = activePair.value
     // Initial fetch for non-ws data or first sync
-    const [t, s, o, b] = await Promise.all([
-      provider.getTicker(pair),
+    const [s, o, b] = await Promise.all([
       provider.getStats(pair, activeTimeFilter.value),
       provider.getOrders(pair),
       provider.getBalance('USDT')
     ])
-    market.updateTicker(t)
     stats.value = s
     ordersStore.setOrders(o)
     balance.value = b
@@ -137,10 +142,11 @@ const handleCancelOrder = async (id: string) => {
   }
 }
 
-watch([activePair, activeTimeFilter, activeTab], refreshData)
+watch([() => market.activePair, activeTimeFilter, activeTab], refreshData)
 
 onMounted(async () => {
   await provider.init()
+  market.fetchAvailablePairs()
   if (auth.isAuthenticated) refreshData()
 })
 
@@ -148,27 +154,37 @@ onUnmounted(() => {
   provider.destroy()
 })
 
+const buyStat = computed(() => stats.value.find(s => s.type === OrderSide.BUY))
+const sellStat = computed(() => stats.value.find(s => s.type === OrderSide.SELL))
+
 const avgBuyPrice = computed(() => {
-  const stat = stats.value.find(s => s.type === OrderSide.BUY)
-  return stat ? parseFloat(stat.avgPrice) : 0
+  return buyStat.value?.avgPrice || 0
 })
 
 const avgSellPrice = computed(() => {
-  const stat = stats.value.find(s => s.type === OrderSide.SELL)
-  return stat ? parseFloat(stat.avgPrice) : 0
+  return sellStat.value?.avgPrice || 0
 })
 
 const bePrice = computed(() => {
-  const stat = stats.value.find(s => s.type === OrderSide.BUY)
-  return stat?.bePrice || '0.00'
+  return buyStat.value?.bePrice || 0
 })
 
 const netCoins = computed(() => {
-  const buyStat = stats.value.find(s => s.type === OrderSide.BUY)
-  const sellStat = stats.value.find(s => s.type === OrderSide.SELL)
-  const totalBought = buyStat?.coins || 0
-  const totalSold = sellStat?.coins || 0
+  const totalBought = buyStat.value?.coins || 0
+  const totalSold = sellStat.value?.coins || 0
   return Math.max(0, totalBought - totalSold)
+})
+
+const potentialProfit = computed(() => {
+  if (netCoins.value > 0) {
+    return ((sellStat.value?.amount || 0) + netCoins.value * market.currentTicker.price) -(buyStat.value?.amount || 0) || 0
+  }
+
+  return 0;
+})
+
+const totalProfit = computed(() => {
+  return (sellStat.value?.coins || 0) * (sellStat.value?.avgPrice || 0) - (sellStat.value?.coins || 0) * (buyStat.value?.avgPrice || 0)
 })
 </script>
 

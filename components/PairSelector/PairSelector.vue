@@ -64,14 +64,15 @@ const emit = defineEmits<{
 }>()
 
 const isOpen = ref(false)
+const marketStore = useMarketStore()
 const search = ref('')
 
-// Моковые данные (позже будут браться из API/стор)
-const allPairs = ['SOL/USDT', 'BTC/USDT', 'ETH/USDT', 'TON/USDT', 'SUI/USDT', 'DOG/USDT']
+// Available pairs from store
+const allPairs = computed(() => marketStore.availablePairs)
 
 const filteredPairs = computed(() => {
-  if (!search.value) return allPairs
-  return allPairs.filter(p => p.toLowerCase().includes(search.value.toLowerCase()))
+  if (!search.value) return allPairs.value
+  return allPairs.value.filter(p => p.toLowerCase().includes(search.value.toLowerCase()))
 })
 
 const selectPair = (pair: string) => {

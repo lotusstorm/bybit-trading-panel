@@ -21,25 +21,45 @@ export const useBybitWS = () => {
         },
         onConnected: (ws) => {
             console.log('[WS] Connected to Bybit Public')
-            // Subscribe to ticker
-            ws.send(JSON.stringify({
-                op: 'subscribe',
-                args: ['tickers.SOLUSDT']
-            }))
+            subscribeTicker(ws, market.activePair)
+        }
+    })
+
+    const subscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string) => {
+        const symbol = pair.replace('/', '')
+        ws.send(JSON.stringify({
+            op: 'subscribe',
+            args: [`tickers.${symbol}`]
+        }))
+    }
+
+    const unsubscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string) => {
+        const symbol = pair.replace('/', '')
+        ws.send(JSON.stringify({
+            op: 'unsubscribe',
+            args: [`tickers.${symbol}`]
+        }))
+    }
+
+    watch(() => market.activePair, (newPair, oldPair) => {
+        if (status.value === 'OPEN') {
+            if (oldPair) unsubscribeTicker({ send }, oldPair)
+            subscribeTicker({ send }, newPair)
         }
     })
 
     watch(data, (newData) => {
         try {
             const msg = JSON.parse(newData)
-            if (msg.topic === 'tickers.SOLUSDT') {
+            const currentSymbol = market.activePair.replace('/', '')
+            if (msg.topic === `tickers.${currentSymbol}`) {
                 const t = msg.data
                 market.updateTicker({
                     price: t.lastPrice,
                     priceUsd: t.lastPrice, // Simple mapping for now
                     high24h: t.highPrice24h,
                     low24h: t.lowPrice24h,
-                    change24h: (parseFloat(t.prevPrice24h) ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100).toFixed(2) + '%' : '0.00%')
+                    change24h: (parseFloat(t.prevPrice24h) ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100) : 0)
                 })
             }
         } catch (e) {

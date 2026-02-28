@@ -4,16 +4,41 @@ import type { TickerData } from '../types'
 
 export const useMarketStore = defineStore('market', () => {
     const currentTicker = ref<TickerData>({
-        price: '0.00',
-        priceUsd: '0.00',
-        change24h: '0.00%',
-        high24h: '0.00',
-        low24h: '0.00'
+        price: 0,
+        priceUsd: 0,
+        change24h: 0,
+        high24h: 0,
+        low24h: 0
     })
+
+    const activePair = ref('SOL/USDT')
+    const availablePairs = ref(['SOL/USDT', 'BTC/USDT', 'ETH/USDT', 'TON/USDT', 'SUI/USDT', 'DOG/USDT'])
 
     const updateTicker = (data: Partial<TickerData>) => {
         currentTicker.value = { ...currentTicker.value, ...data }
     }
 
-    return { currentTicker, updateTicker }
+    const setActivePair = (pair: string) => {
+        activePair.value = pair
+    }
+
+    const fetchAvailablePairs = async () => {
+        try {
+            const pairs = await $fetch<string[]>('/api/bybit/symbols')
+            if (pairs && pairs.length > 0) {
+                availablePairs.value = pairs
+            }
+        } catch (e) {
+            console.error('Failed to fetch available pairs:', e)
+        }
+    }
+
+    return {
+        currentTicker,
+        activePair,
+        availablePairs,
+        updateTicker,
+        setActivePair,
+        fetchAvailablePairs
+    }
 })

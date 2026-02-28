@@ -9,14 +9,22 @@ export default defineEventHandler(async (event) => {
     const client = useBybitClient();
 
     try {
-        const response = await client.getWalletBalance({
-            accountType: 'UNIFIED', // Try UNIFIED first as it's the standard now
+        let response = await client.getWalletBalance({
+            accountType: 'UNIFIED',
             coin: coin,
         });
 
+        // If UNIFIED fails with 10001, it might be a Classic account that needs 'SPOT'
+        if (response.retCode === 10001 || response.retCode === 10016) {
+            console.log(`[Nitro] UNIFIED balance fetch failed (${response.retCode}), trying SPOT...`);
+            response = await client.getWalletBalance({
+                accountType: 'SPOT',
+                coin: coin,
+            });
+        }
+
         if (response.retCode !== 0) {
             console.error(`[Nitro] Bybit error fetching balance: ${response.retCode} - ${response.retMsg}`);
-            // Fallback or specific error handling can go here
             throw createError({
                 statusCode: 400,
                 statusMessage: response.retMsg,
@@ -28,7 +36,7 @@ export default defineEventHandler(async (event) => {
         const account = response.result.list[0];
         const asset = account?.coin.find((c: any) => c.coin === coin);
 
-        return asset?.walletBalance || '0.00';
+        return Number(asset?.walletBalance || 0);
     } catch (error: any) {
         throw createError({
             statusCode: error.statusCode || 500,

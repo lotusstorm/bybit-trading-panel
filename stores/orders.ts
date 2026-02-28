@@ -6,7 +6,7 @@ export const useOrdersStore = defineStore('orders', () => {
     const activeOrders = ref<OrderData[]>([])
 
     const setOrders = (orders: OrderData[]) => {
-        activeOrders.value = orders
+        activeOrders.value = orders.sort((a, b) => a.price - b.price)
     }
 
     const upsertOrder = (order: OrderData) => {
