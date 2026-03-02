@@ -34,9 +34,8 @@ export default defineEventHandler(async (event) => {
         return activeOrders.map(o => ({
             id: o.orderId,
             type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-            price: o.price,
-            qty: o.qty,
-            estProfit: '0.00' // Will be calculated on frontend
+            price: Number(o.price),
+            qty: Number(o.qty),
         }));
     } catch (error: any) {
         throw createError({

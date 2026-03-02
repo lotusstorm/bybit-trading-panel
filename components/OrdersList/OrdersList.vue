@@ -43,7 +43,7 @@
         
         <!-- Количество монет -->
         <div 
-          class="flex items-center justify-center w-[40px] text-[11px] text-white"
+          class="flex items-center justify-center w-[120px] text-[11px] text-white"
           :class="order.type === OrderSide.SELL ? 'bg-brand-red' : 'bg-brand-green'"
         >
           <input
@@ -131,17 +131,17 @@ const filteredOrders = computed(() => {
   // 3. Если "Show Matching", фильтруем только те, что покрывают netCoins
   let accumulatedCoins = 0
   const result = []
-    
+
   for (const order of props.orders) {
     if (order.type === props.activeTab) {
       if (showAll.value) {
         result.push(order)
       } else if (
         props.avgBuyPrice <= order.price
-        && accumulatedCoins >= props.netCoins
+        && accumulatedCoins <= props.netCoins
       ) {
-        accumulatedCoins += order.qty || 0
         result.push(order)
+        accumulatedCoins += order.qty || 0
       }
     }
   }
