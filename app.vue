@@ -49,18 +49,19 @@
       :stats="stats"
       :potentialProfit="potentialProfit"
       :totalProfit="totalProfit"
+      :avgBuyPrice="avgBuyPrice"
+      :avgSellPrice="avgSellPrice"
     />
 
     <!-- OrdersList -->
     <OrdersList
-      :orders="ordersStore.activeOrders" 
-      :avgBuyPrice="avgBuyPrice" 
-      :avgSellPrice="avgSellPrice" 
+      :orders="ordersStore.activeOrders"
+      :avgBuyPrice="avgBuyPrice"
+      :avgSellPrice="avgSellPrice"
       :activeTab="activeTab"
       :netCoins="netCoins"
       :activePair="activePair"
-      @order-updated="refreshData"
-      @cancel="handleCancelOrder"
+      :price="market.currentTicker.price"
     />
   </div>
 </template>
@@ -79,11 +80,12 @@ const auth = useAuthStore()
 const market = useMarketStore()
 const ordersStore = useOrdersStore()
 const provider = useTradingProvider()
+// Websockets
+const { balanceUpdate, orderUpdate } = useBybitWS()
 
-const activePair = computed({
-  get: () => market.activePair,
-  set: (val) => market.setActivePair(val)
-})
+const stats = ref<StatData[]>([])
+const balance = ref(0)
+
 const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[0])
 const activeTab = ref(OrderSide.SELL)
 const pinnedPairs = ref(['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
@@ -91,67 +93,9 @@ const pinnedPairs = ref(['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
 const loginPassword = ref('')
 const loginError = ref('')
 
-const handleLogin = async () => {
-  try {
-    const res = await $fetch<{ token: string }>('/api/auth/login', {
-      method: 'POST',
-      body: { password: loginPassword.value }
-    })
-    auth.setToken(res.token)
-    loginError.value = ''
-    refreshData()
-  } catch (e: any) {
-    loginError.value = e.statusMessage || 'Login failed'
-  }
-}
-
-// Websockets
-useBybitWS()
-
-const stats = ref<StatData[]>([])
-const balance = ref(0)
-
-const unpinPair = (pair: string) => {
-  pinnedPairs.value = pinnedPairs.value.filter(p => p !== pair)
-}
-
-const refreshData = async () => {
-  if (!auth.isAuthenticated) return
-  
-  try {
-    const pair = activePair.value
-    // Initial fetch for non-ws data or first sync
-    const [s, o, b] = await Promise.all([
-      provider.getStats(pair, activeTimeFilter.value),
-      provider.getOrders(pair),
-      provider.getBalance('USDT')
-    ])
-    stats.value = s
-    ordersStore.setOrders(o)
-    balance.value = b
-  } catch (err) {
-    console.error('Failed to load API data:', err)
-    if ((err as any).statusCode === 401) auth.logout()
-  }
-}
-
-const handleCancelOrder = async (id: string) => {
-  if (confirm('Cancel order?')) {
-    const success = await provider.cancelOrder(activePair.value, id)
-    if (success) await refreshData()
-  }
-}
-
-watch([() => market.activePair, activeTimeFilter, activeTab], refreshData)
-
-onMounted(async () => {
-  await provider.init()
-  market.fetchAvailablePairs()
-  if (auth.isAuthenticated) refreshData()
-})
-
-onUnmounted(() => {
-  provider.destroy()
+const activePair = computed({
+  get: () => market.activePair,
+  set: (val) => market.setActivePair(val)
 })
 
 const buyStat = computed(() => stats.value.find(s => s.type === OrderSide.BUY))
@@ -185,6 +129,81 @@ const potentialProfit = computed(() => {
 
 const totalProfit = computed(() => {
   return (sellStat.value?.coins || 0) * (sellStat.value?.avgPrice || 0) - (sellStat.value?.coins || 0) * (buyStat.value?.avgPrice || 0)
+})
+
+const handleLogin = async () => {
+  try {
+    const res = await $fetch<{ token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: { password: loginPassword.value }
+    })
+    auth.setToken(res.token)
+    loginError.value = ''
+    refreshData()
+  } catch (e: any) {
+    loginError.value = e.statusMessage || 'Login failed'
+  }
+}
+
+const unpinPair = (pair: string) => {
+  pinnedPairs.value = pinnedPairs.value.filter(p => p !== pair)
+}
+
+const refreshStats = async () => {
+  if (!auth.isAuthenticated) return
+  try {
+    stats.value = await provider.getStats(activePair.value, activeTimeFilter.value)
+  } catch (err) {
+    console.error('Failed to refresh stats:', err)
+  }
+}
+
+const refreshData = async () => {
+  if (!auth.isAuthenticated) return
+  
+  try {
+    const pair = activePair.value
+    // Initial fetch for non-ws data or first sync
+    const [s, o, b] = await Promise.all([
+      provider.getStats(pair, activeTimeFilter.value),
+      provider.getOrders(pair),
+      provider.getBalance('USDT')
+    ])
+    stats.value = s
+    ordersStore.setOrders(o)
+    balance.value = b
+  } catch (err) {
+    console.error('Failed to load API data:', err)
+    if ((err as any).statusCode === 401) auth.logout()
+  }
+}
+
+// Listen for WS balance updates
+watch(balanceUpdate, (update) => {
+  if (update && update.coin === 'USDT') {
+    balance.value = update.walletBalance
+    // When balance changes, it's a good time to refresh stats too
+    refreshStats()
+  }
+})
+
+// Listen for WS order updates to refresh stats
+watch(orderUpdate, (update) => {
+  if (update) {
+    refreshStats()
+  }
+})
+
+watch([() => market.activePair, activeTimeFilter], refreshData)
+
+onMounted(async () => {
+  await provider.init()
+  market.fetchAvailablePairs()
+  if (auth.isAuthenticated) refreshData()
+})
+
+onUnmounted(() => {
+  provider.destroy()
 })
 </script>
 

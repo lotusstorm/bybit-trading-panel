@@ -9,7 +9,7 @@
         {{ ticker.price }}
       </span>
       <span class="text-white text-[9px] font-bold">≈{{ ticker.priceUsd }} USD</span>
-      <span class="text-text-secondary text-[8px] mt-0.5">BE Price: <span class="text-white font-bold">{{ bePrice }}</span></span>
+      <span class="text-text-secondary text-[8px] mt-0.5">BE Price: <span class="text-white font-bold">{{ bePrice.toFixed(3) }}</span></span>
     </div>
     
     <!-- Статистика за 24 часа -->

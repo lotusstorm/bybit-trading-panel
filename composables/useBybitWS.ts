@@ -2,18 +2,19 @@ import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
 import { useWebSocket } from '@vueuse/core'
+import { ref, watch } from 'vue'
+import { OrderSide } from '~/utils/constants'
 
 export const useBybitWS = () => {
     const auth = useAuthStore()
     const market = useMarketStore()
     const orders = useOrdersStore()
-    const ticket = ref<string | null>(null)
 
-    // Public Ticker Stream (Can be direct if Bybit allows or proxied)
-    // For security, we'll assume we might need a proxy or we use the Bybit direct link if keys aren't needed for public.
-    // Bybit Public WS: wss://stream.bybit.com/v5/public/spot
+    const balanceUpdate = ref<{ coin: string, walletBalance: number } | null>(null)
+    const orderUpdate = ref<any>(null)
 
-    const { status, data, send, open, close } = useWebSocket('wss://stream.bybit.com/v5/public/spot', {
+    // Public Ticker Stream
+    const { status: publicStatus, data: publicData, send: publicSend } = useWebSocket('wss://stream.bybit.com/v5/public/spot', {
         autoReconnect: true,
         heartbeat: {
             message: '{"op":"ping"}',
@@ -24,6 +25,42 @@ export const useBybitWS = () => {
             subscribeTicker(ws, market.activePair)
         }
     })
+
+    // Private Stream (Orders & Wallet)
+    const { status: privateStatus, data: privateData, send: privateSend, open: privateOpen } = useWebSocket('wss://stream.bybit.com/v5/private', {
+        autoReconnect: true,
+        immediate: false, // Don't connect until we have auth
+        heartbeat: {
+            message: '{"op":"ping"}',
+            interval: 20000
+        },
+        onConnected: async (ws) => {
+            console.log('[WS] Connected to Bybit Private')
+            await authenticatePrivate(ws)
+            subscribePrivate(ws)
+        }
+    })
+
+    const authenticatePrivate = async (ws: WebSocket | { send: (data: string) => void }) => {
+        try {
+            const { apiKey, expires, signature } = await $fetch<{ apiKey: string, expires: number, signature: string }>('/api/bybit/ws-auth', {
+                headers: { Authorization: `Bearer ${auth.token}` }
+            })
+            ws.send(JSON.stringify({
+                op: 'auth',
+                args: [apiKey, expires, signature]
+            }))
+        } catch (e) {
+            console.error('[WS] Auth failed', e)
+        }
+    }
+
+    const subscribePrivate = (ws: WebSocket | { send: (data: string) => void }) => {
+        ws.send(JSON.stringify({
+            op: 'subscribe',
+            args: ['wallet', 'order']
+        }))
+    }
 
     const subscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string) => {
         const symbol = pair.replace('/', '')
@@ -41,31 +78,88 @@ export const useBybitWS = () => {
         }))
     }
 
+    // Watch for pair change to update public ticker subscription
     watch(() => market.activePair, (newPair, oldPair) => {
-        if (status.value === 'OPEN') {
-            if (oldPair) unsubscribeTicker({ send }, oldPair)
-            subscribeTicker({ send }, newPair)
+        if (publicStatus.value === 'OPEN') {
+            if (oldPair) unsubscribeTicker({ send: publicSend }, oldPair)
+            subscribeTicker({ send: publicSend }, newPair)
         }
     })
 
-    watch(data, (newData) => {
+    // Connect private WS when token is available
+    watch(() => auth.token, (newToken) => {
+        if (newToken && privateStatus.value === 'CLOSED') {
+            privateOpen()
+        }
+    }, { immediate: true })
+
+    // Handler for public data
+    watch(publicData, (newData) => {
+        if (!newData) return
         try {
             const msg = JSON.parse(newData)
             const currentSymbol = market.activePair.replace('/', '')
             if (msg.topic === `tickers.${currentSymbol}`) {
                 const t = msg.data
                 market.updateTicker({
-                    price: t.lastPrice,
-                    priceUsd: t.lastPrice, // Simple mapping for now
-                    high24h: t.highPrice24h,
-                    low24h: t.lowPrice24h,
+                    price: parseFloat(t.lastPrice),
+                    priceUsd: parseFloat(t.lastPrice),
+                    high24h: parseFloat(t.highPrice24h),
+                    low24h: parseFloat(t.lowPrice24h),
                     change24h: (parseFloat(t.prevPrice24h) ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100) : 0)
                 })
             }
         } catch (e) {
-            console.error('[WS] Parse error', e)
+            console.error('[WS] Public Parse error', e)
         }
     })
 
-    return { status }
+    // Handler for private data
+    watch(privateData, (newData) => {
+        if (!newData) return
+        try {
+            const msg = JSON.parse(newData)
+
+            if (msg.topic === 'wallet') {
+                const wallet = msg.data[0]
+                if (wallet && wallet.coin) {
+                    const usdt = wallet.coin.find((c: any) => c.coin === 'USDT')
+                    if (usdt) {
+                        balanceUpdate.value = { coin: 'USDT', walletBalance: parseFloat(usdt.walletBalance) }
+                    }
+                }
+            }
+
+            if (msg.topic === 'order') {
+                const orderDataList = msg.data
+                orderDataList.forEach((o: any) => {
+                    // Only care about current active pair
+                    const currentSymbol = market.activePair.replace('/', '')
+                    if (o.symbol === currentSymbol) {
+                        if (['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)) {
+                            orders.upsertOrder({
+                                id: o.orderId,
+                                type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
+                                price: parseFloat(o.price),
+                                qty: parseFloat(o.qty),
+                                estProfit: 0 // Will be recalculated by UI if needed
+                            })
+                        } else if (['Filled', 'Cancelled', 'Rejected', 'Deactivated'].includes(o.orderStatus)) {
+                            orders.removeOrder(o.orderId)
+                        }
+                        orderUpdate.value = o
+                    }
+                })
+            }
+        } catch (e) {
+            console.error('[WS] Private Parse error', e)
+        }
+    })
+
+    return {
+        publicStatus,
+        privateStatus,
+        balanceUpdate,
+        orderUpdate
+    }
 }

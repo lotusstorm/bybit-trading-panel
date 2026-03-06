@@ -13,8 +13,18 @@
       <tbody>
         <tr v-for="row in stats" :key="row.type" class="">
           <td class="py-1 text-left capitalize">{{ row.type.toLowerCase() }}</td>
-          <td class="py-1 text-right font-sans pr-[1.2rem]">{{ row.count }} <span class="text-text-secondary">({{ row.coins.toFixed(2) }})</span></td>
-          <td class="py-1 text-right font-sans pr-[1.5rem]">{{ row.avgPrice.toFixed(2) }}</td>
+          <td class="py-1 text-right font-sans pr-[1.2rem]">
+            {{ row.count }}
+            <span class="text-text-secondary">
+              ({{ row.coins.toFixed(3) }})
+            </span>
+          </td>
+          <td class="py-1 text-right font-sans pr-[1.5rem]">
+            {{ row.avgPrice.toFixed(2) }}
+            <span v-if="row.type === OrderSide.SELL" class="text-text-secondary">
+              ({{ avgPriceDiffPercent.toFixed(2) }}%)
+            </span>
+          </td>
           <td class="py-1 text-right font-sans pr-[0.8rem]" :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
             {{ row.amount.toFixed(2) }}
           </td>
@@ -38,5 +48,11 @@ const props = defineProps<{
   }>
   potentialProfit: number,
   totalProfit: number,
+  avgBuyPrice: number,
+  avgSellPrice: number,
 }>()
+
+const avgPriceDiffPercent = computed(() => {
+  return ((props.avgSellPrice - props.avgBuyPrice) / props.avgSellPrice) * 100
+})
 </script>

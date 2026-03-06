@@ -54,7 +54,6 @@ export default defineEventHandler(async (event) => {
     try {
         const trades = await getAllExecutions(client, symbol, timeFilter);
 
-        console.log(trades);
         return calculateStats(trades);
     } catch (error: any) {
         throw createError({

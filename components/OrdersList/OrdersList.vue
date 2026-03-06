@@ -23,19 +23,20 @@
         :class="order.type === OrderSide.SELL ? 'border-brand-red' : 'border-brand-green'"
       >
         <!-- Тип ордера -->
-        <div 
-          class="flex items-center justify-center w-[60px] text-[10px] text-white"
+        <button 
+          class="flex items-center justify-between w-[100px] text-[10px] text-white px-2 cursor-pointer"
           :class="order.type === OrderSide.SELL ? 'bg-brand-red' : 'bg-brand-green'"
+          @click="sellOrder(order)"
         >
-          {{ order.type }}
-        </div>
+          {{ order.type }}<span>({{ getPotentialProfit(order) }})</span>
+        </button>
         
         <!-- Лимитная цена -->
         <div class="flex items-center justify-center w-[80px] bg-bg-dark">
           <input 
             type="number"
-            :value="editingOrders.get(order.id)?.price"
-            @input="(e) => updatePrice(order.id, (e.target as HTMLInputElement).value)"
+            :value="order.price"
+            @input="updatePrice(order, $event)"
             class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans" 
             title="Limit Price"
           />
@@ -43,13 +44,13 @@
         
         <!-- Количество монет -->
         <div 
-          class="flex items-center justify-center w-[120px] text-[11px] text-white"
+          class="flex items-center justify-center w-[80px] text-[11px] text-white"
           :class="order.type === OrderSide.SELL ? 'bg-brand-red' : 'bg-brand-green'"
         >
           <input
             type="number"
-            :value="editingOrders.get(order.id)?.qty"
-            @input="(e) => updateQty(order.id, (e.target as HTMLInputElement).value)"
+            :value="order.qty"
+            @input="updateQty(order, $event)"
             class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans" 
             title="Quantity"
           />
@@ -66,16 +67,16 @@
           </div>
           
           <!-- Если поля изменены, показываем Сохранить / Отменить вместо крестика -->
-          <div v-if="isDirty(order.id)" class="flex items-center gap-1">
+          <div v-if="isDirty(order)" class="flex items-center gap-1">
             <button 
-              @click="cancelEdit(order.id)" 
+              @click="cancelEdit(order)" 
               class="text-text-secondary hover:text-white text-[10px] font-bold uppercase transition-colors outline-none px-1 py-0.5"
               title="Cancel Edits"
             >
               Cancel
             </button>
             <button 
-              @click="saveOrder(order.id)" 
+              @click="saveOrder(order)" 
               class="bg-[#2a2a2a] text-brand-green hover:bg-[#3a3a3a] hover:text-white text-[10px] font-bold uppercase transition-colors outline-none px-1.5 py-0.5 rounded-[3px]"
               title="Save Edits"
             >
@@ -85,7 +86,7 @@
           
           <!-- Иначе показываем крестик удаления -->
           <button 
-            @click="emit('cancel', order.id)" 
+            @click="cancelOrder(order.id)" 
             title="Cancel Order" 
             class="text-text-secondary hover:text-brand-red transition-colors outline-none flex items-center justify-center"
           >
@@ -103,26 +104,30 @@ import { ref, watch, computed } from 'vue'
 import { useTradingProvider } from '../../services/api'
 import { OrderSide } from '../../utils/constants'
 
+type Order = {
+  id: string,
+  type: OrderSide,
+  price: number,
+  qty: number,
+  estProfit: number
+}
+
 const provider = useTradingProvider()
 
 const props = defineProps<{
-  orders: Array<{
-    id: string,
-    type: OrderSide,
-    price: number,
-    qty: number,
-    estProfit: number
-  }>,
+  orders: Array<Order>,
   avgBuyPrice: number,
   avgSellPrice: number,
   activeTab: OrderSide,
   netCoins: number,
-  activePair: string
+  activePair: string,
+  price: number
 }>()
 
 const emit = defineEmits<{
-  (e: 'order-updated'): void,
+  // (e: 'order-updated'): void,
   (e: 'cancel', id: string): void
+  (e: 'sell', order: Order): void
 }>()
 
 const showAll = ref(false)
@@ -149,40 +154,23 @@ const filteredOrders = computed(() => {
   return result
 })
 
-// Храним оригинальные значения для отмены изменений
-const originalOrders = ref(new Map<string, { price: number, qty: number }>())
-// Храним текущие (редактируемые) значения
-const editingOrders = ref(new Map<string, { price: number, qty: number }>())
+const originalOrder = ref<Order | null>(null)
 
-// Инициализируем стейт
-watch(() => props.orders, (newOrders) => {
-  newOrders.forEach(order => {
-    if (!originalOrders.value.has(order.id)) {
-      originalOrders.value.set(order.id, { price: order.price, qty: order.qty })
-      editingOrders.value.set(order.id, { price: order.price, qty: order.qty })
-    }
-  })
-}, { immediate: true, deep: true })
-
-const updatePrice = (id: string, val: string) => {
-  const current = editingOrders.value.get(id)
-  if (current) {
-    current.price = Number(val)
+const updatePrice = (order: Order, event: Event) => {
+  if (originalOrder.value?.id !== order.id) {
+    originalOrder.value = {...order}
   }
+  order.price = Number((event.target as HTMLInputElement).value)
 }
 
-const updateQty = (id: string, val: string) => {
-  const current = editingOrders.value.get(id)
-  if (current) {
-    current.qty = Number(val)
+const updateQty = (order: Order, event: Event) => {
+  if (originalOrder.value?.id !== order.id) {
+    originalOrder.value = {...order}
   }
+  order.qty = Number((event.target as HTMLInputElement).value)
 }
 
-// Динамический расчет профита во время редактирования
-const getEstProfit = (order: { id: string, type: OrderSide, price: number, qty: number, estProfit: number }) => {
-  const currentPrice = editingOrders.value.get(order.id)?.price ?? order.price
-  const currentQty = editingOrders.value.get(order.id)?.qty ?? order.qty
-  
+const getProfit = (order: Order, currentQty: number, currentPrice: number) => {
   if (currentPrice === 0 || currentQty === 0) return '+0.00'
   
   let profit = 0
@@ -200,36 +188,55 @@ const getEstProfit = (order: { id: string, type: OrderSide, price: number, qty: 
   return `${prefix}${profit.toFixed(2)}`
 }
 
-// Проверить, были ли изменения в ордере
-const isDirty = (id: string) => {
-  const orig = originalOrders.value.get(id)
-  const edit = editingOrders.value.get(id)
-  if (!orig || !edit) return false
-  return orig.price !== edit.price || orig.qty !== edit.qty
+// Динамический расчет профита во время редактирования
+const getEstProfit = (order: Order) => {
+  return getProfit(order, order.qty, order.price)
 }
 
-const saveOrder = async (id: string) => {
-  const edit = editingOrders.value.get(id)
-  if (edit) {
-    const success = await provider.editOrder(props.activePair, id, edit.price, edit.qty)
+const getPotentialProfit = (order: Order) => {
+  return getProfit(order, order.qty, props.price);
+}
+
+// Проверить, были ли изменения в ордере
+const isDirty = (order: Order) => {
+  if (!originalOrder.value) return false
+  return originalOrder.value.id === order.id && (originalOrder.value.price !== order.price || originalOrder.value.qty !== order.qty)
+}
+
+const saveOrder = async (order: Order) => {
+  if (originalOrder.value) {
+    const success = await provider.editOrder(props.activePair, order.id, originalOrder.value.price, originalOrder.value.qty)
     if (success) {
-      emit('order-updated')
-      originalOrders.value.set(id, { ...edit })
-      
-      const order = props.orders.find(o => o.id === id)
-      if (order) {
-        order.price = edit.price
-        order.qty = edit.qty
-      }
+      // emit('order-updated')
+      originalOrder.value = null
     }
   }
 }
 
-const cancelEdit = (id: string) => {
-  const orig = originalOrders.value.get(id)
-  if (orig) {
+const sellOrder = async (order: Order) => {
+  if (order) {
+    // const success = await provider.createOrder(props.activePair, OrderSide.SELL, order.qty, order.price)
+    // if (success) {
+    //   emit('order-updated')
+    // }
+  }
+}
+
+const cancelOrder = async (id: string) => {
+  if (confirm('Cancel order?')) {
+    const success = await provider.cancelOrder(props.activePair, id)
+    if (success) {
+       // refreshData() // Store will be updated by WS
+    }
+  }
+}
+
+const cancelEdit = (order: Order) => {
+  if (originalOrder.value) {
     // Сбрасываем изменения
-    editingOrders.value.set(id, { ...orig })
+    order.price = originalOrder.value.price
+    order.qty = originalOrder.value.qty
+    originalOrder.value = null
   }
 }
 </script>
