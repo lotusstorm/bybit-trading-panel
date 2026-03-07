@@ -17,9 +17,23 @@
       </div>
     </div>
 
-    <!-- Header: Pair Selector & Time Filters -->
     <div class="flex justify-between items-center z-50 relative gap-2">
       <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
+
+      <!-- Buy/Sell Toggle -->
+      <div class="flex bg-[#1a1a1a] p-0.5 rounded-md border border-[#2a2a2a]">
+        <button @click="activeTab = OrderSide.BUY"
+          class="px-3 py-1 text-[10px] font-bold uppercase rounded transition-all"
+          :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white shadow-sm' : 'text-text-secondary hover:text-white'">
+          Buy
+        </button>
+        <button @click="activeTab = OrderSide.SELL"
+          class="px-3 py-1 text-[10px] font-bold uppercase rounded transition-all"
+          :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white shadow-sm' : 'text-text-secondary hover:text-white'">
+          Sell
+        </button>
+      </div>
+
       <TimeFilters v-model:activeFilter="activeTimeFilter" />
     </div>
 
@@ -27,21 +41,22 @@
     <TabsPinned :pinned="pinnedPairs" :activePair="activePair" @update:activePair="activePair = $event"
       @unpin="unpinPair" />
 
-    <!-- Ticker Info -->
-    <TickerPanel v-model:activeTab="activeTab" :ticker="market.currentTicker" :balance="balance" :coinBalance="coinBalance" :coinSymbol="coinSymbol" :bePrice="bePrice" />
-
-    <!-- Stats Table -->
-    <StatsTable :stats="stats" :potentialProfit="potentialProfit" :totalProfit="totalProfit" :avgBuyPrice="avgBuyPrice"
-      :avgSellPrice="avgSellPrice" />
-
-    <!-- OrdersList -->
-    <OrdersList :orders="ordersStore.activeOrders" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
-      :activeTab="activeTab" :netCoins="netCoins" :activePair="activePair" :price="market.currentTicker.price" />
+    <!-- Dynamic Panels -->
+    <div class="mt-4 flex-grow overflow-y-auto pr-1 custom-scrollbar">
+      <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
+        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :stats="buyStat || null" />
+      <SellPanel v-else :ticker="market.currentTicker" :bePrice="bePrice" :coinBalance="coinBalance"
+        :coinSymbol="coinSymbol" :totalProfit="totalProfit" :potentialProfit="potentialProfit"
+        :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :orders="ordersStore.activeOrders"
+        :activePair="activePair" :netCoins="netCoins" :stats="sellStat || null" />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import BuyPanel from '~/components/BuyPanel.vue'
+import SellPanel from '~/components/SellPanel.vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
 import type { StatData } from '~/types'
@@ -62,7 +77,7 @@ const balance = ref(0)
 const coinBalance = ref(0)
 
 const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[1])
-const activeTab = ref(OrderSide.SELL)
+const activeTab = ref(OrderSide.BUY)
 const pinnedPairs = ref(['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
 
 const loginPassword = ref('')
@@ -204,5 +219,22 @@ body {
 #__nuxt {
   display: flex;
   justify-content: center;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 3px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 10px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #444;
 }
 </style>

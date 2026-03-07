@@ -1,44 +1,29 @@
 <template>
   <div class="relative w-[180px]">
     <!-- Trigger -->
-    <button 
-      @click="isOpen = !isOpen" 
-      class="w-full flex justify-between items-center bg-[#1e1e1e] border border-[#2a2a2a] px-3 py-1.5 rounded hover:bg-[#2a2a2a] transition-colors text-sm font-medium"
-      type="button"
-    >
+    <button @click="isOpen = !isOpen"
+      class="w-full flex justify-between items-center bg-[#1e1e1e] border border-[#2a2a2a] px-2 py-1 rounded hover:bg-[#2a2a2a] transition-colors text-sm font-medium"
+      type="button">
       <span>{{ activePair }}</span>
       <LucideChevronDown class="w-4 h-4 text-text-secondary" />
     </button>
-    
+
     <!-- Dropdown -->
-    <div v-if="isOpen" class="absolute top-full left-0 mt-1 w-full bg-[#1e1e1e] border border-[#2a2a2a] rounded shadow-lg z-50">
+    <div v-if="isOpen"
+      class="absolute top-full left-0 mt-1 w-full bg-[#1e1e1e] border border-[#2a2a2a] rounded shadow-lg z-50">
       <div class="p-2 border-b border-[#2a2a2a] flex items-center">
         <LucideSearch class="w-4 h-4 text-text-secondary mr-2" />
-        <input 
-          v-model="search" 
-          type="text" 
-          placeholder="Поиск..." 
-          class="bg-transparent w-full outline-none text-sm text-[#e0e0e0]" 
-        />
+        <input v-model="search" type="text" placeholder="Поиск..."
+          class="bg-transparent w-full outline-none text-sm text-[#e0e0e0]" />
       </div>
       <div class="max-h-48 overflow-y-auto">
-        <div 
-          v-for="pair in filteredPairs" 
-          :key="pair" 
-          class="flex justify-between items-center px-3 py-2 hover:bg-[#2a2a2a] cursor-pointer text-sm group"
-        >
-          <span 
-            @click="selectPair(pair)" 
-            class="flex-1"
-            :class="{ 'text-brand-green': pair === activePair }"
-          >
+        <div v-for="pair in filteredPairs" :key="pair"
+          class="flex justify-between items-center px-3 py-2 hover:bg-[#2a2a2a] cursor-pointer text-sm group">
+          <span @click="selectPair(pair)" class="flex-1" :class="{ 'text-brand-green': pair === activePair }">
             {{ pair }}
           </span>
-          <button 
-            @click.stop="togglePin(pair)" 
-            class="outline-none"
-            :class="isPinned(pair) ? 'text-brand-green' : 'text-text-secondary group-hover:text-white'"
-          >
+          <button @click.stop="togglePin(pair)" class="outline-none"
+            :class="isPinned(pair) ? 'text-brand-green' : 'text-text-secondary group-hover:text-white'">
             <LucidePin class="w-3.5 h-3.5" />
           </button>
         </div>
