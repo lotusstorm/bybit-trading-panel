@@ -32,7 +32,7 @@
                 <!-- Action Button -->
                 <div class="flex-1 flex items-center justify-end px-3 border-l border-border-strong/20">
                     <button @click="createRealOrder(order, index)"
-                        class="bg-brand-green text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-[3px] shadow-lg shadow-brand-green/20 hover:bg-brand-green/80 transition-all active:scale-95 disabled:opacity-20 disabled:pointer-events-none"
+                        class="bg-brand-green text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-[3px] hover:bg-brand-green/80 transition-all active:scale-95 disabled:opacity-20 disabled:pointer-events-none"
                         :disabled="!order.price || !order.qty || isCreating">
                         Create
                     </button>
@@ -41,7 +41,7 @@
 
             <!-- Empty State / Placeholder if no suggestions -->
             <div v-if="virtualOrders.length === 0"
-                class="py-4 border border-dashed border-[#333] rounded flex items-center justify-center text-[10px] text-text-secondary italic">
+                class="py-4 border border-dashed border-border-strong rounded flex items-center justify-center text-[10px] text-text-secondary italic">
                 Waiting for bot signals...
             </div>
         </div>

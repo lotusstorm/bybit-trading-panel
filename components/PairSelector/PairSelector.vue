@@ -2,7 +2,7 @@
   <div class="relative w-[140px]">
     <!-- Trigger -->
     <button @click="isOpen = !isOpen"
-      class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1.5 rounded-[6px] hover:bg-bg-hover transition-all text-sm font-medium shadow-sm group"
+      class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1.5 rounded-[6px] hover:bg-bg-hover transition-all text-sm font-medium group"
       type="button">
       <span class="text-text-primary group-hover:text-white transition-colors">{{ activePair }}</span>
       <LucideChevronDown class="w-4 h-4 text-text-dim group-hover:text-text-secondary transition-all"
@@ -11,7 +11,7 @@
 
     <!-- Dropdown -->
     <div v-if="isOpen"
-      class="absolute top-full left-0 mt-1.5 w-full bg-bg-surface border border-border-strong rounded-[6px] shadow-2xl z-50 overflow-hidden backdrop-blur-xl">
+      class="absolute top-full left-0 mt-1.5 w-full bg-bg-surface border border-border-strong rounded-[6px] z-50 overflow-hidden">
       <div class="p-2 border-b border-border-subtle flex items-center bg-white/[0.02]">
         <LucideSearch class="w-3.5 h-3.5 text-text-dim mr-2" />
         <input v-model="search" type="text" placeholder="Search..."

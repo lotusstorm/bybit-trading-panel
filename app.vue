@@ -1,12 +1,11 @@
 <template>
   <div
-    class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-3 py-4 font-sans select-none border border-border-strong overflow-x-hidden flex flex-col relative shadow-2xl">
+    class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-3 py-4 font-sans select-none border border-border-strong overflow-x-hidden flex flex-col relative">
 
     <!-- Login Overlay -->
     <div v-if="!auth.isAuthenticated"
-      class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8 backdrop-blur-xl">
-      <div
-        class="w-full max-w-[280px] bg-bg-surface border border-border-strong p-8 rounded-[12px] shadow-2xl glass-border">
+      class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8">
+      <div class="w-full max-w-[280px] bg-bg-surface border border-border-strong p-8 rounded-[12px] glass-border">
         <div class="flex flex-col items-center mb-6">
           <div class="w-12 h-12 bg-brand-green/10 rounded-full flex items-center justify-center mb-3">
             <LucideShieldCheck class="w-6 h-6 text-brand-green" />
@@ -19,7 +18,7 @@
           class="w-full bg-bg-dark border border-border-strong px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50" />
 
         <button @click="handleLogin"
-          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98] shadow-lg shadow-brand-green/20">
+          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98]">
           Unlock Terminal
         </button>
         <p v-if="loginError" class="mt-4 text-[11px] text-brand-red text-center font-medium">{{ loginError }}</p>
@@ -32,15 +31,15 @@
         <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
 
         <!-- Buy/Sell Toggle (Refined) -->
-        <div class="flex bg-bg-surface p-0.9 rounded-[8px] border border-border-subtle shadow-inner">
+        <div class="flex bg-bg-surface p-0.9 rounded-[8px] border border-border-subtle">
           <button @click="activeTab = OrderSide.BUY"
             class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
-            :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white shadow-lg shadow-brand-green/20' : 'text-text-dim hover:text-text-secondary'">
+            :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white' : 'text-text-dim hover:text-text-secondary'">
             Buy
           </button>
           <button @click="activeTab = OrderSide.SELL"
             class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
-            :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white shadow-lg shadow-brand-red/20' : 'text-text-dim hover:text-text-secondary'">
+            :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white' : 'text-text-dim hover:text-text-secondary'">
             Sell
           </button>
         </div>
@@ -60,7 +59,7 @@
         :coinSymbol="coinSymbol" :coinBalance="coinBalance">
         <template #stats>
           <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
-            :potentialProfit="potentialProfit" :priceDiff="priceDiff" />
+            :potentialProfit="potentialProfit" />
         </template>
       </BuyPanel>
       <SellPanel v-else :ticker="market.currentTicker" :bePrice="bePrice" :coinBalance="coinBalance"
@@ -69,7 +68,7 @@
         :activePair="activePair" :netCoins="netCoins" :usdtBalance="balance">
         <template #stats>
           <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
-            :potentialProfit="potentialProfit" :priceDiff="priceDiff" />
+            :potentialProfit="potentialProfit" />
         </template>
       </SellPanel>
     </main>
@@ -147,11 +146,6 @@ const potentialProfit = computed(() => {
 
 const totalProfit = computed(() => {
   return (sellStat.value?.coins || 0) * (sellStat.value?.avgPrice || 0) - (sellStat.value?.coins || 0) * (buyStat.value?.avgPrice || 0)
-})
-
-const priceDiff = computed(() => {
-  if (avgBuyPrice.value === 0) return 0
-  return ((market.currentTicker.price - avgBuyPrice.value) / avgBuyPrice.value) * 100
 })
 
 const handleLogin = async () => {

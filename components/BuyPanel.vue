@@ -11,12 +11,12 @@
         <slot name="stats" />
 
         <!-- Top Section: Virtual Orders -->
-        <div class="bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle shadow-sm">
+        <div class="bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle">
             <VirtualOrders :activePair="activePair" />
         </div>
 
         <!-- Bottom Section: Real Active Buy Orders -->
-        <div class="flex flex-col gap-2.5 bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle shadow-sm">
+        <div class="flex flex-col gap-2.5 bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle">
             <div class="flex items-center justify-between px-1">
                 <span class="text-[10px] uppercase font-bold text-brand-green tracking-wider">Active Buy Orders</span>
             </div>

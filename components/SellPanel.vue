@@ -11,7 +11,7 @@
         <slot name="stats" />
 
         <!-- Bottom Section: Real Active Sell Orders -->
-        <div class="flex flex-col gap-2.5 bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle shadow-sm">
+        <div class="flex flex-col gap-2.5 bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle">
             <div class="flex items-center justify-between px-1">
                 <span class="text-[10px] uppercase font-bold text-brand-red tracking-wider">Active Sell Orders</span>
             </div>

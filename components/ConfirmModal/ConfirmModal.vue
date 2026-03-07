@@ -1,10 +1,10 @@
 <template>
   <Teleport to="body">
     <div v-if="isOpen"
-      class="fixed inset-0 bg-black/70 flex items-center justify-center z-[100] px-4 font-sans backdrop-blur-sm transition-opacity">
+      class="fixed inset-0 bg-black/70 flex items-center justify-center z-[100] px-4 font-sans transition-opacity">
       <div
-        class="bg-bg-surface border border-[#3a3a3a] rounded-lg p-5 w-full max-w-[320px] shadow-2xl animate-in zoom-in-95 duration-200">
-        <h3 class="text-white text-base font-bold mb-2">{{ title }}</h3>
+        class="bg-bg-surface border border-border-strong rounded-lg p-5 w-full max-w-[320px] animate-in zoom-in-95 duration-200">
+        <h3 class="text-text-bright text-base font-bold mb-2">{{ title }}</h3>
         <p class="text-text-secondary text-sm mb-5 leading-relaxed">{{ message }}</p>
 
         <label v-if="showCheckbox"
@@ -15,7 +15,7 @@
 
         <div class="flex justify-end gap-3">
           <button @click="cancel"
-            class="px-4 py-1.5 rounded text-xs font-semibold text-text-secondary hover:text-white transition-colors bg-[#2a2a2a] hover:bg-[#3a3a3a]">
+            class="px-4 py-1.5 rounded text-xs font-semibold text-text-secondary hover:text-text-bright transition-colors bg-bg-surface-strong hover:bg-bg-hover">
             Отмена
           </button>
           <button @click="confirm"

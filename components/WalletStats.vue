@@ -1,11 +1,10 @@
 <template>
-    <div
-        class="grid grid-cols-2 gap-2 bg-bg-surface/30 p-2 rounded-[10px] border border-border-subtle shadow-sm font-sans">
+    <div class="grid grid-cols-2 gap-2 bg-bg-surface/30 p-2 rounded-[10px] border border-border-subtle font-sans">
         <!-- USDT Wallet -->
         <div class="flex flex-col gap-1 pr-2 border-r border-border-subtle/50">
             <div class="flex items-center justify-between">
                 <span class="text-text-dim text-[9px] uppercase font-extrabold tracking-wider">USDT Wallet</span>
-                <span class="text-[8px] px-1 bg-brand-green/10 text-brand-green rounded font-bold">Total</span>
+                <Badge>Total</Badge>
             </div>
             <div class="flex flex-col">
                 <span class="text-[11px] font-bold text-text-primary leading-tight">
@@ -23,12 +22,12 @@
             <div class="flex items-center justify-between">
                 <span class="text-text-dim text-[9px] uppercase font-extrabold tracking-wider">{{ coinSymbol }}
                     Wallet</span>
-                <span class="text-[8px] px-1 bg-brand-green/10 text-brand-green rounded font-bold">Total</span>
+                <Badge>Total</Badge>
             </div>
             <div class="flex flex-col">
                 <span class="text-[11px] font-bold text-text-primary leading-tight">
                     {{ coinTotal.toFixed(4) }} <span class="text-[9px] text-text-dim ml-0.5 uppercase">{{ coinSymbol
-                    }}</span>
+                        }}</span>
                 </span>
                 <div class="flex items-center justify-between mt-1 pt-1 border-t border-dashed border-border-subtle/30">
                     <span class="text-[8px] text-text-dim font-bold uppercase">Available</span>
@@ -41,6 +40,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import Badge from '~/components/UI/Badge.vue';
 
 const props = defineProps<{
     usdtTotal: number,

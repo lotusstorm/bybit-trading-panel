@@ -30,11 +30,11 @@
             </span>
           </td>
           <td class="py-1 text-right font-sans pr-[0.8rem]"
-            :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
+            :class="row.type === OrderSide.BUY ? 'text-text-bright' : 'text-text-bright'">
             {{ row.amount.toFixed(2) }}
           </td>
           <td class="py-1 text-right font-sans pr-[0.8rem]"
-            :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
+            :class="row.type === OrderSide.BUY ? 'text-text-bright' : 'text-text-bright'">
             {{ row.type === OrderSide.BUY ? totalProfit.toFixed(2) : potentialProfit.toFixed(2) }}
           </td>
         </tr>

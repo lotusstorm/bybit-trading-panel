@@ -4,7 +4,7 @@
     <div class="flex justify-between items-center mb-2 gap-2 px-1">
       <button @click="showAll = !showAll"
         class="text-[9px] uppercase px-1.5 py-0.5 rounded-[2px] border transition-colors"
-        :class="showAll ? 'bg-bg-dark border-text-secondary text-text-secondary' : 'bg-[#1a1a1a] border-[#2a2a2a] text-white'">
+        :class="showAll ? 'bg-bg-dark border-border-strong text-text-secondary' : 'bg-bg-surface-strong border-border-strong text-text-bright'">
         {{ showAll ? 'Show Matching' : 'Show All' }}
       </button>
       <button @click="cancelAll"
@@ -70,7 +70,7 @@
 
       <!-- Empty State -->
       <div v-if="filteredOrders.length === 0"
-        class="py-2 text-center text-[9px] text-text-secondary italic bg-[#1a1a1a]/10 rounded border border-dashed border-[#222]">
+        class="py-2 text-center text-[9px] text-text-secondary italic bg-bg-surface-strong/10 rounded border border-dashed border-border-strong">
         No {{ showAll ? '' : 'matching' }} {{ props.side ? props.side.toLowerCase() : 'active' }} orders
       </div>
     </div>
