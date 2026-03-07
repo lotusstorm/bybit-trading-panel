@@ -1,31 +1,53 @@
-@import 'tailwindcss';
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap");
+@import "tailwindcss";
 
 @theme {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+
   --color-brand-green: #20b26c;
+  --color-brand-green-dim: #153a2b;
   --color-brand-red: #f6465d;
-  --color-bg-dark: #121212;
-  --color-bg-surface: #1e1e1e;
-  --color-bg-hover: #2a2a2a;
-  --color-text-primary: #e0e0e0;
-  --color-text-secondary: #8e8e8e;
+  --color-brand-red-dim: #3d1a21;
+
+  --color-bg-dark: #0d0d0d;
+  --color-bg-surface: #161616;
+  --color-bg-hover: #1f1f1f;
+  --color-bg-active: #262626;
+
+  --color-border-subtle: #222222;
+  --color-border-strong: #333333;
+
+  --color-text-primary: #f0f0f0;
+  --color-text-secondary: #a0a0a0;
+  --color-text-dim: #606060;
+}
+
+@utility glass-surface {
+  @apply bg-white/[0.03] backdrop-blur-md border border-white/[0.05];
+}
+
+@utility glass-border {
+  @apply border border-white/[0.08];
 }
 
 body {
-  @apply bg-[#121212] text-[#e0e0e0] font-sans;
+  @apply bg-bg-dark text-text-primary font-sans antialiased select-none;
+  margin: 0;
+  padding: 0;
 }
 
 /* Custom scrollbar for dark theme */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: #121212;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a2a2a;
-  border-radius: 3px;
+  background: var(--color-border-strong);
+  border-radius: 10px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a3a3a;
+  background: #444;
 }

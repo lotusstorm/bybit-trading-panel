@@ -1,8 +1,9 @@
 <template>
   <div
-    class="flex bg-[#1e1e1e] border border-[#2a2a2a] rounded overflow-hidden text-xs font-semibold text-text-secondary">
-    <button v-for="tf in TIME_FILTERS" :key="tf" class="px-2 py-1.5 hover:bg-[#2a2a2a] transition-colors"
-      :class="{ 'bg-[#2a2a2a] text-white': activeFilter === tf }" @click="emit('update:activeFilter', tf)">
+    class="flex bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[10px] font-bold text-text-dim shadow-sm">
+    <button v-for="tf in TIME_FILTERS" :key="tf" class="px-2.5 py-1.5 transition-all text-center min-w-[32px]"
+      :class="activeFilter === tf ? 'bg-bg-active text-text-primary shadow-inner' : 'hover:bg-bg-hover hover:text-text-secondary'"
+      @click="emit('update:activeFilter', tf)">
       {{ tf }}
     </button>
   </div>

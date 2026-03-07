@@ -5,34 +5,34 @@
             <span class="text-[9px] text-text-secondary italic">Click to edit & create</span>
         </div>
 
-        <div class="flex flex-col gap-[2px]">
+        <div class="flex flex-col gap-[1px]">
             <div v-for="(order, index) in virtualOrders" :key="index"
-                class="flex items-stretch border border-dashed border-brand-green/50 h-[26px] bg-brand-green/5 group hover:border-brand-green transition-colors">
+                class="flex items-stretch border border-border-subtle h-[28px] bg-brand-green-dim/10 group hover:border-brand-green/30 transition-colors rounded-[2px] overflow-hidden">
 
                 <!-- Indicator/Type -->
                 <div
-                    class="flex items-center justify-center w-[40px] bg-brand-green/10 text-[9px] font-bold text-brand-green uppercase">
-                    VT
+                    class="flex items-center justify-center w-[40px] bg-brand-green/10 text-[9px] font-bold text-brand-green uppercase tracking-tighter">
+                    BOT
                 </div>
 
                 <!-- Price Input -->
-                <div class="flex items-center justify-center w-[80px] border-r border-brand-green/20">
+                <div class="flex items-center justify-center w-[85px] border-l border-border-strong/20">
                     <input type="number" v-model="order.price"
-                        class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans focus:bg-white/5 transition-colors"
+                        class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans focus:bg-white/5 transition-colors"
                         placeholder="Price" />
                 </div>
 
                 <!-- Qty Input -->
-                <div class="flex items-center justify-center w-[80px] border-r border-brand-green/20">
+                <div class="flex items-center justify-center w-[85px] border-l border-border-strong/20">
                     <input type="number" v-model="order.qty"
-                        class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans focus:bg-white/5 transition-colors"
+                        class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans focus:bg-white/5 transition-colors"
                         placeholder="Qty" />
                 </div>
 
                 <!-- Action Button -->
-                <div class="flex-1 flex items-center justify-end px-2">
+                <div class="flex-1 flex items-center justify-end px-3 border-l border-border-strong/20">
                     <button @click="createRealOrder(order, index)"
-                        class="bg-brand-green text-white text-[10px] font-bold uppercase px-2 py-0.5 rounded-[2px] opacity-80 hover:opacity-100 transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none"
+                        class="bg-brand-green text-white text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-[3px] shadow-lg shadow-brand-green/20 hover:bg-brand-green/80 transition-all active:scale-95 disabled:opacity-20 disabled:pointer-events-none"
                         :disabled="!order.price || !order.qty || isCreating">
                         Create
                     </button>

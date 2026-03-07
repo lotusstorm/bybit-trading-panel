@@ -1,55 +1,75 @@
 <template>
   <div
-    class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-2 py-3 font-sans select-none border border-[#2a2a2a] overflow-x-hidden flex flex-col relative">
+    class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-3 py-4 font-sans select-none border border-border-strong overflow-x-hidden flex flex-col relative shadow-2xl">
 
     <!-- Login Overlay -->
     <div v-if="!auth.isAuthenticated"
-      class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8 backdrop-blur-sm">
-      <div class="w-full max-w-[280px] bg-[#1a1a1a] border border-[#2a2a2a] p-6 rounded-lg shadow-2xl">
-        <h2 class="text-lg font-bold mb-4 text-center">Authorization</h2>
+      class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8 backdrop-blur-xl">
+      <div
+        class="w-full max-w-[280px] bg-bg-surface border border-border-strong p-8 rounded-[12px] shadow-2xl glass-border">
+        <div class="flex flex-col items-center mb-6">
+          <div class="w-12 h-12 bg-brand-green/10 rounded-full flex items-center justify-center mb-3">
+            <LucideShieldCheck class="w-6 h-6 text-brand-green" />
+          </div>
+          <h2 class="text-lg font-bold">Terminal Login</h2>
+          <p class="text-xs text-text-dim text-center mt-1">Authorized access only</p>
+        </div>
+
         <input v-model="loginPassword" type="password" placeholder="Master Password" @keyup.enter="handleLogin"
-          class="w-full bg-bg-dark border border-[#333] px-3 py-2 rounded mb-3 text-sm focus:border-brand-green outline-none" />
+          class="w-full bg-bg-dark border border-border-strong px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50" />
+
         <button @click="handleLogin"
-          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2 rounded text-sm transition-colors">
-          Login
+          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98] shadow-lg shadow-brand-green/20">
+          Unlock Terminal
         </button>
-        <p v-if="loginError" class="mt-3 text-[11px] text-brand-red text-center">{{ loginError }}</p>
+        <p v-if="loginError" class="mt-4 text-[11px] text-brand-red text-center font-medium">{{ loginError }}</p>
       </div>
     </div>
 
-    <div class="flex justify-between items-center z-50 relative gap-2">
-      <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
+    <!-- Main Header -->
+    <header class="z-50 relative space-y-4">
+      <div class="flex justify-between items-center gap-3">
+        <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
 
-      <!-- Buy/Sell Toggle -->
-      <div class="flex bg-[#1a1a1a] p-0.5 rounded-md border border-[#2a2a2a]">
-        <button @click="activeTab = OrderSide.BUY"
-          class="px-3 py-1 text-[10px] font-bold uppercase rounded transition-all"
-          :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white shadow-sm' : 'text-text-secondary hover:text-white'">
-          Buy
-        </button>
-        <button @click="activeTab = OrderSide.SELL"
-          class="px-3 py-1 text-[10px] font-bold uppercase rounded transition-all"
-          :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white shadow-sm' : 'text-text-secondary hover:text-white'">
-          Sell
-        </button>
+        <!-- Buy/Sell Toggle (Refined) -->
+        <div class="flex bg-bg-surface p-1 rounded-[8px] border border-border-subtle shadow-inner">
+          <button @click="activeTab = OrderSide.BUY"
+            class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
+            :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white shadow-lg shadow-brand-green/20' : 'text-text-dim hover:text-text-secondary'">
+            Buy
+          </button>
+          <button @click="activeTab = OrderSide.SELL"
+            class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
+            :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white shadow-lg shadow-brand-red/20' : 'text-text-dim hover:text-text-secondary'">
+            Sell
+          </button>
+        </div>
+
+        <TimeFilters v-model:activeFilter="activeTimeFilter" />
       </div>
 
-      <TimeFilters v-model:activeFilter="activeTimeFilter" />
-    </div>
-
-    <!-- Pinned Pairs -->
-    <TabsPinned :pinned="pinnedPairs" :activePair="activePair" @update:activePair="activePair = $event"
-      @unpin="unpinPair" />
+      <!-- Pinned Pairs (Modernized) -->
+      <TabsPinned :pinned="pinnedPairs" :activePair="activePair" @update:activePair="activePair = $event"
+        @unpin="unpinPair" />
+    </header>
 
     <!-- Dynamic Panels -->
-    <div class="mt-4 flex-grow overflow-y-auto pr-1 custom-scrollbar">
+    <main class="mt-5 flex-grow overflow-y-auto pr-1 custom-scrollbar">
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
-        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :stats="buyStat || null" />
+        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins">
+        <template #stats>
+          <TradeStats :buyStats="buyStat" :sellStats="sellStat" />
+        </template>
+      </BuyPanel>
       <SellPanel v-else :ticker="market.currentTicker" :bePrice="bePrice" :coinBalance="coinBalance"
         :coinSymbol="coinSymbol" :totalProfit="totalProfit" :potentialProfit="potentialProfit"
         :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :orders="ordersStore.activeOrders"
-        :activePair="activePair" :netCoins="netCoins" :stats="sellStat || null" />
-    </div>
+        :activePair="activePair" :netCoins="netCoins">
+        <template #stats>
+          <TradeStats :buyStats="buyStat" :sellStats="sellStat" />
+        </template>
+      </SellPanel>
+    </main>
   </div>
 </template>
 
@@ -57,6 +77,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import BuyPanel from '~/components/BuyPanel.vue'
 import SellPanel from '~/components/SellPanel.vue'
+import TradeStats from '~/components/TradeStats.vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
 import type { StatData } from '~/types'

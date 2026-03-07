@@ -14,56 +14,55 @@
     </div>
 
     <!-- Order Rows -->
-    <div class="flex flex-col gap-[2px]">
-      <div v-for="order in filteredOrders" :key="order.id" class="flex items-stretch border h-[26px] bg-bg-dark/40"
-        :class="order.type === OrderSide.SELL ? 'border-brand-red/30' : 'border-brand-green/30'">
+    <div class="flex flex-col gap-[1px]">
+      <div v-for="order in filteredOrders" :key="order.id"
+        class="flex items-stretch border h-[28px] bg-bg-surface/60 transition-colors group"
+        :class="order.type === OrderSide.SELL ? 'border-brand-red/10 hover:border-brand-red/30' : 'border-brand-green/10 hover:border-brand-green/30'">
 
-        <!-- Instant Execution Button (Replaces Type Label) -->
+        <!-- Instant Execution Button -->
         <button @click="executeInstant(order)"
-          class="flex items-center justify-between w-[100px] text-[9px] font-bold uppercase px-2 transition-all active:scale-95 group"
-          :class="order.type === OrderSide.SELL ? 'bg-brand-red/20 text-brand-red hover:bg-brand-red/40' : 'bg-brand-green/20 text-brand-green hover:bg-brand-green/40'"
-          title="Instant execution at market price">
+          class="flex items-center justify-between w-[110px] text-[10px] font-bold uppercase px-3 transition-all active:scale-95"
+          :class="order.type === OrderSide.SELL ? 'bg-brand-red/5 text-brand-red hover:bg-brand-red/15' : 'bg-brand-green/5 text-brand-green hover:bg-brand-green/15'"
+          title="Instant market execution">
           <span>{{ order.type === OrderSide.SELL ? 'SELL' : 'BUY' }}</span>
-          <span class="font-sans opacity-80 group-hover:opacity-100">
-            ({{ getPotentialProfit(order) }})
+          <span class="font-sans text-[9px] opacity-60">
+            {{ getPotentialProfit(order) }}
           </span>
         </button>
 
         <!-- Price Input -->
-        <div class="flex items-center justify-center w-[80px] border-r border-[#222]">
+        <div class="flex items-center justify-center w-[85px] border-l border-border-subtle/30">
           <input type="number" :value="order.price" @focus="selectOrder(order)" @input="updatePrice(order, $event)"
-            class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans focus:bg-white/5 transition-colors"
-            title="Limit Price" />
+            class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans focus:bg-white/5 transition-colors" />
         </div>
 
         <!-- Quantity Input -->
-        <div class="flex items-center justify-center w-[80px] border-r border-[#222]">
+        <div class="flex items-center justify-center w-[85px] border-l border-border-subtle/30">
           <input type="number" :value="order.qty" @focus="selectOrder(order)" @input="updateQty(order, $event)"
-            class="bg-transparent text-[11px] text-center w-full outline-none text-white font-sans focus:bg-white/5 transition-colors"
-            title="Quantity" />
+            class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans focus:bg-white/5 transition-colors" />
         </div>
 
-        <!-- Current Order Profit & Actions -->
-        <div class="flex-1 flex items-center justify-between px-2 min-w-0">
-          <div class="text-[10px] font-sans truncate mr-1"
-            :class="getEstProfit(order).startsWith('+') ? 'text-brand-green' : (getEstProfit(order) === '+0.00' ? 'text-text-secondary' : 'text-brand-red')">
+        <!-- Profit & Actions -->
+        <div class="flex-1 flex items-center justify-between px-3 min-w-0 border-l border-border-subtle/30">
+          <div class="text-[10px] font-medium font-sans truncate mr-1"
+            :class="getEstProfit(order).startsWith('+') ? 'text-brand-green' : (getEstProfit(order) === '+0.00' ? 'text-text-dim' : 'text-brand-red')">
             {{ getEstProfit(order) }}
           </div>
 
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-2">
             <template v-if="isDirty(order)">
               <button @click="cancelEdit(order, originalOrder, true)"
-                class="text-text-secondary hover:text-white text-[9px] font-bold uppercase transition-colors px-1">
+                class="text-text-dim hover:text-text-primary text-[9px] font-bold uppercase transition-colors">
                 ESC
               </button>
               <button @click="saveOrder(order)"
-                class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors px-1">
+                class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors">
                 SAVE
               </button>
             </template>
-            <button v-else @click="cancelOrder(order.id)" title="Cancel Order"
-              class="text-text-secondary hover:text-brand-red transition-colors flex items-center justify-center outline-none">
-              <span class="text-[14px] leading-none">×</span>
+            <button v-else @click="cancelOrder(order.id)"
+              class="text-text-dim hover:text-brand-red transition-all flex items-center justify-center opacity-0 group-hover:opacity-100">
+              <LucideX class="w-3.5 h-3.5" />
             </button>
           </div>
         </div>

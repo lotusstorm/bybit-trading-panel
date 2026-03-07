@@ -1,76 +1,74 @@
 <template>
-    <div class="flex flex-col gap-3">
+    <div class="flex flex-col gap-4">
         <!-- Header: BE Price and Coin Balance -->
-        <div class="flex items-center justify-between border-b border-[#2a2a2a] pb-2">
-            <div class="flex flex-col gap-0.5">
-                <span class="text-text-secondary text-[10px]">Break-Even Price</span>
-                <span class="font-sans text-sm font-bold text-white">
+        <div class="flex items-center justify-between border-b border-border-subtle pb-3">
+            <div class="flex flex-col gap-1">
+                <span class="text-text-dim text-[10px] uppercase font-bold tracking-wider">Break-Even</span>
+                <span class="font-sans text-[13px] font-bold text-text-primary tracking-tight">
                     {{ bePrice.toFixed(3) }}
                 </span>
-                <span class="text-text-secondary text-[9px] mt-0.5">Current: <span
-                        :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">{{ ticker.price }}</span></span>
+                <span class="text-[10px] font-medium">
+                    <span class="text-text-dim/60">NOW:</span>
+                    <span class="ml-1" :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">{{ ticker.price
+                        }}</span>
+                </span>
             </div>
 
             <!-- Balance Focus: COIN -->
             <div class="flex flex-col text-right">
-                <span class="text-text-secondary text-[10px]">Holding</span>
-                <span class="font-sans text-[11px] text-white font-bold mt-0.5">
-                    {{ coinBalance.toFixed(4) }} <span class="text-[10px] text-text-secondary ml-0.5">{{ coinSymbol
+                <span class="text-text-dim text-[10px] uppercase font-bold tracking-wider mb-0.5">Portfolio</span>
+                <span class="font-sans text-[11px] text-text-primary font-bold">
+                    {{ coinBalance.toFixed(4) }} <span class="text-[10px] text-text-dim font-normal ml-0.5 uppercase">{{
+                        coinSymbol
                         }}</span>
                 </span>
             </div>
         </div>
 
-        <!-- Profit Stats -->
-        <div class="grid grid-cols-2 gap-2 text-[10px] font-sans">
-            <div class="bg-[#1a1a1a] p-2 rounded flex flex-col items-center">
-                <span class="text-text-secondary mb-1">Realized Profit</span>
-                <span class="text-brand-green font-bold text-xs" :class="{ 'text-brand-red': totalProfit < 0 }">
-                    {{ totalProfit.toFixed(2) }} USD
+        <!-- Profit Stats (Modernized) -->
+        <div class="grid grid-cols-2 gap-3 text-[10px] font-sans">
+            <div
+                class="bg-bg-surface/50 border border-border-subtle p-3 rounded-[10px] flex flex-col items-center shadow-inner">
+                <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-1.5">Realized</span>
+                <span class="text-brand-green font-bold text-[13px] tracking-tight"
+                    :class="{ 'text-brand-red': totalProfit < 0 }">
+                    {{ totalProfit.toFixed(2) }} <span class="text-[9px] font-medium opacity-60">USD</span>
                 </span>
             </div>
-            <div class="bg-[#1a1a1a] p-2 rounded flex flex-col items-center">
-                <span class="text-text-secondary mb-1">Potential (Unrealized)</span>
-                <span class="text-brand-green font-bold text-xs" :class="{ 'text-brand-red': potentialProfit < 0 }">
-                    {{ potentialProfit.toFixed(2) }} USD
-                </span>
-            </div>
-        </div>
-
-        <!-- Stats Summary (Trade Stats) -->
-        <div v-if="stats" class="grid grid-cols-2 gap-2 text-[10px] font-sans pb-1">
-            <div class="bg-[#1a1a1a]/60 p-2 rounded flex flex-col items-center border border-[#222]">
-                <span class="text-text-secondary mb-1">Total Sold</span>
-                <span class="text-white font-bold text-xs">
-                    {{ stats.coins.toFixed(3) }} <span class="text-[9px] text-text-secondary">Coins</span>
-                </span>
-            </div>
-            <div class="bg-[#1a1a1a]/60 p-2 rounded flex flex-col items-center border border-[#222]">
-                <span class="text-text-secondary mb-1">Total Received</span>
-                <span class="text-white font-bold text-xs">
-                    {{ stats.amount.toFixed(2) }} <span class="text-[9px] text-text-secondary">USDT</span>
+            <div
+                class="bg-bg-surface/50 border border-border-subtle p-3 rounded-[10px] flex flex-col items-center shadow-inner">
+                <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-1.5">Potential</span>
+                <span class="text-brand-green font-bold text-[13px] tracking-tight"
+                    :class="{ 'text-brand-red': potentialProfit < 0 }">
+                    {{ potentialProfit.toFixed(2) }} <span class="text-[9px] font-medium opacity-60">USD</span>
                 </span>
             </div>
         </div>
 
-        <!-- Avg Price Context -->
+        <!-- Slot for Trade Stats -->
+        <slot name="stats" />
+
+        <!-- Avg Price Context (Refined) -->
         <div
-            class="flex justify-between items-center px-2 py-1 bg-bg-dark/50 border border-[#2a2a2a] rounded text-[9px]">
-            <div class="flex gap-2">
-                <span class="text-text-secondary">Avg Buy: <span class="text-white">{{ avgBuyPrice.toFixed(3)
+            class="flex justify-between items-center px-3 py-2 bg-text-dim/5 border border-border-subtle/50 rounded-[8px] text-[10px]">
+            <div class="flex gap-4">
+                <span class="text-text-dim font-medium uppercase text-[9px]">Buy: <span
+                        class="text-text-primary font-bold">{{ avgBuyPrice.toFixed(3)
                         }}</span></span>
-                <span class="text-text-secondary">Avg Sell: <span class="text-white">{{ avgSellPrice.toFixed(3)
+                <span class="text-text-dim font-medium uppercase text-[9px]">Sell: <span
+                        class="text-text-primary font-bold">{{ avgSellPrice.toFixed(3)
                         }}</span></span>
             </div>
-            <span class="font-bold" :class="avgPriceDiffProgress > 0 ? 'text-brand-green' : 'text-brand-red'">
-                {{ avgPriceDiffProgress.toFixed(2) }}%
+            <span class="font-bold px-1.5 py-0.5 rounded-[4px]"
+                :class="avgPriceDiffProgress > 0 ? 'bg-brand-green/10 text-brand-green' : 'bg-brand-red/10 text-brand-red'">
+                {{ avgPriceDiffProgress > 0 ? '+' : '' }}{{ avgPriceDiffProgress.toFixed(2) }}%
             </span>
         </div>
 
         <!-- Bottom Section: Real Active Sell Orders -->
-        <div class="flex flex-col gap-2 bg-[#1a1a1a]/40 p-2 rounded border border-[#222]">
+        <div class="flex flex-col gap-2.5 bg-bg-surface/30 p-2.5 rounded-[10px] border border-border-subtle shadow-sm">
             <div class="flex items-center justify-between px-1">
-                <span class="text-[10px] uppercase font-bold text-brand-red/80">Active Sell Orders</span>
+                <span class="text-[10px] uppercase font-bold text-brand-red tracking-wider">Active Sell Orders</span>
             </div>
 
             <OrdersList :orders="orders || []" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
@@ -97,8 +95,7 @@ const props = defineProps<{
     avgSellPrice: number,
     orders: Array<any>,
     activePair: string,
-    netCoins: number,
-    stats: { coins: number, amount: number } | null
+    netCoins: number
 }>()
 
 const priceIsUp = computed(() => props.ticker.change24h > 0)

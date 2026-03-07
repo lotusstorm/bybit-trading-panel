@@ -1,21 +1,15 @@
 <template>
-  <div class="flex items-center gap-2 overflow-x-auto pb-1 mt-3 scrollbar-hide">
-    <div 
-      v-for="pair in pinned" 
-      :key="pair" 
-      class="flex items-center bg-transparent border border-[#3a3a3a] rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap group transition-colors hover:border-[#4a4a4a]"
-    >
-      <span 
-        class="cursor-pointer mr-2 text-[#e0e0e0] hover:text-white transition-colors"
-        @click="emit('update:activePair', pair)"
-      >
+  <div class="flex items-center gap-2 overflow-x-auto pb-1 mt-3 scrollbar-hide no-scrollbar">
+    <div v-for="pair in pinned" :key="pair"
+      class="flex items-center bg-bg-surface/50 border border-border-subtle rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap group transition-all"
+      :class="pair === activePair ? 'border-brand-green/30 px-3.5 bg-brand-green/5' : 'hover:border-border-strong hover:bg-bg-hover'">
+      <span class="cursor-pointer mr-2 transition-colors"
+        :class="pair === activePair ? 'text-brand-green' : 'text-text-secondary group-hover:text-text-primary'"
+        @click="emit('update:activePair', pair)">
         {{ pair }}
       </span>
-      <button 
-        @click.stop="unpin(pair)" 
-        class="outline-none"
-      >
-        <LucideX class="w-3.5 h-3.5 text-text-secondary cursor-pointer hover:text-brand-red transition-colors" />
+      <button @click.stop="unpin(pair)" class="outline-none opacity-0 group-hover:opacity-100 transition-opacity">
+        <LucideX class="w-3 h-3 text-text-dim hover:text-brand-red transition-colors" />
       </button>
     </div>
   </div>
@@ -42,6 +36,7 @@ const unpin = (pair: string) => {
 .scrollbar-hide::-webkit-scrollbar {
   display: none;
 }
+
 .scrollbar-hide {
   -ms-overflow-style: none;
   scrollbar-width: none;
