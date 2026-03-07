@@ -54,23 +54,17 @@
 
     <!-- Dynamic Panels -->
     <main class="mt-2 flex-grow overflow-y-auto pr-1">
+      <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
+      <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
+        :coinSymbol="coinSymbol" />
+      <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
+        :potentialProfit="potentialProfit" />
+
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
-        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :bePrice="bePrice"
-        :coinSymbol="coinSymbol" :coinBalance="coinBalance">
-        <template #stats>
-          <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
-            :potentialProfit="potentialProfit" />
-        </template>
-      </BuyPanel>
-      <SellPanel v-else :ticker="market.currentTicker" :bePrice="bePrice" :coinBalance="coinBalance"
-        :coinSymbol="coinSymbol" :totalProfit="totalProfit" :potentialProfit="potentialProfit"
-        :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :orders="ordersStore.activeOrders"
-        :activePair="activePair" :netCoins="netCoins" :usdtBalance="balance">
-        <template #stats>
-          <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
-            :potentialProfit="potentialProfit" />
-        </template>
-      </SellPanel>
+        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :avgBuyPrice="avgBuyPrice"
+        :avgSellPrice="avgSellPrice" />
+      <SellPanel v-else :ticker="market.currentTicker" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
+        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" />
     </main>
   </div>
 </template>
@@ -80,6 +74,8 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import BuyPanel from '~/components/BuyPanel.vue'
 import SellPanel from '~/components/SellPanel.vue'
 import TradeStats from '~/components/TradeStats.vue'
+import MarketTickerStats from '~/components/MarketTickerStats.vue'
+import WalletStats from '~/components/WalletStats.vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
 import type { StatData } from '~/types'

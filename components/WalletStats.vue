@@ -45,20 +45,23 @@ import Badge from '~/components/UI/Badge.vue';
 const props = defineProps<{
     usdtTotal: number,
     coinTotal: number,
-    activeBuyOrders: Array<any>,
-    activeSellOrders: Array<any>,
+    orders: Array<any>,
     coinSymbol: string
 }>()
 
+
+const activeBuyOrders = computed(() => props.orders.filter(o => o.type === OrderSide.BUY))
+const activeSellOrders = computed(() => props.orders.filter(o => o.type === OrderSide.SELL))
+
 const usdtAvailable = computed(() => {
-    const locked = props.activeBuyOrders.reduce((sum, order) => {
+    const locked = activeBuyOrders.value.reduce((sum, order) => {
         return sum + (Number(order.price) * Number(order.qty))
     }, 0)
     return Math.max(0, props.usdtTotal - locked)
 })
 
 const coinAvailable = computed(() => {
-    const locked = props.activeSellOrders.reduce((sum, order) => {
+    const locked = activeSellOrders.value.reduce((sum, order) => {
         return sum + Number(order.qty)
     }, 0)
     return Math.max(0, props.coinTotal - locked)
