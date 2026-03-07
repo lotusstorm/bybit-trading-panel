@@ -1,10 +1,10 @@
 <template>
   <div class="flex items-center gap-2 overflow-x-auto pb-1 mt-3 scrollbar-hide no-scrollbar">
     <div v-for="pair in pinned" :key="pair"
-      class="flex items-center bg-bg-surface/50 border border-border-subtle rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap group transition-all"
-      :class="pair === activePair ? 'border-brand-green/30 px-3.5 bg-brand-green/5' : 'hover:border-border-strong hover:bg-bg-hover'">
+      class="flex items-center border border-border-subtle rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap group transition-all"
+      :class="pair === activePair ? 'bg-bg-base' : 'bg-bg-surface'">
       <span class="cursor-pointer mr-2 transition-colors"
-        :class="pair === activePair ? 'text-brand-green' : 'text-text-secondary group-hover:text-text-primary'"
+        :class="pair === activePair ? 'text-text-primary' : 'text-text-dim group-hover:text-text-primary'"
         @click="emit('update:activePair', pair)">
         {{ pair }}
       </span>

@@ -1,13 +1,13 @@
 <template>
   <div
-    class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-3 py-4 font-sans select-none border border-border-strong overflow-x-hidden flex flex-col relative">
+    class="w-[470px] min-h-[600px] bg-bg-base text-text-primary px-3 py-4 font-sans select-none border border-border-subtle overflow-x-hidden flex flex-col relative">
 
     <!-- Login Overlay -->
     <div v-if="!auth.isAuthenticated"
-      class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8">
-      <div class="w-full max-w-[280px] bg-bg-surface border border-border-strong p-8 rounded-[12px] glass-border">
+      class="absolute inset-0 z-[100] bg-bg-base/95 flex flex-col items-center justify-center p-8">
+      <div class="w-full max-w-[280px] bg-bg-surface border border-border-subtle p-8 rounded-[12px] glass-border">
         <div class="flex flex-col items-center mb-6">
-          <div class="w-12 h-12 bg-brand-green/10 rounded-full flex items-center justify-center mb-3">
+          <div class="w-12 h-12 bg-brand-green rounded-full flex items-center justify-center mb-3">
             <LucideShieldCheck class="w-6 h-6 text-brand-green" />
           </div>
           <h2 class="text-lg font-bold">Terminal Login</h2>
@@ -15,10 +15,10 @@
         </div>
 
         <input v-model="loginPassword" type="password" placeholder="Master Password" @keyup.enter="handleLogin"
-          class="w-full bg-bg-dark border border-border-strong px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50" />
+          class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50" />
 
         <button @click="handleLogin"
-          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98]">
+          class="w-full bg-brand-green hover:bg-brand-green text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98]">
           Unlock Terminal
         </button>
         <p v-if="loginError" class="mt-4 text-[11px] text-brand-red text-center font-medium">{{ loginError }}</p>
@@ -34,12 +34,12 @@
         <div class="flex bg-bg-surface p-0.9 rounded-[8px] border border-border-subtle">
           <button @click="activeTab = OrderSide.BUY"
             class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
-            :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white' : 'text-text-dim hover:text-text-secondary'">
+            :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white' : 'text-text-dim hover:text-text-dim'">
             Buy
           </button>
           <button @click="activeTab = OrderSide.SELL"
             class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
-            :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white' : 'text-text-dim hover:text-text-secondary'">
+            :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white' : 'text-text-dim hover:text-text-dim'">
             Sell
           </button>
         </div>
@@ -53,7 +53,7 @@
     </header>
 
     <!-- Dynamic Panels -->
-    <main class="mt-2 flex-grow overflow-y-auto pr-1 custom-scrollbar">
+    <main class="mt-2 flex-grow overflow-y-auto pr-1">
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
         :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :bePrice="bePrice"
         :coinSymbol="coinSymbol" :coinBalance="coinBalance">
@@ -230,34 +230,4 @@ onUnmounted(() => {
 })
 </script>
 
-<style>
-/* Global scrollbar styling for the extension */
-body {
-  margin: 0;
-  padding: 0;
-  background-color: #121212;
-}
-
-/* Ensure body width matches typical extension side panel size */
-#__nuxt {
-  display: flex;
-  justify-content: center;
-}
-
-.custom-scrollbar::-webkit-scrollbar {
-  width: 3px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #333;
-  border-radius: 10px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #444;
-}
-</style>
+<style></style>

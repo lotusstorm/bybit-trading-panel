@@ -2,7 +2,7 @@
   <div
     class="flex bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[10px] font-bold text-text-dim">
     <button v-for="tf in TIME_FILTERS" :key="tf" class="px-2.5 py-1.5 transition-all text-center min-w-[32px]"
-      :class="activeFilter === tf ? 'bg-bg-active text-text-primary' : 'hover:bg-bg-hover hover:text-text-secondary'"
+      :class="activeFilter === tf ? 'bg-bg-base text-text-primary' : 'hover:bg-bg-surface hover:text-text-dim'"
       @click="emit('update:activeFilter', tf)">
       {{ tf }}
     </button>

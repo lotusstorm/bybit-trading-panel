@@ -4,75 +4,49 @@
     <div class="flex justify-between items-center mb-2 gap-2 px-1">
       <button @click="showAll = !showAll"
         class="text-[9px] uppercase px-1.5 py-0.5 rounded-[2px] border transition-colors"
-        :class="showAll ? 'bg-bg-dark border-border-strong text-text-secondary' : 'bg-bg-surface-strong border-border-strong text-text-bright'">
+        :class="showAll ? 'bg-bg-base border-border-subtle text-text-dim' : 'bg-bg-surface border-border-subtle text-text-primary'">
         {{ showAll ? 'Show Matching' : 'Show All' }}
       </button>
       <button @click="cancelAll"
-        class="bg-brand-red/80 hover:bg-brand-red text-white text-[9px] uppercase transition-colors px-1.5 py-0.5 rounded-[2px]">
+        class="bg-brand-red hover:bg-brand-red text-white text-[9px] uppercase transition-colors px-1.5 py-0.5 rounded-[2px]">
         Cancel All
       </button>
     </div>
 
     <!-- Order Rows -->
-    <div class="flex flex-col gap-[1px]">
-      <div v-for="order in filteredOrders" :key="order.id"
-        class="flex items-stretch border h-[28px] bg-bg-surface/60 transition-colors group"
-        :class="order.type === OrderSide.SELL ? 'border-brand-red/10 hover:border-brand-red/30' : 'border-brand-green/10 hover:border-brand-green/30'">
-
-        <!-- Instant Execution Button -->
-        <button @click="executeInstant(order)"
-          class="flex items-center justify-between w-[110px] text-[10px] font-bold uppercase px-3 transition-all active:scale-95"
-          :class="order.type === OrderSide.SELL ? 'bg-brand-red/5 text-brand-red hover:bg-brand-red/15' : 'bg-brand-green/5 text-brand-green hover:bg-brand-green/15'"
-          title="Instant market execution">
+    <ul class="flex flex-col gap-[1px]">
+      <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
+        @update-price="updatePrice" @update-qty="updateQty" @select-orde="selectOrder" @fast-action="executeInstant">
+        <template #type>
           <span>{{ order.type === OrderSide.SELL ? 'SELL' : 'BUY' }}</span>
-          <span class="font-sans text-[9px] opacity-60">
+          <span class="font-sans text-[9px]">
             {{ getPotentialProfit(order) }}
           </span>
-        </button>
-
-        <!-- Price Input -->
-        <div class="flex items-center justify-center w-[85px] border-l border-border-subtle/30">
-          <input type="number" :value="order.price" @focus="selectOrder(order)" @input="updatePrice(order, $event)"
-            class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans focus:bg-white/5 transition-colors" />
-        </div>
-
-        <!-- Quantity Input -->
-        <div class="flex items-center justify-center w-[85px] border-l border-border-subtle/30">
-          <input type="number" :value="order.qty" @focus="selectOrder(order)" @input="updateQty(order, $event)"
-            class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans focus:bg-white/5 transition-colors" />
-        </div>
-
-        <!-- Profit & Actions -->
-        <div class="flex-1 flex items-center justify-between px-3 min-w-0 border-l border-border-subtle/30">
+        </template>
+        <template #profit>
           <div class="text-[10px] font-medium font-sans truncate mr-1"
-            :class="getEstProfit(order).startsWith('+') ? 'text-brand-green' : (getEstProfit(order) === '+0.00' ? 'text-text-dim' : 'text-brand-red')">
+            :class="getEstProfit(order).startsWith('+') ? 'text-brand-green' : 'text-brand-red'">
             {{ getEstProfit(order) }}
           </div>
-
-          <div class="flex items-center gap-2">
-            <template v-if="isDirty(order)">
-              <button @click="cancelEdit(order, originalOrder, true)"
-                class="text-text-dim hover:text-text-primary text-[9px] font-bold uppercase transition-colors">
-                ESC
-              </button>
-              <button @click="saveOrder(order)"
-                class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors">
-                SAVE
-              </button>
-            </template>
-            <button v-else @click="cancelOrder(order.id)"
-              class="text-text-dim hover:text-brand-red transition-all flex items-center justify-center opacity-0 group-hover:opacity-100">
-              <LucideX class="w-3.5 h-3.5" />
+        </template>
+        <template #actions>
+          <template v-if="isDirty(order)">
+            <button @click="cancelEdit(order, originalOrder, true)"
+              class="text-text-dim hover:text-text-primary text-[9px] font-bold uppercase transition-colors">
+              ESC
             </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Empty State -->
-      <div v-if="filteredOrders.length === 0"
-        class="py-2 text-center text-[9px] text-text-secondary italic bg-bg-surface-strong/10 rounded border border-dashed border-border-strong">
-        No {{ showAll ? '' : 'matching' }} {{ props.side ? props.side.toLowerCase() : 'active' }} orders
-      </div>
+            <button @click="saveOrder(order)"
+              class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors">
+              SAVE
+            </button>
+          </template>
+        </template>
+      </OrderItem>
+    </ul>
+    <!-- Empty State -->
+    <div v-if="filteredOrders.length === 0"
+      class="py-2 text-center text-[9px] text-text-dim italic bg-bg-base/10 rounded border border-dashed border-border-subtle">
+      No {{ showAll ? '' : 'matching' }} {{ props.side ? props.side.toLowerCase() : 'active' }} orders
     </div>
   </div>
 </template>
@@ -81,17 +55,11 @@
 import { ref, computed, watch } from 'vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
-
-type Order = {
-  id: string,
-  type: OrderSide,
-  price: number,
-  qty: number,
-  estProfit: number
-}
+import OrderItem from '~/components/OrdersList/OrderItem.vue'
+import type { OrderData } from '~/types';
 
 const props = withDefaults(defineProps<{
-  orders: Array<Order>,
+  orders: Array<OrderData>,
   avgBuyPrice: number,
   avgSellPrice: number,
   activeTab: OrderSide,
@@ -112,7 +80,7 @@ const props = withDefaults(defineProps<{
 
 const provider = useTradingProvider()
 const showAll = ref(false)
-const originalOrder = ref<Order | null>(null)
+const originalOrder = ref<OrderData | null>(null)
 
 const filteredOrders = computed(() => {
   // 1. Filter by side if provided, otherwise by activeTab
@@ -145,59 +113,56 @@ const filteredOrders = computed(() => {
   return result
 })
 
-const selectOrder = (order: Order) => {
+const selectOrder = (order: OrderData) => {
   if (originalOrder.value?.id !== order.id) {
     originalOrder.value = { ...order }
   }
 }
 
-const updatePrice = (order: Order, event: Event) => {
+const updatePrice = (order: OrderData, event: Event) => {
   selectOrder(order)
   order.price = Number((event.target as HTMLInputElement).value)
 }
 
-const updateQty = (order: Order, event: Event) => {
+const updateQty = (order: OrderData, event: Event) => {
   selectOrder(order)
   order.qty = Number((event.target as HTMLInputElement).value)
 }
 
-const getProfit = (order: Order, currentQty: number, currentPrice: number, basePrice: number = 0) => {
+const getProfit = (order: OrderData, currentQty: number, currentPrice: number) => {
   if (currentPrice === 0 || currentQty === 0) return '+0.00'
   let profit = 0
 
   if (order.type === OrderSide.SELL) {
-    const cost = basePrice || props.avgBuyPrice
-    profit = (currentPrice - cost) * currentQty
+    profit = (currentPrice - props.avgBuyPrice) * currentQty
   } else {
-    const sellPrice = basePrice || props.avgSellPrice
-    profit = (sellPrice - currentPrice) * currentQty
+    profit = (props.avgSellPrice - currentPrice) * currentQty
   }
 
-  const prefix = profit >= 0 ? '+' : ''
-  return `${prefix}${profit.toFixed(2)}`
+  return `${profit >= 0 ? '+' : '-'}${profit.toFixed(2)}`
 }
 
-const getEstProfit = (order: Order) => {
+const getEstProfit = (order: OrderData) => {
   return getProfit(order, order.qty, order.price)
 }
 
-const getPotentialProfit = (order: Order) => {
+const getPotentialProfit = (order: OrderData) => {
   // Potential profit is if we execute at current market price (props.price)
   return getProfit(order, order.qty, props.price)
 }
 
-const executeInstant = async (order: Order) => {
+const executeInstant = async (order: OrderData) => {
   if (confirm(`Execute ${order.type} instantly at market price (${props.price})?`)) {
     await provider.editOrder(props.activePair, order.id, props.price, order.qty)
   }
 }
 
-const isDirty = (order: Order) => {
+const isDirty = (order: OrderData) => {
   if (!originalOrder.value) return false
   return originalOrder.value.id === order.id && (originalOrder.value.price !== order.price || originalOrder.value.qty !== order.qty)
 }
 
-const saveOrder = async (order: Order) => {
+const saveOrder = async (order: OrderData) => {
   if (originalOrder.value?.id === order.id) {
     const success = await provider.editOrder(props.activePair, order.id, order.price, order.qty)
     if (success) {
@@ -218,7 +183,7 @@ const cancelAll = async () => {
   }
 }
 
-const cancelEdit = (order: Order, prevOrder: Order | null, clean: boolean = false) => {
+const cancelEdit = (order: OrderData, prevOrder: OrderData | null, clean: boolean = false) => {
   if (prevOrder) {
     order.price = prevOrder.price
     order.qty = prevOrder.qty

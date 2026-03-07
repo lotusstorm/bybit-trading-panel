@@ -6,24 +6,24 @@
         {{ ticker.price }}
       </span>
       <span class="text-white text-[9px] font-bold">≈{{ ticker.priceUsd }} USD</span>
-      <span class="text-text-secondary text-[8px] mt-0.5">BE Price: <span class="text-white font-bold">{{
+      <span class="text-text-dim text-[8px] mt-0.5">BE Price: <span class="text-white font-bold">{{
         bePrice.toFixed(3) }}</span></span>
     </div>
 
     <!-- Статистика за 24 часа -->
     <div class="flex gap-3 text-[9px] font-sans">
       <div class="flex flex-col items-center">
-        <span class="text-text-secondary mb-0.5">24H Change</span>
+        <span class="text-text-dim mb-0.5">24H Change</span>
         <span class="font-bold pr-2" :class="ticker.change24h > 0 ? 'text-brand-green' : 'text-brand-red'">
           {{ change24h }}%
         </span>
       </div>
       <div class="flex flex-col items-center">
-        <span class="text-text-secondary mb-0.5">24H High</span>
+        <span class="text-text-dim mb-0.5">24H High</span>
         <span class="text-white font-bold">{{ ticker.high24h }}</span>
       </div>
       <div class="flex flex-col items-center">
-        <span class="text-text-secondary mb-0.5">24H Low</span>
+        <span class="text-text-dim mb-0.5">24H Low</span>
         <span class="text-white font-bold">{{ ticker.low24h }}</span>
       </div>
     </div>
@@ -44,12 +44,12 @@
 
     <!-- Баланс -->
     <div class="flex flex-col text-right">
-      <span class="text-text-secondary text-[10px]">Available Balance</span>
+      <span class="text-text-dim text-[10px]">Available Balance</span>
       <div class="flex flex-col gap-0.5 mt-0.5">
         <span class="font-sans text-[11px] text-white font-bold">{{ balance.toFixed(3) }} <span
-            class="text-[10px] text-text-secondary ml-0.5">USDT</span></span>
+            class="text-[10px] text-text-dim ml-0.5">USDT</span></span>
         <span class="font-sans text-[11px] text-white font-bold">{{ coinBalance.toFixed(3) }} <span
-            class="text-[10px] text-text-secondary ml-0.5">{{ coinSymbol }}</span></span>
+            class="text-[10px] text-text-dim ml-0.5">{{ coinSymbol }}</span></span>
       </div>
     </div>
   </div>

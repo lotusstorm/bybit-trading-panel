@@ -1,7 +1,7 @@
 <template>
-    <div class="grid grid-cols-2 gap-2 bg-bg-surface/30 p-2 rounded-[10px] border border-border-subtle font-sans">
+    <div class="grid grid-cols-2 gap-2 bg-bg-surface p-2 rounded-[10px] border border-border-subtle font-sans">
         <!-- USDT Wallet -->
-        <div class="flex flex-col gap-1 pr-2 border-r border-border-subtle/50">
+        <div class="flex flex-col gap-1 pr-2 border-r border-border-subtle">
             <div class="flex items-center justify-between">
                 <span class="text-text-dim text-[9px] uppercase font-extrabold tracking-wider">USDT Wallet</span>
                 <Badge>Total</Badge>
@@ -10,7 +10,7 @@
                 <span class="text-[11px] font-bold text-text-primary leading-tight">
                     {{ usdtTotal.toFixed(2) }} <span class="text-[9px] text-text-dim ml-0.5">USDT</span>
                 </span>
-                <div class="flex items-center justify-between mt-1 pt-1 border-t border-dashed border-border-subtle/30">
+                <div class="flex items-center justify-between mt-1 pt-1 border-t border-dashed border-border-subtle">
                     <span class="text-[8px] text-text-dim font-bold uppercase">Available</span>
                     <span class="text-[10px] font-bold text-brand-green">{{ usdtAvailable.toFixed(2) }}</span>
                 </div>
@@ -29,7 +29,7 @@
                     {{ coinTotal.toFixed(4) }} <span class="text-[9px] text-text-dim ml-0.5 uppercase">{{ coinSymbol
                         }}</span>
                 </span>
-                <div class="flex items-center justify-between mt-1 pt-1 border-t border-dashed border-border-subtle/30">
+                <div class="flex items-center justify-between mt-1 pt-1 border-t border-dashed border-border-subtle">
                     <span class="text-[8px] text-text-dim font-bold uppercase">Available</span>
                     <span class="text-[10px] font-bold text-brand-green">{{ coinAvailable.toFixed(4) }}</span>
                 </div>

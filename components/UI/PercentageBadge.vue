@@ -25,9 +25,9 @@ const prefix = computed(() => {
 })
 
 const colorClass = computed(() => {
-    if (props.value === 0) return 'bg-text-dim/10 text-text-dim'
+    if (props.value === 0) return 'bg-text-dim text-text-dim'
     return props.value > 0
-        ? 'bg-brand-green/10 text-brand-green'
-        : 'bg-brand-red/10 text-brand-red'
+        ? 'bg-brand-green text-brand-green'
+        : 'bg-brand-red text-brand-red'
 })
 </script>
