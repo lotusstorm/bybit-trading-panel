@@ -123,10 +123,9 @@ export const useBybitWS = () => {
             if (msg.topic === 'wallet') {
                 const wallet = msg.data[0]
                 if (wallet && wallet.coin) {
-                    const usdt = wallet.coin.find((c: any) => c.coin === 'USDT')
-                    if (usdt) {
-                        balanceUpdate.value = { coin: 'USDT', walletBalance: parseFloat(usdt.walletBalance) }
-                    }
+                    wallet.coin.forEach((c: any) => {
+                        balanceUpdate.value = { coin: c.coin, walletBalance: parseFloat(c.walletBalance) }
+                    })
                 }
             }
 

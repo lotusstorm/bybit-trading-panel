@@ -28,7 +28,7 @@
       @unpin="unpinPair" />
 
     <!-- Ticker Info -->
-    <TickerPanel v-model:activeTab="activeTab" :ticker="market.currentTicker" :balance="balance" :bePrice="bePrice" />
+    <TickerPanel v-model:activeTab="activeTab" :ticker="market.currentTicker" :balance="balance" :coinBalance="coinBalance" :coinSymbol="coinSymbol" :bePrice="bePrice" />
 
     <!-- Stats Table -->
     <StatsTable :stats="stats" :potentialProfit="potentialProfit" :totalProfit="totalProfit" :avgBuyPrice="avgBuyPrice"
@@ -59,6 +59,7 @@ const { balanceUpdate, orderUpdate } = useBybitWS()
 
 const stats = ref<StatData[]>([])
 const balance = ref(0)
+const coinBalance = ref(0)
 
 const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[1])
 const activeTab = ref(OrderSide.SELL)
@@ -70,6 +71,10 @@ const loginError = ref('')
 const activePair = computed({
   get: () => market.activePair,
   set: (val) => market.setActivePair(val)
+})
+
+const coinSymbol = computed(() => {
+  return activePair.value?.split('/')[0] || ''
 })
 
 const buyStat = computed(() => stats.value.find(s => s.type === OrderSide.BUY))
@@ -138,14 +143,16 @@ const refreshData = async () => {
   try {
     const pair = activePair.value
     // Initial fetch for non-ws data or first sync
-    const [s, o, b] = await Promise.all([
+    const [s, o, b, cb] = await Promise.all([
       provider.getStats(pair, activeTimeFilter.value),
       provider.getOrders(pair),
-      provider.getBalance('USDT')
+      provider.getBalance('USDT'),
+      provider.getBalance(coinSymbol.value)
     ])
     stats.value = s
     ordersStore.setOrders(o)
     balance.value = b
+    coinBalance.value = cb
   } catch (err) {
     console.error('Failed to load API data:', err)
     if ((err as any).statusCode === 401) auth.logout()
@@ -154,8 +161,12 @@ const refreshData = async () => {
 
 // Listen for WS balance updates
 watch(balanceUpdate, (update) => {
-  if (update && update.coin === 'USDT') {
-    balance.value = update.walletBalance
+  if (update) {
+    if (update.coin === 'USDT') {
+      balance.value = update.walletBalance
+    } else if (update.coin === coinSymbol.value) {
+      coinBalance.value = update.walletBalance
+    }
     // When balance changes, it's a good time to refresh stats too
     refreshStats()
   }
