@@ -1,4 +1,4 @@
-import { useBybitClient } from '../../utils/bybit';
+import { useBybitClient } from '~/server/utils/bybit';
 import { checkAuth } from '~/server/utils/jwt';
 
 export default defineEventHandler(async (event) => {

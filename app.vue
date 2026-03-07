@@ -1,21 +1,16 @@
 <template>
-  <div class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-2 py-3 font-sans select-none border border-[#2a2a2a] overflow-x-hidden flex flex-col relative">
-    
+  <div
+    class="w-[470px] min-h-[600px] bg-bg-dark text-text-primary px-2 py-3 font-sans select-none border border-[#2a2a2a] overflow-x-hidden flex flex-col relative">
+
     <!-- Login Overlay -->
-    <div v-if="!auth.isAuthenticated" class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8 backdrop-blur-sm">
+    <div v-if="!auth.isAuthenticated"
+      class="absolute inset-0 z-[100] bg-bg-dark/95 flex flex-col items-center justify-center p-8 backdrop-blur-sm">
       <div class="w-full max-w-[280px] bg-[#1a1a1a] border border-[#2a2a2a] p-6 rounded-lg shadow-2xl">
         <h2 class="text-lg font-bold mb-4 text-center">Authorization</h2>
-        <input 
-          v-model="loginPassword" 
-          type="password" 
-          placeholder="Master Password" 
-          @keyup.enter="handleLogin"
-          class="w-full bg-bg-dark border border-[#333] px-3 py-2 rounded mb-3 text-sm focus:border-brand-green outline-none"
-        />
-        <button 
-          @click="handleLogin"
-          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2 rounded text-sm transition-colors"
-        >
+        <input v-model="loginPassword" type="password" placeholder="Master Password" @keyup.enter="handleLogin"
+          class="w-full bg-bg-dark border border-[#333] px-3 py-2 rounded mb-3 text-sm focus:border-brand-green outline-none" />
+        <button @click="handleLogin"
+          class="w-full bg-brand-green hover:bg-brand-green/80 text-white font-bold py-2 rounded text-sm transition-colors">
           Login
         </button>
         <p v-if="loginError" class="mt-3 text-[11px] text-brand-red text-center">{{ loginError }}</p>
@@ -29,52 +24,31 @@
     </div>
 
     <!-- Pinned Pairs -->
-    <TabsPinned
-      :pinned="pinnedPairs" 
-      :activePair="activePair" 
-      @update:activePair="activePair = $event" 
-      @unpin="unpinPair" 
-    />
-    
+    <TabsPinned :pinned="pinnedPairs" :activePair="activePair" @update:activePair="activePair = $event"
+      @unpin="unpinPair" />
+
     <!-- Ticker Info -->
-    <TickerPanel
-      v-model:activeTab="activeTab" 
-      :ticker="market.currentTicker" 
-      :balance="balance"
-      :bePrice="bePrice"
-    />
-    
+    <TickerPanel v-model:activeTab="activeTab" :ticker="market.currentTicker" :balance="balance" :bePrice="bePrice" />
+
     <!-- Stats Table -->
-    <StatsTable
-      :stats="stats"
-      :potentialProfit="potentialProfit"
-      :totalProfit="totalProfit"
-      :avgBuyPrice="avgBuyPrice"
-      :avgSellPrice="avgSellPrice"
-    />
+    <StatsTable :stats="stats" :potentialProfit="potentialProfit" :totalProfit="totalProfit" :avgBuyPrice="avgBuyPrice"
+      :avgSellPrice="avgSellPrice" />
 
     <!-- OrdersList -->
-    <OrdersList
-      :orders="ordersStore.activeOrders"
-      :avgBuyPrice="avgBuyPrice"
-      :avgSellPrice="avgSellPrice"
-      :activeTab="activeTab"
-      :netCoins="netCoins"
-      :activePair="activePair"
-      :price="market.currentTicker.price"
-    />
+    <OrdersList :orders="ordersStore.activeOrders" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
+      :activeTab="activeTab" :netCoins="netCoins" :activePair="activePair" :price="market.currentTicker.price" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useTradingProvider } from './services/api'
-import { OrderSide } from './utils/constants'
-import type { TickerData, StatData, OrderData } from './types'
-import { useAuthStore } from './stores/auth'
-import { useMarketStore } from './stores/market'
-import { useOrdersStore } from './stores/orders'
-import { useBybitWS } from './composables/useBybitWS'
+import { useTradingProvider } from '~/services/api'
+import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
+import type { StatData } from '~/types'
+import { useAuthStore } from '~/stores/auth'
+import { useMarketStore } from '~/stores/market'
+import { useOrdersStore } from '~/stores/orders'
+import { useBybitWS } from '~/composables/useBybitWS'
 
 const auth = useAuthStore()
 const market = useMarketStore()
@@ -86,7 +60,7 @@ const { balanceUpdate, orderUpdate } = useBybitWS()
 const stats = ref<StatData[]>([])
 const balance = ref(0)
 
-const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[0])
+const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[1])
 const activeTab = ref(OrderSide.SELL)
 const pinnedPairs = ref(['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
 
@@ -121,7 +95,7 @@ const netCoins = computed(() => {
 
 const potentialProfit = computed(() => {
   if (netCoins.value > 0) {
-    return ((sellStat.value?.amount || 0) + netCoins.value * market.currentTicker.price) -(buyStat.value?.amount || 0) || 0
+    return ((sellStat.value?.amount || 0) + netCoins.value * market.currentTicker.price) - (buyStat.value?.amount || 0) || 0
   }
 
   return 0;
@@ -160,7 +134,7 @@ const refreshStats = async () => {
 
 const refreshData = async () => {
   if (!auth.isAuthenticated) return
-  
+
   try {
     const pair = activePair.value
     // Initial fetch for non-ws data or first sync

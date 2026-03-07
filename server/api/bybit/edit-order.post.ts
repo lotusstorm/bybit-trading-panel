@@ -13,8 +13,8 @@ export default defineEventHandler(async (event) => {
             category: 'spot',
             symbol: symbol,
             orderId: orderId,
-            price: price,
-            qty: qty,
+            price: price.toString(),
+            qty: qty.toString(),
         });
 
         if (response.retCode !== 0) {

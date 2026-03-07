@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { OrderData } from '../types'
+import type { OrderData } from '~/types'
 
 export const useOrdersStore = defineStore('orders', () => {
     const activeOrders = ref<OrderData[]>([])

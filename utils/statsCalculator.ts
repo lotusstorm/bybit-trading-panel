@@ -1,14 +1,14 @@
-import { OrderSide } from './constants';
-import type { StatData } from '../types';
-import type { ExecutionV5 } from 'bybit-api';
+import { OrderSide } from '~/utils/constants';
+import type { StatData, TradeData } from '~/types';
 
 /**
  * Calculates aggregated statistics from a list of raw trades.
  * 
- * @param trades - Array of raw executed trades
+ * @param trades - Array of raw executed trades (TradeData)
+ * @param currentPrice - Current market price (not used in current logic but kept for future use)
  * @returns Array of StatData containing aggregated BUY and SELL rows
  */
-export function calculateStats(trades: ExecutionV5[]): StatData[] {
+export function calculateStats(trades: TradeData[], currentPrice?: number): StatData[] {
     let buyCount = 0;
     let buyCoins = 0;
     let buyAmount = 0;
@@ -19,18 +19,19 @@ export function calculateStats(trades: ExecutionV5[]): StatData[] {
 
     // Aggregate raw trade data
     for (const trade of trades) {
-        const qty = parseFloat(trade.execQty);
-        const value = parseFloat(trade.execValue);
-        const fee = parseFloat(trade.execFee);
+        const qty = trade.qty;
+        const price = trade.price;
+        // Using amount if provided, otherwise fallback to price * qty
+        const amount = trade.amount || (price * qty);
 
-        if (trade.side === 'Buy') {
+        if (trade.type === OrderSide.BUY) {
             buyCount++;
             buyCoins += qty;
-            buyAmount += (value + fee);
-        } else if (trade.side === 'Sell') {
+            buyAmount += amount;
+        } else if (trade.type === OrderSide.SELL) {
             sellCount++;
             sellCoins += qty;
-            sellAmount += (value - fee);
+            sellAmount += amount;
         }
     }
 
@@ -38,16 +39,12 @@ export function calculateStats(trades: ExecutionV5[]): StatData[] {
     const avgBuyPrice = buyCoins > 0 ? (buyAmount / buyCoins) : 0;
     const avgSellPrice = sellCoins > 0 ? (sellAmount / sellCoins) : 0;
 
-    // 2. Unrealized PnL: (CurrentPrice - AvgBuyPrice) * RemainingCoins
-    // This represents the potential profit/loss on inventory still held.
+    // Remaining inventory
     const netCoins = buyCoins - sellCoins;
 
-    // Calculate Break-Even Price (BE Price)
-    // Formula: (Total Buy Amount - Total Sell Amount) / (Total Buy Coins - Total Sell Coins)
+    // Break-Even Price (BE Price)
     const netAmount = buyAmount - sellAmount;
     const bePrice = netCoins > 0 ? (netAmount / netCoins) : 0;
-
-    // Format Helpers
 
     return [
         {

@@ -80,4 +80,9 @@ export interface ITradingProvider {
      * Cancels all orders for a pair
      */
     cancelAllOrders(pair: string): Promise<boolean>;
+
+    /**
+     * Creates a new order
+     */
+    createOrder(symbol: string, side: OrderSide, qty: number, price: number): Promise<boolean>;
 }

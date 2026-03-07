@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { TickerData } from '../types'
+import type { TickerData } from '~/types'
 
 export const useMarketStore = defineStore('market', () => {
     const currentTicker = ref<TickerData>({
@@ -11,8 +11,8 @@ export const useMarketStore = defineStore('market', () => {
         low24h: 0
     })
 
-    const activePair = ref('SOL/USDT')
-    const availablePairs = ref(['SOL/USDT', 'BTC/USDT', 'ETH/USDT', 'TON/USDT', 'SUI/USDT', 'DOG/USDT'])
+    const activePair = ref<string>('SOL/USDT')
+    const availablePairs = ref<string[]>([])
 
     const updateTicker = (data: Partial<TickerData>) => {
         currentTicker.value = { ...currentTicker.value, ...data }

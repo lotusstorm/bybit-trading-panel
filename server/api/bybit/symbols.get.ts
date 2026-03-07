@@ -1,4 +1,4 @@
-import { useBybitClient } from '../../utils/bybit';
+import { useBybitClient } from '~/server/utils/bybit';
 
 export default defineEventHandler(async (event) => {
     // For symbols, we don't necessarily need auth if we use public endpoints,

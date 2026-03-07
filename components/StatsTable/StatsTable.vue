@@ -4,10 +4,14 @@
       <thead>
         <tr class="text-text-secondary cursor-help">
           <th class="font-normal pb-2 text-left" title="Order direction: Buy or Sell">type</th>
-          <th class="font-normal pb-2 text-right pr-[1.2rem]" title="Total trades executed (total coin quantity acquired/disposed)">count</th>
-          <th class="font-normal pb-2 text-right truncate pr-[1.5rem]" title="Volume-weighted average price (USD)">~buy/sell (USD)</th>
-          <th class="font-normal pb-2 text-right pr-[0.8rem]" title="Total USD spent on buys or received on sells">amount (USD)</th>
-          <th class="font-normal pb-2 text-right" title="Unrealized PnL (potential) for Buy / Realized PnL (actual) for Sell">profit (USD)</th>
+          <th class="font-normal pb-2 text-right pr-[1.2rem]"
+            title="Total trades executed (total coin quantity acquired/disposed)">count</th>
+          <th class="font-normal pb-2 text-right truncate pr-[1.5rem]" title="Volume-weighted average price (USD)">
+            ~buy/sell (USD)</th>
+          <th class="font-normal pb-2 text-right pr-[0.8rem]" title="Total USD spent on buys or received on sells">
+            amount (USD)</th>
+          <th class="font-normal pb-2 text-right"
+            title="Unrealized PnL (potential) for Buy / Realized PnL (actual) for Sell">profit (USD)</th>
         </tr>
       </thead>
       <tbody>
@@ -25,10 +29,12 @@
               ({{ avgPriceDiffPercent.toFixed(2) }}%)
             </span>
           </td>
-          <td class="py-1 text-right font-sans pr-[0.8rem]" :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
+          <td class="py-1 text-right font-sans pr-[0.8rem]"
+            :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
             {{ row.amount.toFixed(2) }}
           </td>
-          <td class="py-1 text-right font-sans pr-[0.8rem]" :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
+          <td class="py-1 text-right font-sans pr-[0.8rem]"
+            :class="row.type === OrderSide.BUY ? 'text-[#e0e0e0]' : 'text-[#e0e0e0]'">
             {{ row.type === OrderSide.BUY ? totalProfit.toFixed(2) : potentialProfit.toFixed(2) }}
           </td>
         </tr>
@@ -53,6 +59,6 @@ const props = defineProps<{
 }>()
 
 const avgPriceDiffPercent = computed(() => {
-  return ((props.avgSellPrice - props.avgBuyPrice) / props.avgSellPrice) * 100
+  return ((props.avgSellPrice - props.avgBuyPrice) / props.avgSellPrice) * 100 || 0
 })
 </script>

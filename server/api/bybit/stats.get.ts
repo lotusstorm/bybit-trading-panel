@@ -2,6 +2,7 @@ import { useBybitClient } from '~/server/utils/bybit';
 import { checkAuth } from '~/server/utils/jwt';
 import { calculateStats } from '~/utils/statsCalculator';
 import { RestClientV5 } from 'bybit-api';
+import { OrderSide } from '~/utils/constants';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const MAX_BYBIT_RANGE = 7 * MS_PER_DAY;
@@ -52,7 +53,17 @@ export default defineEventHandler(async (event) => {
     const client = useBybitClient();
 
     try {
-        const trades = await getAllExecutions(client, symbol, timeFilter);
+        const rawTrades = await getAllExecutions(client, symbol, timeFilter);
+
+        // Map ExecutionV5 to TradeData
+        const trades = rawTrades.map(t => ({
+            id: t.execId,
+            type: t.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
+            price: parseFloat(t.execPrice),
+            qty: parseFloat(t.execQty),
+            amount: parseFloat(t.execValue) + (t.side === 'Buy' ? parseFloat(t.execFee) : -parseFloat(t.execFee)),
+            timestamp: parseInt(t.execTime)
+        }));
 
         return calculateStats(trades);
     } catch (error: any) {

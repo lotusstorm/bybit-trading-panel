@@ -1,6 +1,6 @@
-import type { ITradingProvider, StatData, OrderData, TradeData } from '../../types';
-import type { TimeFilter } from '../../utils/constants';
-import { useAuthStore } from '../../stores/auth';
+import type { ITradingProvider, StatData, OrderData, TradeData } from '~/types';
+import type { TimeFilter } from '~/utils/constants';
+import { useAuthStore } from '~/stores/auth';
 
 export class BybitProvider implements ITradingProvider {
     async init(): Promise<void> {
@@ -68,5 +68,20 @@ export class BybitProvider implements ITradingProvider {
 
     async cancelAllOrders(pair: string): Promise<boolean> {
         return true;
+    }
+
+    async createOrder(symbol: string, side: any, qty: number, price: number): Promise<boolean> {
+        const bybitSymbol = symbol.replace('/', '');
+        try {
+            await $fetch('/api/bybit/create-order', {
+                method: 'POST',
+                headers: this.headers,
+                body: { symbol: bybitSymbol, side, qty, price }
+            });
+            return true;
+        } catch (e) {
+            console.error(e);
+            return false;
+        }
     }
 }
