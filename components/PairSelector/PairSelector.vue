@@ -1,5 +1,5 @@
 <template>
-  <div class="relative w-[180px]">
+  <div class="relative w-[140px]">
     <!-- Trigger -->
     <button @click="isOpen = !isOpen"
       class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1.5 rounded-[6px] hover:bg-bg-hover transition-all text-sm font-medium shadow-sm group"

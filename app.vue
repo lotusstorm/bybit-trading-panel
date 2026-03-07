@@ -27,12 +27,12 @@
     </div>
 
     <!-- Main Header -->
-    <header class="z-50 relative space-y-4">
-      <div class="flex justify-between items-center gap-3">
+    <header class="z-50 relative space-y-2">
+      <div class="flex justify-between items-center gap-2">
         <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
 
         <!-- Buy/Sell Toggle (Refined) -->
-        <div class="flex bg-bg-surface p-1 rounded-[8px] border border-border-subtle shadow-inner">
+        <div class="flex bg-bg-surface p-0.9 rounded-[8px] border border-border-subtle shadow-inner">
           <button @click="activeTab = OrderSide.BUY"
             class="px-5 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
             :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white shadow-lg shadow-brand-green/20' : 'text-text-dim hover:text-text-secondary'">
@@ -54,19 +54,22 @@
     </header>
 
     <!-- Dynamic Panels -->
-    <main class="mt-5 flex-grow overflow-y-auto pr-1 custom-scrollbar">
+    <main class="mt-2 flex-grow overflow-y-auto pr-1 custom-scrollbar">
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
-        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins">
+        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :bePrice="bePrice"
+        :coinSymbol="coinSymbol" :coinBalance="coinBalance">
         <template #stats>
-          <TradeStats :buyStats="buyStat" :sellStats="sellStat" />
+          <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
+            :potentialProfit="potentialProfit" :priceDiff="priceDiff" />
         </template>
       </BuyPanel>
       <SellPanel v-else :ticker="market.currentTicker" :bePrice="bePrice" :coinBalance="coinBalance"
         :coinSymbol="coinSymbol" :totalProfit="totalProfit" :potentialProfit="potentialProfit"
         :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :orders="ordersStore.activeOrders"
-        :activePair="activePair" :netCoins="netCoins">
+        :activePair="activePair" :netCoins="netCoins" :usdtBalance="balance">
         <template #stats>
-          <TradeStats :buyStats="buyStat" :sellStats="sellStat" />
+          <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
+            :potentialProfit="potentialProfit" :priceDiff="priceDiff" />
         </template>
       </SellPanel>
     </main>
@@ -144,6 +147,11 @@ const potentialProfit = computed(() => {
 
 const totalProfit = computed(() => {
   return (sellStat.value?.coins || 0) * (sellStat.value?.avgPrice || 0) - (sellStat.value?.coins || 0) * (buyStat.value?.avgPrice || 0)
+})
+
+const priceDiff = computed(() => {
+  if (avgBuyPrice.value === 0) return 0
+  return ((market.currentTicker.price - avgBuyPrice.value) / avgBuyPrice.value) * 100
 })
 
 const handleLogin = async () => {

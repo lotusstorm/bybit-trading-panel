@@ -1,57 +1,160 @@
 <template>
-    <div
-        class="flex items-center justify-between gap-1 px-3 py-2 bg-bg-surface/80 border border-border-subtle rounded-[6px] backdrop-blur-md mb-2 shadow-sm">
-        <!-- Buy Group -->
-        <div class="flex items-center gap-4">
-            <div class="flex flex-col">
-                <span class="text-[8px] uppercase tracking-wider text-text-dim leading-none mb-1">Bought</span>
-                <span class="text-[11px] font-semibold text-brand-green leading-none">
-                    {{ buyStats?.coins.toFixed(2) || '0.00' }} <span
-                        class="text-[8px] font-normal text-text-dim/60">C</span>
-                </span>
+    <div class="flex gap-1 mb-2 font-sans select-none">
+        <!-- Main Stats Card (Buy & Sell Rows) -->
+        <div
+            class="flex-grow flex flex-col gap-2.5 bg-bg-surface/80 border border-border-subtle rounded-[8px] p-2.5 backdrop-blur-md shadow-sm">
+            <!-- BUY ROW -->
+            <div class="flex items-center">
+                <!-- Col 1: BUY label + Price -->
+                <div class="flex flex-col w-[35%] pr-2">
+                    <span
+                        class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none mb-1.5">Buy</span>
+                    <div class="flex items-baseline gap-1">
+                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
+                            buyStats?.avgPrice.toFixed(3) || '0.000' }}</span>
+                        <span class="text-[9px] text-text-dim/40 font-medium">U</span>
+                    </div>
+                </div>
+
+                <!-- Divider -->
+                <div class="h-5 w-[1px] bg-border-subtle/50"></div>
+
+                <!-- Col 2: BOUGHT label + Qty -->
+                <div class="flex flex-col w-[30%] px-3">
+                    <span
+                        class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none mb-1.5">Bought</span>
+                    <div class="flex items-baseline gap-1">
+                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
+                            buyStats?.coins.toFixed(2) || '0.00' }}</span>
+                        <span class="text-[9px] text-text-dim/40 font-medium">C</span>
+                    </div>
+                </div>
+
+                <!-- Divider -->
+                <div class="h-5 w-[1px] bg-border-subtle/50"></div>
+
+                <!-- Col 3: SPENT label + Amount -->
+                <div class="flex flex-col w-[35%] pl-3">
+                    <span
+                        class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none mb-1.5">Spent</span>
+                    <div class="flex items-baseline gap-1">
+                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
+                            buyStats?.amount.toFixed(2) || '0.00' }}</span>
+                        <span class="text-[9px] text-text-dim/40 font-medium">U</span>
+                    </div>
+                </div>
             </div>
-            <div class="flex flex-col border-l border-border-subtle pl-4">
-                <span class="text-[8px] uppercase tracking-wider text-text-dim leading-none mb-1">Spent</span>
-                <span class="text-[11px] font-semibold text-text-primary leading-none">
-                    {{ buyStats?.amount.toFixed(1) || '0.0' }} <span
-                        class="text-[8px] font-normal text-text-dim/60">U</span>
-                </span>
+
+            <!-- SELL ROW -->
+            <div class="flex items-center">
+                <!-- Col 1: SELL label + Price + Badge -->
+                <div class="flex flex-col w-[35%] pr-2">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <span
+                            class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none">Sell</span>
+                        <span v-if="priceDiff"
+                            class="text-[8px] font-black px-1 py-0.5 rounded-[3px] bg-brand-green/10 text-brand-green leading-none"
+                            :class="{ 'bg-brand-red/10 text-brand-red': priceDiff < 0 }">
+                            {{ priceDiff >= 0 ? '+' : '' }}{{ priceDiff.toFixed(1) }}%
+                        </span>
+                    </div>
+                    <div class="flex items-baseline gap-1">
+                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
+                            sellStats?.avgPrice.toFixed(3) || '0.000' }}</span>
+                        <span class="text-[9px] text-text-dim/40 font-medium">U</span>
+                    </div>
+                </div>
+
+                <!-- Divider -->
+                <div class="h-5 w-[1px] bg-border-subtle/50"></div>
+
+                <!-- Col 2: SOLD label + Qty -->
+                <div class="flex flex-col w-[30%] px-3">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <span
+                            class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none">Sold</span>
+                        <span v-if="priceDiff"
+                            class="text-[8px] font-black px-1 py-0.5 rounded-[3px] bg-brand-green/10 text-brand-green leading-none"
+                            :class="{ 'bg-brand-red/10 text-brand-red': priceDiff < 0 }">
+                            {{ priceDiff >= 0 ? '+' : '' }}{{ priceDiff.toFixed(1) }}%
+                        </span>
+                    </div>
+                    <div class="flex items-baseline gap-1">
+                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
+                            sellStats?.coins.toFixed(2) || '0.00' }}</span>
+                        <span class="text-[9px] text-text-dim/40 font-medium">C</span>
+                    </div>
+                </div>
+
+                <!-- Divider -->
+                <div class="h-5 w-[1px] bg-border-subtle/50"></div>
+
+                <!-- Col 3: RECEIVED label + Amount -->
+                <div class="flex flex-col w-[35%] pl-3">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <span
+                            class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none">Received</span>
+                        <span v-if="priceDiff"
+                            class="text-[8px] font-black px-1 py-0.5 rounded-[3px] bg-brand-green/10 text-brand-green leading-none"
+                            :class="{ 'bg-brand-red/10 text-brand-red': priceDiff < 0 }">
+                            {{ priceDiff >= 0 ? '+' : '' }}{{ priceDiff.toFixed(1) }}%
+                        </span>
+                    </div>
+                    <div class="flex items-baseline gap-1">
+                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
+                            sellStats?.amount.toFixed(2) || '0.00' }}</span>
+                        <span class="text-[9px] text-text-dim/40 font-medium">U</span>
+                    </div>
+                </div>
             </div>
         </div>
 
-        <!-- Divider -->
-        <div class="h-4 w-[1px] bg-border-strong mx-2 opacity-50"></div>
-
-        <!-- Sell Group -->
-        <div class="flex items-center gap-4">
-            <div class="flex flex-col">
-                <span class="text-[8px] uppercase tracking-wider text-text-dim leading-none mb-1 text-right">Sold</span>
-                <span class="text-[11px] font-semibold text-brand-red leading-none text-right">
-                    {{ sellStats?.coins.toFixed(2) || '0.00' }} <span
-                        class="text-[8px] font-normal text-text-dim/60">C</span>
-                </span>
+        <!-- Profit Vertical Card (Realized & Potential) -->
+        <div
+            class="w-[100px] flex flex-col items-center justify-between py-2 bg-bg-surface/80 border border-border-subtle rounded-[8px] backdrop-blur-md shadow-sm">
+            <div class="flex flex-col items-center">
+                <span
+                    class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none mb-1.5">Realized</span>
+                <div class="flex items-baseline gap-0.5">
+                    <span class="text-[14px] font-black leading-none tracking-tight"
+                        :class="realizedProfit >= 0 ? 'text-brand-green' : 'text-brand-red'">
+                        {{ realizedProfit.toFixed(1) }}
+                    </span>
+                    <span class="text-[9px] text-text-dim/40 font-medium">U</span>
+                </div>
             </div>
-            <div class="flex flex-col border-l border-border-subtle pl-4 text-right">
-                <span class="text-[8px] uppercase tracking-wider text-text-dim leading-none mb-1">Received</span>
-                <span class="text-[11px] font-semibold text-text-primary leading-none">
-                    {{ sellStats?.amount.toFixed(1) || '0.0' }} <span
-                        class="text-[8px] font-normal text-text-dim/60">U</span>
-                </span>
+
+            <div class="h-[1px] w-6 bg-border-subtle/50 my-1"></div>
+
+            <div class="flex flex-col items-center">
+                <span
+                    class="text-[8px] font-extrabold text-text-dim/60 uppercase tracking-widest leading-none mb-1.5">Potential</span>
+                <div class="flex items-baseline gap-0.5">
+                    <span class="text-[14px] font-black leading-none tracking-tight"
+                        :class="potentialProfit >= 0 ? 'text-brand-green' : 'text-brand-red'">
+                        {{ potentialProfit.toFixed(1) }}
+                    </span>
+                    <span class="text-[9px] text-text-dim/40 font-medium">U</span>
+                </div>
             </div>
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
+import type { StatData } from '~/types'
+
 defineProps<{
-    buyStats: { coins: number; amount: number } | null | undefined
-    sellStats: { coins: number; amount: number } | null | undefined
+    buyStats: StatData | null | undefined
+    sellStats: StatData | null | undefined
+    realizedProfit: number
+    potentialProfit: number
+    priceDiff: number
 }>()
 </script>
 
 <style scoped>
-/* Ensure very tight spacing for the stats bar */
-.leading-none {
-    line-height: 1;
+.tracking-tight {
+    letter-spacing: -0.02em;
 }
 </style>
