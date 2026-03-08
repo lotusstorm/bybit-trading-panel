@@ -1,5 +1,5 @@
 <template>
-  <div class="flex items-center gap-2 overflow-x-auto pb-1 mt-3 scrollbar-hide no-scrollbar">
+  <div class="flex items-center gap-2 overflow-x-auto scrollbar-hide no-scrollbar">
     <div v-for="pair in pinned" :key="pair"
       class="flex items-center border border-border-subtle rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap group transition-all"
       :class="pair === activePair ? 'bg-bg-base' : 'bg-bg-surface'">

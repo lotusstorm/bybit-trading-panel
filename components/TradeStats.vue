@@ -1,5 +1,5 @@
 <template>
-    <div class="flex gap-1 mb-2 font-sans select-none">
+    <div class="flex gap-1 font-sans select-none">
         <!-- Main Stats Card (Buy & Sell Rows) -->
         <div class="flex-grow flex flex-col gap-2.5 bg-bg-surface border border-border-subtle rounded-[8px] p-2.5">
             <!-- BUY ROW -->

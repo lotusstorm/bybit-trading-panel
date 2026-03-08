@@ -129,26 +129,26 @@ const updateQty = (order: OrderData, event: Event) => {
   order.qty = Number((event.target as HTMLInputElement).value)
 }
 
-const getProfit = (order: OrderData, currentQty: number, currentPrice: number) => {
-  if (currentPrice === 0 || currentQty === 0) return '+0.00'
+const getProfit = (order: OrderData, currentPrice: number) => {
+  if (currentPrice === 0 || order.qty === 0) return '+0.00'
   let profit = 0
 
   if (order.type === OrderSide.SELL) {
-    profit = (currentPrice - props.avgBuyPrice) * currentQty
+    profit = (currentPrice - props.avgBuyPrice) * order.qty
   } else {
-    profit = (props.avgSellPrice - currentPrice) * currentQty
+    profit = (props.avgBuyPrice - currentPrice) * order.qty
   }
 
   return `${profit >= 0 ? '+' : ''}${profit.toFixed(2)}`
 }
 
 const getEstProfit = (order: OrderData) => {
-  return getProfit(order, order.qty, order.price)
+  return getProfit(order, order.price)
 }
 
 const getPotentialProfit = (order: OrderData) => {
   // Potential profit is if we execute at current market price (props.price)
-  return getProfit(order, order.qty, props.price)
+  return getProfit(order, props.price)
 }
 
 const executeInstant = async (order: OrderData) => {

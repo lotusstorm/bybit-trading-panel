@@ -1,7 +1,7 @@
 <template>
     <!-- 24h Stats Bar (Refined) | Header: Price and BE-->
     <div
-        class="flex items-center grid grid-cols-5 gap-2 py-1.5 px-2 bg-bg-surface border border-border-subtle rounded-[8px] mt-1">
+        class="flex items-center grid grid-cols-5 gap-2 py-1.5 px-2 bg-bg-surface border border-border-subtle rounded-[8px]">
         <div class="flex items-start flex-col">
             <span class="font-sans text-[15px] font-bold tracking-tight"
                 :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">

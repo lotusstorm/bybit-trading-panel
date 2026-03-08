@@ -1,10 +1,10 @@
 <template>
   <div
-    class="w-[470px] min-h-[600px] bg-bg-base text-text-primary px-3 py-4 font-sans select-none border border-border-subtle overflow-x-hidden flex flex-col relative">
+    class="w-[470px] min-h-[600px] bg-bg-base text-text-primary px-3 py-4 font-sans select-none border border-border-subtle overflow-x-hidden flex flex-col gap-2 relative">
 
     <!-- Login Overlay -->
     <div v-if="!auth.isAuthenticated"
-      class="absolute inset-0 z-[100] bg-bg-base/95 flex flex-col items-center justify-center p-8">
+      class="absolute inset-0 z-[100] bg-bg-base flex flex-col items-center justify-center p-8">
       <div class="w-full max-w-[280px] bg-bg-surface border border-border-subtle p-8 rounded-[12px] glass-border">
         <div class="flex flex-col items-center mb-6">
           <div class="w-12 h-12 bg-brand-green rounded-full flex items-center justify-center mb-3">
@@ -26,7 +26,7 @@
     </div>
 
     <!-- Main Header -->
-    <header class="z-50 relative space-y-2">
+    <header class="z-50 flex flex-col gap-2">
       <div class="flex justify-between items-center gap-2">
         <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
 
@@ -53,7 +53,7 @@
     </header>
 
     <!-- Dynamic Panels -->
-    <main class="flex flex-col gap-2 mt-2">
+    <main class="flex flex-col gap-2">
       <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
       <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" />
