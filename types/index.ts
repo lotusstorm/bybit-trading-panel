@@ -24,6 +24,9 @@ export interface OrderData {
     price: number;
     qty: number;
     estProfit: number;
+    status?: string;
+    take_profit?: number;
+    stop_loss?: number;
 }
 
 export interface TradeData {
@@ -85,4 +88,9 @@ export interface ITradingProvider {
      * Creates a new order
      */
     createOrder(symbol: string, side: OrderSide, qty: number, price: number): Promise<boolean>;
+
+    /**
+     * Asks the AI for an analysis of a specific pair
+     */
+    askAI(symbol: string, interval: string): Promise<any>;
 }

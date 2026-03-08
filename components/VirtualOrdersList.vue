@@ -1,8 +1,19 @@
 <template>
     <div class="flex flex-col gap-1.5">
-        <div class="flex items-center justify-between px-1">
-            <span class="text-[10px] uppercase font-bold text-brand-green">Virtual Suggestions (Bot)</span>
+        <div class="flex items-center justify-between px-1 mb-2">
+            <div class="flex items-center gap-2">
+                <span class="text-[10px] uppercase font-bold text-brand-green">Virtual Suggestions (Bot)</span>
+                <button @click="askAI" :disabled="isAnalyzing"
+                    class="text-[9px] uppercase font-bold bg-brand-green/20 text-brand-green px-2 py-0.5 rounded hover:bg-brand-green/30 disabled:opacity-50 transition-colors">
+                    {{ isAnalyzing ? 'Analyzing...' : 'Ask AI 🤖' }}
+                </button>
+            </div>
             <span class="text-[9px] text-text-dim italic">Click to edit & create</span>
+        </div>
+
+        <div v-if="aiReason"
+            class="text-[10px] text-text-dim bg-bg-surface p-2 rounded mb-2 border border-border-subtle">
+            {{ aiReason }}
         </div>
 
         <!-- Order Rows -->
@@ -31,7 +42,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
@@ -45,33 +56,70 @@ const props = defineProps<{
 
 const provider = useTradingProvider()
 const isCreating = ref(false)
+const isAnalyzing = ref(false)
+const aiReason = ref('')
+const virtualOrdersStore = useVirtualOrdersStore()
 
-const defaultOrder: OrderData = {
-    id: Math.random().toString(),
-    type: OrderSide.BUY,
-    price: 0,
-    qty: 0,
-    estProfit: 0,
-}
-
-// Sample virtual orders for demonstration
-const virtualOrders = ref<OrderData[]>([defaultOrder])
+const virtualOrders = computed(() => virtualOrdersStore.getOrdersForPair(props.activePair))
 
 // Function to simulate bot finding an order (can be called from parent or internal logic)
 const addSuggestion = (price: number, qty: number) => {
-    virtualOrders.value.unshift({ ...defaultOrder, price, qty })
+    virtualOrdersStore.addOrder(props.activePair, { ...virtualOrdersStore.defaultOrder, id: Math.random().toString(), price, qty })
+}
+
+const askAI = async () => {
+    if (!props.activePair) return
+    isAnalyzing.value = true
+    aiReason.value = ''
+    try {
+        const response: any = await provider.askAI(props.activePair, '15')
+
+        if (response.success && response.signals && Array.isArray(response.signals)) {
+            let addedCount = 0;
+            for (const sig of response.signals) {
+                const orderType = sig.action === 'BUY' ? OrderSide.BUY : (sig.action === 'SELL' ? OrderSide.SELL : null)
+
+                if (orderType) {
+                    const qtyVal = props.activePair.includes('BTC') ? 0.001 : 1;
+                    virtualOrdersStore.addOrder(props.activePair, {
+                        id: Math.random().toString(),
+                        type: orderType,
+                        price: sig.price,
+                        qty: qtyVal,
+                        take_profit: sig.take_profit,
+                        stop_loss: sig.stop_loss,
+                        estProfit: 0
+                    })
+                    addedCount++;
+                }
+            }
+
+            if (addedCount > 0) {
+                aiReason.value = `🤖 AI (${addedCount} orders): ${response.reason || ''}`
+            } else {
+                aiReason.value = `🤖 AI says HOLD. Reason: ${response.reason || 'No clear setup'}`
+            }
+        }
+    } catch (e: any) {
+        console.error('AI Analysis Error:', e)
+        aiReason.value = '❌ AI Analysis failed. Make sure Ollama is running locally.'
+    } finally {
+        isAnalyzing.value = false
+    }
 }
 
 const cancelOrder = (id: string) => {
-    virtualOrders.value = virtualOrders.value.filter(order => order.id !== id)
+    virtualOrdersStore.removeOrder(props.activePair, id)
 }
 
 const updatePrice = (order: OrderData, event: Event) => {
-    order.price = Number((event.target as HTMLInputElement).value)
+    const newPrice = Number((event.target as HTMLInputElement).value)
+    virtualOrdersStore.updateOrderPrice(props.activePair, order.id, newPrice)
 }
 
 const updateQty = (order: OrderData, event: Event) => {
-    order.qty = Number((event.target as HTMLInputElement).value)
+    const newQty = Number((event.target as HTMLInputElement).value)
+    virtualOrdersStore.updateOrderQty(props.activePair, order.id, newQty)
 }
 
 const createRealOrder = async (order: OrderData, index: number) => {
@@ -82,10 +130,10 @@ const createRealOrder = async (order: OrderData, index: number) => {
         const success = await provider.createOrder(props.activePair, order.type, order.qty, order.price)
         if (success) {
             // Remove from virtual list after successful creation
-            virtualOrders.value.splice(index, 1)
+            virtualOrdersStore.removeOrder(props.activePair, order.id)
             // If list is empty, add a fresh empty one for manual entry
             if (virtualOrders.value.length === 0) {
-                virtualOrders.value.push({ ...defaultOrder })
+                virtualOrdersStore.addOrder(props.activePair, { ...virtualOrdersStore.defaultOrder, id: Math.random().toString() })
             }
         }
     } catch (err) {

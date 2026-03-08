@@ -84,4 +84,12 @@ export class BybitProvider implements ITradingProvider {
             return false;
         }
     }
+
+    async askAI(symbol: string, interval: string = '15'): Promise<any> {
+        return await $fetch('/api/bot/analyze', {
+            method: 'POST',
+            headers: this.headers,
+            body: { symbol: symbol.replace('/', ''), interval }
+        });
+    }
 }

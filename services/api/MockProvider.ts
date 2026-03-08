@@ -112,4 +112,28 @@ export class MockProvider implements ITradingProvider {
         });
         return true;
     }
+
+    async askAI(symbol: string, interval: string = '15'): Promise<any> {
+        await new Promise(resolve => setTimeout(resolve, 800)); // Simulate AI thinking time
+        return {
+            success: true,
+            reason: 'Mock AI analysis: Market shows strong upward momentum but has a secondary support level to consider for a laddered entry.',
+            signals: [
+                {
+                    action: Math.random() > 0.5 ? 'BUY' : 'SELL',
+                    confidence: Math.floor(Math.random() * 40) + 60,
+                    price: 85.00,
+                    take_profit: 90.00,
+                    stop_loss: 80.00,
+                },
+                {
+                    action: Math.random() > 0.5 ? 'BUY' : 'SELL',
+                    confidence: Math.floor(Math.random() * 40) + 60,
+                    price: 84.50,
+                    take_profit: 89.00,
+                    stop_loss: 79.50,
+                }
+            ]
+        };
+    }
 }

@@ -12,9 +12,16 @@
     </button>
 
     <!-- Price Input -->
-    <div class="flex items-center justify-center w-[85px] border-l border-border-subtle">
+    <div class="flex items-center justify-center w-[85px] border-l border-border-subtle relative group/price">
       <input type="number" :value="order.price" @focus="selectOrder(order)" @input="updatePrice(order, $event)"
-        class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans" />
+        class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans z-10" />
+
+      <!-- Bot Tooltip (SL/TP) -->
+      <div v-if="order.take_profit || order.stop_loss"
+        class="absolute -top-6 left-1/2 -translate-x-1/2 bg-bg-surface text-[9px] border border-border-subtle px-1.5 py-0.5 rounded whitespace-nowrap opacity-0 group-hover/price:opacity-100 pointer-events-none transition-opacity font-mono z-20 flex gap-1.5 shadow-sm">
+        <span v-if="order.take_profit" class="text-brand-green">TP:{{ order.take_profit }}</span>
+        <span v-if="order.stop_loss" class="text-brand-red">SL:{{ order.stop_loss }}</span>
+      </div>
     </div>
 
     <!-- Quantity Input -->

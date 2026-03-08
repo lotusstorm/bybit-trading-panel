@@ -11,15 +11,22 @@
   },
   "dependencies": {
     "@pinia/nuxt": "^0.11.3",
-    "@vueuse/nuxt": "^12.7.0",
+    "@types/jsonwebtoken": "^9.0.9",
     "@vueuse/core": "^12.7.0",
+    "@vueuse/nuxt": "^12.7.0",
     "bybit-api": "^4.6.0",
     "jsonwebtoken": "^9.0.2",
-    "@types/jsonwebtoken": "^9.0.9",
     "nuxt": "^4.3.1",
     "nuxt-lucide-icons": "^2.0.0",
     "pinia": "^3.0.4",
+    "technicalindicators": "^3.1.0",
     "vue": "^3.5.28",
     "vue-router": "^4.6.4"
+  },
+  "devDependencies": {
+    "@nuxt/eslint": "^1.15.2",
+    "@nuxt/image": "^2.0.0",
+    "@tailwindcss/vite": "^4.2.1",
+    "tailwindcss": "^4.2.1"
   }
 }
