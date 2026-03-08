@@ -21,7 +21,7 @@ const value = computed(() => {
 })
 
 const prefix = computed(() => {
-    return props.value >= 0 ? '+' : '-'
+    return props.value >= 0 ? '+' : ''
 })
 
 const colorClass = computed(() => {

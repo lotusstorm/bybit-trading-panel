@@ -1,5 +1,5 @@
 <template>
-  <div :class="props.compact ? 'mt-1' : 'mt-2 pb-6'">
+  <div class="flex flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2 pb-6'">
     <!-- Actions Header -->
     <div class="flex justify-between items-center mb-2 gap-2 px-1">
       <button @click="showAll = !showAll"
@@ -14,7 +14,7 @@
     </div>
 
     <!-- Order Rows -->
-    <ul class="flex flex-col gap-[1px]">
+    <ul class="flex flex-grow overflow-y-auto pr-1 flex-col gap-[1px]">
       <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
         @update-price="updatePrice" @update-qty="updateQty" @select-orde="selectOrder" @fast-action="executeInstant">
         <template #type>
@@ -139,7 +139,7 @@ const getProfit = (order: OrderData, currentQty: number, currentPrice: number) =
     profit = (props.avgSellPrice - currentPrice) * currentQty
   }
 
-  return `${profit >= 0 ? '+' : '-'}${profit.toFixed(2)}`
+  return `${profit >= 0 ? '+' : ''}${profit.toFixed(2)}`
 }
 
 const getEstProfit = (order: OrderData) => {

@@ -12,7 +12,7 @@
                 </span>
                 <div class="flex items-center justify-between mt-1 pt-1 border-t border-dashed border-border-subtle">
                     <span class="text-[8px] text-text-dim font-bold uppercase">Available</span>
-                    <span class="text-[10px] font-bold text-brand-green">{{ usdtAvailable.toFixed(2) }}</span>
+                    <span class="text-[10px] font-bold text-brand-green">--.--</span>
                 </div>
             </div>
         </div>
@@ -49,16 +49,7 @@ const props = defineProps<{
     coinSymbol: string
 }>()
 
-
-const activeBuyOrders = computed(() => props.orders.filter(o => o.type === OrderSide.BUY))
 const activeSellOrders = computed(() => props.orders.filter(o => o.type === OrderSide.SELL))
-
-const usdtAvailable = computed(() => {
-    const locked = activeBuyOrders.value.reduce((sum, order) => {
-        return sum + (Number(order.price) * Number(order.qty))
-    }, 0)
-    return Math.max(0, props.usdtTotal - locked)
-})
 
 const coinAvailable = computed(() => {
     const locked = activeSellOrders.value.reduce((sum, order) => {

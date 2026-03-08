@@ -53,7 +53,7 @@
     </header>
 
     <!-- Dynamic Panels -->
-    <main class="mt-2 flex-grow overflow-y-auto pr-1">
+    <main class="flex flex-col gap-2 mt-2">
       <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
       <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" />

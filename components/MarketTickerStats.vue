@@ -12,9 +12,8 @@
         <div class="flex flex-col items-center border-l border-border-subtle">
             <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-0.5">24h Change</span>
             <div class="flex items-center gap-1">
-                <span class="text-[10px] font-bold"
-                    :class="ticker.change24h >= 0 ? 'text-brand-green' : 'text-brand-red'">
-                    {{ ticker.change24h >= 0 ? '+' : '' }}{{ ticker.change24h.toFixed(2) }}%
+                <span class="text-[10px] font-bold" :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
+                    {{ priceIsUp ? '+' : '' }}{{ ticker.change24h.toFixed(2) }}%
                 </span>
             </div>
         </div>
