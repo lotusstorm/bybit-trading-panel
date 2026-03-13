@@ -86,8 +86,8 @@ const askAI = async () => {
                         type: orderType,
                         price: sig.price,
                         qty: qtyVal,
-                        take_profit: sig.take_profit,
-                        stop_loss: sig.stop_loss,
+                        takeProfit: sig.takeProfit,
+                        stopLoss: sig.stopLoss,
                         estProfit: 0
                     })
                     addedCount++;
@@ -122,12 +122,12 @@ const updateQty = (order: OrderData, event: Event) => {
     virtualOrdersStore.updateOrderQty(props.activePair, order.id, newQty)
 }
 
-const createRealOrder = async (order: OrderData, index: number) => {
+const createRealOrder = async (order: OrderData) => {
     if (!order.price || !order.qty) return
 
     isCreating.value = true
     try {
-        const success = await provider.createOrder(props.activePair, order.type, order.qty, order.price)
+        const success = await provider.createOrder(props.activePair, order.type, order.qty, order.price, order.takeProfit, order.stopLoss)
         if (success) {
             // Remove from virtual list after successful creation
             virtualOrdersStore.removeOrder(props.activePair, order.id)

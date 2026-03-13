@@ -70,13 +70,22 @@ export class BybitProvider implements ITradingProvider {
         return true;
     }
 
-    async createOrder(symbol: string, side: any, qty: number, price: number): Promise<boolean> {
+    async createOrder(symbol: string, side: any, qty: number, price: number, takeProfit?: number, stopLoss?: number): Promise<boolean> {
         const bybitSymbol = symbol.replace('/', '');
+        const body = {
+            symbol: bybitSymbol,
+            side,
+            qty,
+            price,
+            takeProfit,
+            stopLoss
+        };
+
         try {
             await $fetch('/api/bybit/create-order', {
                 method: 'POST',
                 headers: this.headers,
-                body: { symbol: bybitSymbol, side, qty, price }
+                body
             });
             return true;
         } catch (e) {

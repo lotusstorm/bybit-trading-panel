@@ -123,15 +123,15 @@ export class MockProvider implements ITradingProvider {
                     action: Math.random() > 0.5 ? 'BUY' : 'SELL',
                     confidence: Math.floor(Math.random() * 40) + 60,
                     price: 85.00,
-                    take_profit: 90.00,
-                    stop_loss: 80.00,
+                    takeProfit: 90.00,
+                    stopLoss: 80.00,
                 },
                 {
                     action: Math.random() > 0.5 ? 'BUY' : 'SELL',
                     confidence: Math.floor(Math.random() * 40) + 60,
                     price: 84.50,
-                    take_profit: 89.00,
-                    stop_loss: 79.50,
+                    takeProfit: 89.00,
+                    stopLoss: 79.50,
                 }
             ]
         };

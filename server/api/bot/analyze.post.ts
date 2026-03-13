@@ -1,80 +1,83 @@
-import { RSI, EMA } from 'technicalindicators';
+import { RSI, EMA, ATR } from 'technicalindicators';
+
+// Хелпер для поиска фракталов (уровней)
+function findSwingLevels(highs: number[], lows: number[], window = 10) {
+    const resistance: number[] = [];
+    const support: number[] = [];
+    for (let i = window; i < highs.length - window; i++) {
+        if (highs[i] !== undefined && highs[i] === Math.max(...highs.slice(i - window, i + window + 1))) {
+            // @ts-ignore
+            resistance.push(highs[i]);
+        }
+        if (lows[i] !== undefined && lows[i] === Math.min(...lows.slice(i - window, i + window + 1))) {
+            // @ts-ignore
+            support.push(lows[i]);
+        }
+    }
+    return {
+        resistance: [...new Set(resistance)].slice(-3),
+        support: [...new Set(support)].slice(-3)
+    };
+}
 
 export default defineEventHandler(async (event) => {
     try {
         const body = await readBody(event);
-        const symbol = body.symbol || 'BTCUSDT';
-        const interval = body.interval || '15'; // 15 minutes by default
+        const symbol = body.symbol || 'SOLUSDT';
+        const interval = body.interval || '15';
 
         const client = useBybitClient();
 
-        // Fetch recent klines from Bybit
-        const klineParams = {
-            category: 'spot' as const,
-            symbol,
-            interval,
-            limit: 200,
-        };
-        console.log('[Nitro] Calling Bybit getKline with params:', klineParams);
-        const klineResponse = await client.getKline(klineParams);
+        const [klineResponse, orderbookResponse] = await Promise.all([
+            client.getKline({ category: 'spot', symbol, interval, limit: 150 }),
+            client.getOrderbook({ category: 'spot', symbol, limit: 25 })
+        ]);
 
-        if (klineResponse.retCode !== 0 || !klineResponse.result || !klineResponse.result.list) {
-            console.error('Bybit getKline Response:', klineResponse);
-            throw createError({ statusCode: 500, statusMessage: 'Failed to fetch Bybit data' });
-        }
+        const list = [...klineResponse.result.list].reverse();
+        const closes = list.map(c => parseFloat(c[4]));
+        const highs = list.map(c => parseFloat(c[2]));
+        const lows = list.map(c => parseFloat(c[3]));
+        const currentPrice = closes[closes.length - 1] || 0;
 
-        // Bybit returns newest first. We need oldest first for indicator calculation.
-        const list = klineResponse.result.list.reverse();
+        // --- Расчет индикаторов (теперь точно пойдут в промпт) ---
+        const currentRSI = RSI.calculate({ values: closes, period: 14 }).pop() || 50;
+        const currentEma20 = EMA.calculate({ values: closes, period: 20 }).pop() || currentPrice;
+        const currentEma50 = EMA.calculate({ values: closes, period: 50 }).pop() || currentPrice;
         
-        const closes = list.map((candle: any) => parseFloat(candle[4]));
-        const highs = list.map((candle: any) => parseFloat(candle[2]));
-        const lows = list.map((candle: any) => parseFloat(candle[3]));
-        const volumes = list.map((candle: any) => parseFloat(candle[5]));
+        const atrResult = ATR.calculate({ high: highs, low: lows, close: closes, period: 14 });
+        const currentATR = atrResult.pop() || 0;
 
-        const currentPrice = closes[closes.length - 1];
-        
-        // Volume
-        const recentVolumes = volumes.slice(-5);
-        const avgVolume5 = recentVolumes.reduce((a, b) => a + b, 0) / 5;
+        const { resistance, support } = findSwingLevels(highs, lows, 12);
 
-        // Calculate RSI using 14 periods
-        const rsiInput = { values: closes, period: 14 };
-        const rsiResult = RSI.calculate(rsiInput);
-        const currentRSI = (rsiResult.length > 0 ? rsiResult[rsiResult.length - 1] : 50) ?? 50;
-        
-        // Calculate EMAs
-        const ema20Result = EMA.calculate({ values: closes, period: 20 });
-        const currentEma20 = ema20Result.length > 0 ? ema20Result[ema20Result.length - 1] : currentPrice;
-        
-        const ema50Result = EMA.calculate({ values: closes, period: 50 });
-        const currentEma50 = ema50Result.length > 0 ? ema50Result[ema50Result.length - 1] : currentPrice;
-        
-        // Recent High/Low (last 24 candles)
-        const recentHighs = highs.slice(-24);
-        const recentLows = lows.slice(-24);
-        const localHigh = Math.max(...recentHighs);
-        const localLow = Math.min(...recentLows);
+        const topBids = orderbookResponse.result.b.slice(0, 5).map(b => ({ price: b[0], size: b[1] }));
+        const topAsks = orderbookResponse.result.a.slice(0, 5).map(a => ({ price: a[0], size: a[1] }));
 
-        // Formulate prompt for Qwen
+        // --- Промпт с полным набором данных ---
         const prompt = `
 You are an expert crypto trading advisor. Analyze the current market situation and suggest up to 5 potential trades (orders).
-Symbol: ${symbol}
-Timeframe: ${interval} minutes
+Price: ${currentPrice} | Symbol: ${symbol} | TF: ${interval}m
 
---- Market Data ---
-Current Price: ${(currentPrice || 0).toFixed(4)}
-Current RSI (14): ${currentRSI.toFixed(2)}
-EMA (20): ${(currentEma20 || 0).toFixed(4)}
-EMA (50): ${(currentEma50 || 0).toFixed(4)}
-Local High (Last 24 candles): ${localHigh.toFixed(4)}
-Local Low (Last 24 candles): ${localLow.toFixed(4)}
-Avg Volume (Last 5 candles): ${avgVolume5.toFixed(0)}
+--- Technical Indicators ---
+RSI(14): ${currentRSI.toFixed(2)} (Overbought > 70, Oversold < 30)
+EMA(20): ${currentEma20.toFixed(4)}
+EMA(50): ${currentEma50.toFixed(4)}
+Trend: ${currentPrice > currentEma50 ? 'BULLISH' : 'BEARISH'} (Price vs EMA50)
 
---- Trading Rules ---
-1. Your strategy must align with the requested 'action'. If the market is at support, look for BUYs. If at resistance, consider SELLs.
-2. LIMIT ORDERS: All SELL orders must have a price HIGHER than the current price. All BUY orders must have a price LOWER than the current price.
-3. RISK/REWARD: Maintain a Risk/Reward ratio of at least 1:2. Your Take Profit distance must be larger than your Stop Loss distance.
-4. Do not suggest a trade if there is no clear market opportunity (use HOLD in this case).
+--- Volatility & Risk ---
+Current ATR: ${currentATR.toFixed(4)}
+Recommended Stop Loss Distance: ${(currentATR * 2).toFixed(4)} (2x ATR)
+
+--- Levels & Orderbook Walls ---
+Historical Resistance: ${resistance.join(', ')}
+Historical Support: ${support.join(', ')}
+Active Sell Walls (Asks): ${topAsks.map(a => `${a.price} (vol:${a.size})`).join('; ')}
+Active Buy Walls (Bids): ${topBids.map(b => `${b.price} (vol:${b.size})`).join('; ')}
+
+--- Strategy ---
+1. Use EMA 20/50 and RSI to confirm momentum.
+2. Enter near historical levels or orderbook walls.
+3. Keep Risk/Reward > 1:2.
+4. If RSI is neutral (40-60) and price is between levels, return HOLD.
 
 Please respond ONLY with a valid JSON object in the following format, with no formatting or other text:
 {
@@ -84,24 +87,26 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
       "action": "BUY" | "SELL" | "HOLD",
       "confidence": number from 0 to 100,
       "price": number (limit price),
-      "take_profit": number,
-      "stop_loss": number
+      "takeProfit": number,
+      "stopLoss": number
     }
   ]
 }
 `;
 
+        console.log(prompt, 'prompt');
+
         const ollamaResponse = await fetch('http://127.0.0.1:11434/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                model: 'qwen3.5:9b', // from user's request
+                model: 'qwen3.5:9b',
                 messages: [
                     { role: 'system', content: 'You are a structured data generator. Return strictly valid JSON.' },
                     { role: 'user', content: prompt }
                 ],
                 stream: false,
-                format: 'json' // Tell Ollama to output JSON
+                format: 'json'
             })
         });
 
@@ -112,6 +117,8 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
 
         const ollamaData = await ollamaResponse.json();
         const contentMessage = ollamaData.message?.content || '{}';
+
+        console.log(contentMessage, 'contentMessage');
         
         let parsedData;
         try {

@@ -54,6 +54,15 @@
 
     <!-- Dynamic Panels -->
     <main class="flex flex-col gap-2">
+      <!-- <MarketAnalysis 
+        v-if="data?.success"
+        :rsi="data.debug.rsi"
+        :ema20="data.debug.ema20"
+        :ema50="data.debug.ema50"
+        :atr="data.atr"
+        :levels="data.recommendation.detectedLevels || data.debug.levels"
+        :currentPrice="data.debug.currentPrice"
+      /> -->
       <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
       <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" />
@@ -134,7 +143,7 @@ const netCoins = computed(() => {
 
 const potentialProfit = computed(() => {
   if (netCoins.value > 0) {
-    return ((sellStat.value?.amount || 0) + netCoins.value * market.currentTicker.price) - (buyStat.value?.amount || 0) || 0
+    return netCoins.value * (market.currentTicker.price - avgBuyPrice.value)
   }
 
   return 0;
