@@ -12,6 +12,7 @@ export const useBybitWS = () => {
 
     const balanceUpdate = ref<{ coin: string, walletBalance: number } | null>(null)
     const orderUpdate = ref<any>(null)
+    const klineUpdate = ref<any>(null)
 
     // Public Ticker Stream
     const { status: publicStatus, data: publicData, send: publicSend } = useWebSocket('wss://stream.bybit.com/v5/public/spot', {
@@ -22,7 +23,7 @@ export const useBybitWS = () => {
         },
         onConnected: (ws) => {
             console.log('[WS] Connected to Bybit Public')
-            subscribeTicker(ws, market.activePair)
+            subscribeTicker(ws, market.activePair, market.klineInterval)
         }
     })
 
@@ -62,27 +63,27 @@ export const useBybitWS = () => {
         }))
     }
 
-    const subscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string) => {
+    const subscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string, interval: string) => {
         const symbol = pair.replace('/', '')
         ws.send(JSON.stringify({
             op: 'subscribe',
-            args: [`tickers.${symbol}`]
+            args: [`tickers.${symbol}`, `kline.${interval}.${symbol}`]
         }))
     }
 
-    const unsubscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string) => {
+    const unsubscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string, interval: string) => {
         const symbol = pair.replace('/', '')
         ws.send(JSON.stringify({
             op: 'unsubscribe',
-            args: [`tickers.${symbol}`]
+            args: [`tickers.${symbol}`, `kline.${interval}.${symbol}`]
         }))
     }
 
-    // Watch for pair change to update public ticker subscription
-    watch(() => market.activePair, (newPair, oldPair) => {
+    // Watch for pair or interval change to update public ticker subscription
+    watch([() => market.activePair, () => market.klineInterval], ([newPair, newInterval], [oldPair, oldInterval]) => {
         if (publicStatus.value === 'OPEN') {
-            if (oldPair) unsubscribeTicker({ send: publicSend }, oldPair)
-            subscribeTicker({ send: publicSend }, newPair)
+            if (oldPair && oldInterval) unsubscribeTicker({ send: publicSend }, oldPair, oldInterval as string)
+            subscribeTicker({ send: publicSend }, newPair, newInterval as string)
         }
     })
 
@@ -108,6 +109,8 @@ export const useBybitWS = () => {
                     low24h: parseFloat(t.lowPrice24h),
                     change24h: (parseFloat(t.prevPrice24h) ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100) : 0)
                 })
+            } else if (msg.topic === `kline.${market.klineInterval}.${currentSymbol}`) {
+                klineUpdate.value = msg.data
             }
         } catch (e) {
             console.error('[WS] Public Parse error', e)
@@ -159,6 +162,7 @@ export const useBybitWS = () => {
         publicStatus,
         privateStatus,
         balanceUpdate,
-        orderUpdate
+        orderUpdate,
+        klineUpdate
     }
 }

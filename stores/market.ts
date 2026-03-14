@@ -13,6 +13,7 @@ export const useMarketStore = defineStore('market', () => {
 
     const activePair = ref<string>('SOL/USDT')
     const availablePairs = ref<string[]>([])
+    const klineInterval = ref<string>('15')
 
     const updateTicker = (data: Partial<TickerData>) => {
         currentTicker.value = { ...currentTicker.value, ...data }
@@ -20,6 +21,10 @@ export const useMarketStore = defineStore('market', () => {
 
     const setActivePair = (pair: string) => {
         activePair.value = pair
+    }
+
+    const setKlineInterval = (interval: string) => {
+        klineInterval.value = interval
     }
 
     const fetchAvailablePairs = async () => {
@@ -37,8 +42,10 @@ export const useMarketStore = defineStore('market', () => {
         currentTicker,
         activePair,
         availablePairs,
+        klineInterval,
         updateTicker,
         setActivePair,
+        setKlineInterval,
         fetchAvailablePairs
     }
 })

@@ -29,7 +29,6 @@
     <header class="z-50 flex flex-col gap-2">
       <div class="flex justify-between items-center gap-2">
         <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="pinnedPairs" />
-
         <!-- Buy/Sell Toggle (Refined) -->
         <div class="flex bg-bg-surface p-0.9 rounded-[8px] border border-border-subtle">
           <button @click="activeTab = OrderSide.BUY"
@@ -54,18 +53,11 @@
 
     <!-- Dynamic Panels -->
     <main class="flex flex-col gap-2">
-      <!-- <MarketAnalysis 
-        v-if="data?.success"
-        :rsi="data.debug.rsi"
-        :ema20="data.debug.ema20"
-        :ema50="data.debug.ema50"
-        :atr="data.atr"
-        :levels="data.recommendation.detectedLevels || data.debug.levels"
-        :currentPrice="data.debug.currentPrice"
-      /> -->
-      <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
       <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" />
+      <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
+      <MarketAnalysis :rsi="rsi" :ema20="ema20" :ema50="ema50" :atr="atr" :levels="levels"
+        :currentPrice="currentPrice" />
       <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
         :potentialProfit="potentialProfit" />
 
@@ -85,6 +77,7 @@ import SellPanel from '~/components/SellPanel.vue'
 import TradeStats from '~/components/TradeStats.vue'
 import MarketTickerStats from '~/components/MarketTickerStats.vue'
 import WalletStats from '~/components/WalletStats.vue'
+import MarketAnalysis from '~/components/MarketAnalysis.vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
 import type { StatData } from '~/types'
@@ -92,6 +85,7 @@ import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
 import { useBybitWS } from '~/composables/useBybitWS'
+import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
 
 const auth = useAuthStore()
 const market = useMarketStore()
@@ -99,6 +93,7 @@ const ordersStore = useOrdersStore()
 const provider = useTradingProvider()
 // Websockets
 const { balanceUpdate, orderUpdate } = useBybitWS()
+const { rsi, ema20, ema50, atr, levels, currentPrice } = useMarketAnalysis()
 
 const stats = ref<StatData[]>([])
 const balance = ref(0)
