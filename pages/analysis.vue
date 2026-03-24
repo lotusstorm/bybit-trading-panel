@@ -2,7 +2,7 @@
   <div class="flex flex-col gap-2 h-[600px] pb-4 px-1" :class="{ 'opacity-50 pointer-events-none': globalLoading }">
     <!-- Shared Header -->
     <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
-      @unpin="market.unpinPair" title="History Analysis" showBack>
+      @unpin="market.unpinPair" showBack>
       <template #icon>
         <LucideLineChart class="w-4 h-4 text-brand-blue" />
       </template>
@@ -23,7 +23,8 @@
       <div v-else-if="trades.length === 0" class="min-h-[160px] flex items-center justify-center">
         <UICard class="w-full flex flex-col items-center justify-center p-8">
           <LucideInbox class="w-8 h-8 text-text-muted mb-2 opacity-50" />
-          <span class="text-xs text-text-dim font-medium text-center">No closed trades found for {{ activePair }} in this
+          <span class="text-xs text-text-dim font-medium text-center">No closed trades found for {{ activePair }} in
+            this
             period.</span>
         </UICard>
       </div>
