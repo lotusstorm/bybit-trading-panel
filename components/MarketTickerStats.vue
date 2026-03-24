@@ -1,13 +1,13 @@
 <template>
     <UIStatBar gridClass="grid-cols-5">
         <UIStatItem align="left" class="min-w-[120px]">
-            <span class="font-sans text-[15px] font-bold tracking-tight"
-                :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
-                {{ ticker.price }}
-            </span>
-            <template #suffix>
+            <div class="flex flex-col">
+                <span class="font-sans text-[15px] font-bold tracking-tight"
+                    :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
+                    {{ ticker.price }}
+                </span>
                 <span class="text-[10px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
-            </template>
+            </div>
         </UIStatItem>
         <UIStatItem label="24h Change" divider :value="formattedChange"
             :valueClass="priceIsUp ? 'text-brand-green' : 'text-brand-red'" />

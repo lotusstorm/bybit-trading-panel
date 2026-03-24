@@ -1,5 +1,17 @@
 <template>
   <div class="flex flex-col gap-2 relative h-full">
+    <UICard :padding="false">
+      <div class="flex bg-bg-surface p-1 rounded-[12px]">
+        <UIButton @click="activeTab = OrderSide.BUY" :variant="activeTab === OrderSide.BUY ? 'success' : 'ghost'"
+          size="sm" class="flex-1">
+          Buy
+        </UIButton>
+        <UIButton @click="activeTab = OrderSide.SELL" :variant="activeTab === OrderSide.SELL ? 'danger' : 'ghost'"
+          size="sm" class="flex-1">
+          Sell
+        </UIButton>
+      </div>
+    </UICard>
     <!-- Shared Header -->
     <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
       @unpin="market.unpinPair" />
@@ -16,19 +28,6 @@
 
       <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
         :potentialProfit="potentialProfit" />
-
-      <UICard :padding="false">
-        <div class="flex bg-bg-surface p-1 rounded-[12px]">
-          <UIButton @click="activeTab = OrderSide.BUY" :variant="activeTab === OrderSide.BUY ? 'success' : 'ghost'"
-            size="sm" class="flex-1">
-            Buy
-          </UIButton>
-          <UIButton @click="activeTab = OrderSide.SELL" :variant="activeTab === OrderSide.SELL ? 'danger' : 'ghost'"
-            size="sm" class="flex-1">
-            Sell
-          </UIButton>
-        </div>
-      </UICard>
 
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
         :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :avgBuyPrice="avgBuyPrice"

@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col" :class="[alignClass, { 'border-l border-border-subtle pl-3': divider }]">
+  <div class="flex flex-col" :class="[alignClass, { 'border-l border-border-subtle pl-1': divider }]">
     <span v-if="label" class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-1">{{ label }}</span>
     <div class="flex items-baseline gap-1">
       <slot name="prefix">

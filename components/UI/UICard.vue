@@ -1,5 +1,6 @@
 <template>
-  <div class="bg-bg-surface border border-border-subtle rounded-[12px] overflow-hidden" :class="[padding ? 'p-3' : '']">
+  <div class="bg-bg-surface border border-border-subtle rounded-[12px] overflow-hidden"
+    :class="[padding ? 'p-1.5' : '']">
     <div v-if="$slots.header || title" class="flex items-center justify-between mb-3">
       <slot name="header">
         <h3 v-if="title" class="text-[11px] font-bold text-text-dim uppercase tracking-wider flex items-center gap-1.5">

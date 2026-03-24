@@ -1,8 +1,9 @@
 <template>
     <UIStatBar class="justify-between gap-1.5 p-1.5!">
         <!-- Interval Selector -->
-        <div class="flex shrink-0 self-stretch items-center pl-1">
-            <select :value="market.klineInterval" @change="e => market.setKlineInterval((e.target as HTMLSelectElement).value)"
+        <div class="flex shrink-0 self-stretch items-center">
+            <select :value="market.klineInterval"
+                @change="e => market.setKlineInterval((e.target as HTMLSelectElement).value)"
                 class="bg-bg-base border border-border-subtle text-text-primary text-[10px] font-bold rounded-[6px] px-2 py-1.5 outline-none cursor-pointer focus:border-brand-green transition-colors"
                 title="Выберите таймфрейм для анализа">
                 <option value="15">15M</option>
@@ -13,7 +14,7 @@
 
         <div class="flex items-center flex-1 grid grid-cols-6 ml-1">
             <!-- Trend -->
-            <UIStatItem label="Trend" align="left" :value="trend" :valueClass="trendColor" />
+            <UIStatItem label="Trend" :align="UI_ALIGN.LEFT" :value="trend" :valueClass="trendColor" />
 
             <!-- RSI -->
             <UIStatItem label="RSI (14)" :value="rsi.toFixed(1)" :valueClass="rsiColor" divider />
@@ -22,7 +23,8 @@
             <UIStatItem label="ATR" :value="atr.toFixed(4)" valueClass="text-text-primary" divider />
 
             <!-- EMA Spread -->
-            <UIStatItem label="EMA 20/50" :value="`${emaDistance.toFixed(2)}%`" valueClass="text-text-primary" divider />
+            <UIStatItem label="EMA 20/50" :value="`${emaDistance.toFixed(2)}%`" valueClass="text-text-primary"
+                divider />
 
             <!-- Resistance -->
             <UIStatItem label="Resist" :value="resistanceLabel" valueClass="text-brand-red" divider />
@@ -36,6 +38,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useMarketStore } from '~/stores/market'
+import { UI_ALIGN } from '~/types/ui';
 
 const market = useMarketStore()
 
@@ -55,8 +58,8 @@ const props = withDefaults(defineProps<{
     currentPrice: 0
 });
 
-const trend = computed(() => props.currentPrice > props.ema50 ? 'BULLISH' : 'BEARISH');
-const trendColor = computed(() => trend.value === 'BULLISH' ? 'text-brand-green' : 'text-brand-red');
+const trend = computed(() => props.currentPrice > props.ema50 ? Trend.BULLISH : Trend.BEARISH);
+const trendColor = computed(() => trend.value === Trend.BULLISH ? 'text-brand-green' : 'text-brand-red');
 
 const rsiColor = computed(() => {
     if (props.rsi > 70) return 'text-brand-red';
@@ -70,11 +73,15 @@ const emaDistance = computed(() => {
     return props.currentPrice ? Math.min((diff / props.currentPrice) * 1000, 100) : 0;
 });
 
-const resistanceLabel = computed(() => 
-    props.levels.resistance.length ? props.levels.resistance[props.levels.resistance.length - 1].toFixed(2) : '--'
-);
+const resistanceLabel = computed(() => {
+    const resistance = props.levels?.resistance;
+    const lastLevel = resistance?.[resistance.length - 1];
+    return typeof lastLevel === 'number' ? lastLevel.toFixed(2) : '--';
+});
 
-const supportLabel = computed(() => 
-    props.levels.support.length ? props.levels.support[props.levels.support.length - 1].toFixed(2) : '--'
-);
+const supportLabel = computed(() => {
+    const support = props.levels?.support;
+    const lastLevel = support?.[support.length - 1];
+    return typeof lastLevel === 'number' ? lastLevel.toFixed(2) : '--';
+});
 </script>

@@ -11,7 +11,7 @@
     </div>
 
     <!-- Order Rows -->
-    <ul class="flex flex-grow overflow-y-auto pr-1 flex-col gap-[1px]">
+    <ul class="flex flex-grow overflow-y-auto flex-col gap-[1px]">
       <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
         @update-price="updatePrice" @update-qty="updateQty" @select-orde="selectOrder" @fast-action="executeInstant">
         <template #type>

@@ -2,18 +2,20 @@
     <div class="flex gap-2 font-sans select-none">
         <!-- Main Stats Card (Buy & Sell Rows) -->
         <UICard class="flex-grow" :padding="false">
-             <!-- BUY ROW -->
-            <div class="flex items-center p-2.5">
+            <!-- BUY ROW -->
+            <div class="flex items-center p-1.5">
                 <UIStatItem label="Buy" align="left" class="w-[35%]" :value="buyPrice.toFixed(3)" suffix="U" />
-                <UIStatItem label="Bought" align="left" class="w-[30%]" :value="buyCoins.toFixed(2)" suffix="C" divider />
-                <UIStatItem label="Spent" align="left" class="w-[35%]" :value="buyAmount.toFixed(2)" suffix="U" divider />
+                <UIStatItem label="Bought" align="left" class="w-[30%]" :value="buyCoins.toFixed(2)" suffix="C"
+                    divider />
+                <UIStatItem label="Spent" align="left" class="w-[35%]" :value="buyAmount.toFixed(2)" suffix="U"
+                    divider />
             </div>
 
             <!-- Horizontal Divider -->
             <div class="h-[1px] w-full bg-border-subtle"></div>
 
             <!-- SELL ROW -->
-            <div class="flex items-center p-2.5">
+            <div class="flex items-center p-1.5">
                 <UIStatItem label="Sell" align="left" class="w-[35%]" :value="sellPrice.toFixed(3)" suffix="U">
                     <template #extra>
                         <PercentageBadge :value="priceDiff" />
@@ -24,7 +26,8 @@
                         <PercentageBadge :value="coinsDiff" />
                     </template>
                 </UIStatItem>
-                <UIStatItem label="Received" align="left" class="w-[35%]" :value="sellAmount.toFixed(2)" suffix="U" divider>
+                <UIStatItem label="Received" align="left" class="w-[35%]" :value="sellAmount.toFixed(2)" suffix="U"
+                    divider>
                     <template #extra>
                         <PercentageBadge :value="amountDiff" />
                     </template>
@@ -34,14 +37,16 @@
 
         <!-- Profit Vertical Card (Realized & Potential) -->
         <UICard class="w-[100px] flex flex-col items-center justify-between" :padding="false">
-            <div class="py-2.5 flex flex-col items-center">
-                <UIStatItem label="Realized" :value="realizedProfit.toFixed(1)" suffix="U" :valueClass="realizedProfitClass" />
+            <div class="py-1.5 flex flex-col items-center">
+                <UIStatItem label="Realized" :value="realizedProfit.toFixed(1)" suffix="U"
+                    :valueClass="realizedProfitClass" />
             </div>
 
             <div class="h-[1px] w-12 bg-border-subtle"></div>
 
-            <div class="py-2.5 flex flex-col items-center">
-                <UIStatItem label="Potential" :value="potentialProfit.toFixed(1)" suffix="U" :valueClass="potentialProfitClass" />
+            <div class="py-1.5 flex flex-col items-center">
+                <UIStatItem label="Potential" :value="potentialProfit.toFixed(1)" suffix="U"
+                    :valueClass="potentialProfitClass" />
             </div>
         </UICard>
     </div>
