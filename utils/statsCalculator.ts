@@ -5,10 +5,9 @@ import type { StatData, TradeData } from '~/types';
  * Calculates aggregated statistics from a list of raw trades.
  * 
  * @param trades - Array of raw executed trades (TradeData)
- * @param currentPrice - Current market price (not used in current logic but kept for future use)
  * @returns Array of StatData containing aggregated BUY and SELL rows
  */
-export function calculateStats(trades: TradeData[], currentPrice?: number): StatData[] {
+export function calculateStats(trades: TradeData[]): StatData[] {
     let buyCount = 0;
     let buyCoins = 0;
     let buyAmount = 0;

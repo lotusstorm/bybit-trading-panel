@@ -1,0 +1,104 @@
+export default defineEventHandler(async (event) => {
+    try {
+        const body = await readBody(event);
+        const symbol = body.symbol || 'UNKNOWN';
+        const trades = body.trades || [];
+        const stats = body.stats || {};
+        const winrate = body.winrate || 0;
+        const profitFactor = body.profitFactor || 0;
+        const totalProfit = body.totalProfit || 0;
+
+        // Построение сводки для ИИ
+        let recentTradesStr = '';
+        if (trades.length > 0) {
+            recentTradesStr = trades.slice(0, 20).map((t: any) => 
+                `[${new Date(t.timestamp).toISOString()}] ${t.type} ${t.qty} @ ${t.price} (Amnt: ${t.amount})`
+            ).join('\n');
+        }
+
+        const prompt = `
+You are an expert trading psychologist and risk manager. Analyze the user's recent trading history and statistics for ${symbol}.
+Please be strict but constructive. Look for patterns like overtrading, poor risk/reward, or revenge trading.
+
+--- Aggregate Statistics ---
+Symbol: ${symbol}
+Total Realized PnL: ${totalProfit.toFixed(4)} USDT
+Winrate: ${winrate.toFixed(1)}%
+Profit Factor: ${profitFactor.toFixed(2)}
+Total Buy Volume: ${stats.buy?.amount?.toFixed(2) || 0} USDT
+Total Sell Volume: ${stats.sell?.amount?.toFixed(2) || 0} USDT
+Average Buy Price: ${stats.buy?.avgPrice?.toFixed(4) || 0}
+Average Sell Price: ${stats.sell?.avgPrice?.toFixed(4) || 0}
+
+--- Recent Execution History (Up to 20 trades) ---
+${recentTradesStr || 'No recent trades available.'}
+
+--- Your Task ---
+Analyze this history and describe the user's current trading performance.
+1. Identify the main flaw or risk in their current approach.
+2. Provide an actionable insight.
+3. Suggest 3 strict rules to follow for the next week.
+
+Please respond ONLY with a valid JSON object in the following format, with no formatting or markdown text:
+{
+  "summary": "Brief 1-2 sentence overview of their performance.",
+  "insight": "The deepest observation about their trading behavior.",
+  "rules": [
+    "Rule 1",
+    "Rule 2",
+    "Rule 3"
+  ]
+}
+`;
+
+        const ollamaResponse = await fetch('http://127.0.0.1:11434/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                model: 'qwen3.5:9b',
+                messages: [
+                    { role: 'system', content: 'You are a structured data generator. Return strictly valid JSON.' },
+                    { role: 'user', content: prompt }
+                ],
+                stream: false,
+                format: 'json'
+            })
+        });
+
+        if (!ollamaResponse.ok) {
+            throw createError({ statusCode: 502, statusMessage: 'Ollama API error' });
+        }
+
+        const ollamaData = await ollamaResponse.json();
+        const contentMessage = ollamaData.message?.content || '{}';
+
+        let parsedData;
+        try {
+            const cleanContent = contentMessage.replace(/\`\`\`json/gi, '').replace(/\`\`\`/g, '').trim();
+            parsedData = JSON.parse(cleanContent);
+            
+            if (!parsedData || typeof parsedData !== 'object' || !parsedData.rules) {
+                 parsedData = { 
+                     summary: "AI response format was invalid.", 
+                     insight: "Could not parse insight.", 
+                     rules: ["Follow strict risk management."] 
+                 };
+            }
+        } catch (e) {
+            console.error('Failed to parse JSON from AI model:', contentMessage);
+            throw createError({ statusCode: 500, statusMessage: 'Invalid JSON from AI model' });
+        }
+
+        return {
+            success: true,
+            analysis: parsedData
+        };
+
+    } catch (e: any) {
+        console.error('History Analysis Error:', e);
+        throw createError({
+            statusCode: 500,
+            statusMessage: e.message || 'Internal Server Error'
+        });
+    }
+});

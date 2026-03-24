@@ -63,7 +63,8 @@ export class BybitProvider implements ITradingProvider {
     }
 
     async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {
-        return [];
+        const symbol = pair.replace('/', '');
+        return await $fetch<TradeData[]>(`/api/bybit/history?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
     }
 
     async cancelAllOrders(pair: string): Promise<boolean> {

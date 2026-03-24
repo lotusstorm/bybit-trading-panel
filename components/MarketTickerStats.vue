@@ -1,35 +1,19 @@
 <template>
     <!-- 24h Stats Bar (Refined) | Header: Price and BE-->
-    <div
-        class="flex items-center grid grid-cols-5 gap-2 py-1.5 px-2 bg-bg-surface border border-border-subtle rounded-[8px]">
-        <div class="flex items-start flex-col">
+    <UIStatBar gridClass="grid-cols-5">
+        <UIStatItem align="left" class="min-w-[120px]">
             <span class="font-sans text-[15px] font-bold tracking-tight"
                 :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
                 {{ ticker.price }}
             </span>
-            <span class="text-[10px] text-text-dim font-medium">≈ {{ ticker.price }} USD</span>
-        </div>
-        <div class="flex flex-col items-center border-l border-border-subtle">
-            <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-0.5">24h Change</span>
-            <div class="flex items-center gap-1">
-                <span class="text-[10px] font-bold" :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
-                    {{ priceIsUp ? '+' : '' }}{{ ticker.change24h.toFixed(2) }}%
-                </span>
-            </div>
-        </div>
-        <div class="flex flex-col items-center border-l border-border-subtle">
-            <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-0.5">24h High</span>
-            <span class="text-[10px] font-bold text-text-primary">{{ ticker.high24h }}</span>
-        </div>
-        <div class="flex flex-col items-center border-l border-border-subtle">
-            <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-0.5">24h Low</span>
-            <span class="text-[10px] font-bold text-text-primary">{{ ticker.low24h }}</span>
-        </div>
-        <div class="flex flex-col items-center border-l border-border-subtle">
-            <span class="text-[8px] uppercase font-bold text-text-dim tracking-widest mb-0.5">BE: Price</span>
-            <span class="text-[10px] font-bold text-text-primary">{{ bePrice.toFixed(3) }}</span>
-        </div>
-    </div>
+            <span class="text-[10px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
+        </UIStatItem>
+        <UIStatItem label="24h Change" divider :value="`${priceIsUp ? '+' : ''}${ticker.change24h.toFixed(2)}%`"
+            :valueClass="priceIsUp ? 'text-brand-green' : 'text-brand-red'" />
+        <UIStatItem label="24h High" divider :value="ticker.high24h" valueClass="text-text-primary" />
+        <UIStatItem label="24h Low" divider :value="ticker.low24h" valueClass="text-text-primary" />
+        <UIStatItem label="BE: Price" divider :value="bePrice.toFixed(3)" valueClass="text-text-primary" />
+    </UIStatBar>
 </template>
 
 <script setup lang="ts">
