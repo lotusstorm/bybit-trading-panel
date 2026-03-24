@@ -1,132 +1,54 @@
 <template>
-    <div class="flex gap-1 font-sans select-none">
+    <div class="flex gap-2 font-sans select-none">
         <!-- Main Stats Card (Buy & Sell Rows) -->
-        <div class="flex-grow flex flex-col gap-2.5 bg-bg-surface border border-border-subtle rounded-[8px] p-2.5">
-            <!-- BUY ROW -->
-            <div class="flex items-center">
-                <!-- Col 1: BUY label + Price -->
-                <div class="flex flex-col w-[35%] pr-2">
-                    <span
-                        class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none mb-1.5">Buy</span>
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
-                            buyPrice.toFixed(3) || '0.000' }}</span>
-                        <span class="text-[9px] text-text-dim font-medium">U</span>
-                    </div>
-                </div>
-
-                <!-- Divider -->
-                <div class="h-5 w-[1px] bg-border-subtle"></div>
-
-                <!-- Col 2: BOUGHT label + Qty -->
-                <div class="flex flex-col w-[30%] px-3">
-                    <span
-                        class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none mb-1.5">Bought</span>
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
-                            buyCoins.toFixed(2) || '0.00' }}</span>
-                        <span class="text-[9px] text-text-dim font-medium">C</span>
-                    </div>
-                </div>
-
-                <!-- Divider -->
-                <div class="h-5 w-[1px] bg-border-subtle"></div>
-
-                <!-- Col 3: SPENT label + Amount -->
-                <div class="flex flex-col w-[35%] pl-3">
-                    <span
-                        class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none mb-1.5">Spent</span>
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
-                            buyAmount.toFixed(2) || '0.00' }}</span>
-                        <span class="text-[9px] text-text-dim font-medium">U</span>
-                    </div>
-                </div>
+        <UICard class="flex-grow" :padding="false">
+             <!-- BUY ROW -->
+            <div class="flex items-center p-2.5">
+                <UIStatItem label="Buy" align="left" class="w-[35%]" :value="buyPrice.toFixed(3)" suffix="U" />
+                <UIStatItem label="Bought" align="left" class="w-[30%]" :value="buyCoins.toFixed(2)" suffix="C" divider />
+                <UIStatItem label="Spent" align="left" class="w-[35%]" :value="buyAmount.toFixed(2)" suffix="U" divider />
             </div>
+
+            <!-- Horizontal Divider -->
+            <div class="h-[1px] w-full bg-border-subtle"></div>
 
             <!-- SELL ROW -->
-            <div class="flex items-center">
-                <!-- Col 1: SELL label + Price + Badge -->
-                <div class="flex flex-col w-[35%] pr-2">
-                    <div class="flex items-center justify-between mb-1.5">
-                        <span
-                            class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none">Sell</span>
+            <div class="flex items-center p-2.5">
+                <UIStatItem label="Sell" align="left" class="w-[35%]" :value="sellPrice.toFixed(3)" suffix="U">
+                    <template #extra>
                         <PercentageBadge :value="priceDiff" />
-                    </div>
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
-                            sellPrice.toFixed(3) || '0.000' }}</span>
-                        <span class="text-[9px] text-text-dim font-medium">U</span>
-                    </div>
-                </div>
-
-                <!-- Divider -->
-                <div class="h-5 w-[1px] bg-border-subtle"></div>
-
-                <!-- Col 2: SOLD label + Qty -->
-                <div class="flex flex-col w-[30%] px-3">
-                    <div class="flex items-center justify-between mb-1.5">
-                        <span
-                            class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none">Sold</span>
+                    </template>
+                </UIStatItem>
+                <UIStatItem label="Sold" align="left" class="w-[30%]" :value="sellCoins.toFixed(2)" suffix="C" divider>
+                    <template #extra>
                         <PercentageBadge :value="coinsDiff" />
-                    </div>
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
-                            sellCoins.toFixed(2) || '0.00' }}</span>
-                        <span class="text-[9px] text-text-dim font-medium">C</span>
-                    </div>
-                </div>
-
-                <!-- Divider -->
-                <div class="h-5 w-[1px] bg-border-subtle"></div>
-
-                <!-- Col 3: RECEIVED label + Amount -->
-                <div class="flex flex-col w-[35%] pl-3">
-                    <div class="flex items-center justify-between mb-1.5">
-                        <span
-                            class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none">Received</span>
+                    </template>
+                </UIStatItem>
+                <UIStatItem label="Received" align="left" class="w-[35%]" :value="sellAmount.toFixed(2)" suffix="U" divider>
+                    <template #extra>
                         <PercentageBadge :value="amountDiff" />
-                    </div>
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[13px] font-bold text-text-primary leading-none tracking-tight">{{
-                            sellAmount.toFixed(2) || '0.00' }}</span>
-                        <span class="text-[9px] text-text-dim font-medium">U</span>
-                    </div>
-                </div>
+                    </template>
+                </UIStatItem>
             </div>
-        </div>
+        </UICard>
 
         <!-- Profit Vertical Card (Realized & Potential) -->
-        <div
-            class="w-[100px] flex flex-col items-center justify-between py-2 bg-bg-surface border border-border-subtle rounded-[8px]">
-            <div class="flex flex-col items-center">
-                <span
-                    class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none mb-1.5">Realized</span>
-                <div class="flex items-baseline gap-0.5">
-                    <span class="text-[14px] font-black leading-none tracking-tight" :class="realizedProfitClass">
-                        {{ realizedProfit.toFixed(1) }}
-                    </span>
-                    <span class="text-[9px] text-text-dim font-medium">U</span>
-                </div>
+        <UICard class="w-[100px] flex flex-col items-center justify-between" :padding="false">
+            <div class="py-2.5 flex flex-col items-center">
+                <UIStatItem label="Realized" :value="realizedProfit.toFixed(1)" suffix="U" :valueClass="realizedProfitClass" />
             </div>
 
-            <div class="h-[1px] w-6 bg-border-subtle my-1"></div>
+            <div class="h-[1px] w-12 bg-border-subtle"></div>
 
-            <div class="flex flex-col items-center">
-                <span
-                    class="text-[8px] font-extrabold text-text-dim uppercase tracking-widest leading-none mb-1.5">Potential</span>
-                <div class="flex items-baseline gap-0.5">
-                    <span class="text-[14px] font-black leading-none tracking-tight" :class="potentialProfitClass">
-                        {{ potentialProfit.toFixed(1) }}
-                    </span>
-                    <span class="text-[9px] text-text-dim font-medium">U</span>
-                </div>
+            <div class="py-2.5 flex flex-col items-center">
+                <UIStatItem label="Potential" :value="potentialProfit.toFixed(1)" suffix="U" :valueClass="potentialProfitClass" />
             </div>
-        </div>
+        </UICard>
     </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { StatData } from '~/types'
 import PercentageBadge from '~/components/UI/PercentageBadge.vue'
 

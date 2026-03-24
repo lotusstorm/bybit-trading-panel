@@ -1,16 +1,13 @@
 <template>
   <div class="flex flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2 pb-6'">
     <!-- Actions Header -->
-    <div class="flex justify-between items-center mb-2 gap-2 px-1">
-      <button @click="showAll = !showAll"
-        class="text-[9px] uppercase px-1.5 py-0.5 rounded-[2px] border transition-colors"
-        :class="showAll ? 'bg-bg-base border-border-subtle text-text-dim' : 'bg-bg-surface border-border-subtle text-text-primary'">
+    <div class="flex justify-between items-center mb-2.5 gap-2 px-1">
+      <UIButton @click="showAll = !showAll" variant="secondary" size="xs">
         {{ showAll ? 'Show Matching' : 'Show All' }}
-      </button>
-      <button @click="cancelAll"
-        class="bg-brand-red hover:bg-brand-red text-white text-[9px] uppercase transition-colors px-1.5 py-0.5 rounded-[2px]">
+      </UIButton>
+      <UIButton @click="cancelAll" variant="danger" size="xs">
         Cancel All
-      </button>
+      </UIButton>
     </div>
 
     <!-- Order Rows -->

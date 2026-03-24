@@ -1,44 +1,31 @@
 <template>
   <div class="flex flex-col gap-2 h-[600px] pb-4 px-1" :class="{ 'opacity-50 pointer-events-none': globalLoading }">
-    <header class="flex flex-col gap-2 z-50">
-      <div class="flex justify-between items-center bg-bg-surface p-3 rounded-[12px] border border-border-subtle">
-        <h1 class="text-sm font-bold flex items-center gap-2">
-          <LucideLineChart class="w-4 h-4 text-brand-blue" />
-          History Analysis
-        </h1>
-        <button @click="router.push('/')"
-          class="text-xs font-semibold text-text-dim hover:text-white transition-colors flex items-center gap-1 bg-bg-base px-2.5 py-1.5 rounded-[6px] border border-border-subtle hover:border-text-dim">
-          <LucideArrowLeft class="w-3 h-3" />
-          Trade
-        </button>
-      </div>
-
-      <div class="flex flex-col gap-2">
-        <div class="flex justify-between items-center gap-2">
-          <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="market.pinnedPairs" />
-          <TimeFilters v-model:activeFilter="activeTimeFilter" />
-        </div>
-        <TabsPinned :pinned="market.pinnedPairs" :activePair="activePair" @update:activePair="activePair = $event"
-          @unpin="market.unpinPair" />
-      </div>
-    </header>
+    <!-- Shared Header -->
+    <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
+      @unpin="market.unpinPair" title="History Analysis" showBack>
+      <template #icon>
+        <LucideLineChart class="w-4 h-4 text-brand-blue" />
+      </template>
+    </AppHeader>
 
     <main class="flex-1 overflow-y-auto flex flex-col gap-2 custom-scrollbar pr-1">
-      <div v-if="loadingHistory"
-        class="flex flex-col items-center justify-center p-8 bg-bg-surface rounded-[12px] border border-border-subtle min-h-[160px]">
-        <LucideLoader2 class="w-6 h-6 animate-spin text-brand-blue mb-2" />
-        <span class="text-xs text-text-dim font-medium">Loading execution history for {{ activePair }}...</span>
+      <div v-if="loadingHistory" class="min-h-[160px] flex items-center justify-center">
+        <UICard class="w-full flex flex-col items-center justify-center p-8">
+          <LucideLoader2 class="w-6 h-6 animate-spin text-brand-blue mb-2" />
+          <span class="text-xs text-text-dim font-medium">Loading execution history for {{ activePair }}...</span>
+        </UICard>
       </div>
 
       <div v-else-if="error" class="bg-brand-red/10 border border-brand-red/20 rounded-[12px] p-4 text-center">
         <p class="text-xs text-brand-red font-medium">{{ error }}</p>
       </div>
 
-      <div v-else-if="trades.length === 0"
-        class="flex flex-col items-center justify-center p-8 bg-bg-surface rounded-[12px] border border-border-subtle min-h-[160px]">
-        <LucideInbox class="w-8 h-8 text-text-muted mb-2 opacity-50" />
-        <span class="text-xs text-text-dim font-medium">No closed trades found for {{ activePair }} in this
-          period.</span>
+      <div v-else-if="trades.length === 0" class="min-h-[160px] flex items-center justify-center">
+        <UICard class="w-full flex flex-col items-center justify-center p-8">
+          <LucideInbox class="w-8 h-8 text-text-muted mb-2 opacity-50" />
+          <span class="text-xs text-text-dim font-medium text-center">No closed trades found for {{ activePair }} in this
+            period.</span>
+        </UICard>
       </div>
 
       <template v-else>
@@ -52,34 +39,33 @@
         </UIStatBar>
 
         <!-- EQUITY CHART -->
-        <div class="bg-bg-surface border border-border-subtle rounded-[12px] p-3 flex flex-col min-h-[160px] relative">
-          <h3 class="text-[11px] font-bold text-text-dim uppercase tracking-wider mb-1 flex items-center gap-1.5">
-            <LucideTrendingUp class="w-3.5 h-3.5 text-brand-green" /> Equity Curve
-          </h3>
+        <UICard title="Equity Curve">
+          <template #icon>
+            <LucideTrendingUp class="w-3.5 h-3.5 text-brand-green" />
+          </template>
           <div class="h-[120px] w-full mt-1">
             <Line :data="chartData" :options="chartOptions" />
           </div>
-        </div>
+        </UICard>
 
         <!-- AI ADVISOR -->
-        <div class="bg-bg-surface border border-border-subtle rounded-[12px] p-3 flex flex-col"
-          :class="{ 'ring-1 ring-brand-blue/30': aiAnalysis }">
-          <h3
-            class="text-[11px] font-bold text-text-dim uppercase tracking-wider mb-3 flex items-center justify-between">
-            <div class="flex items-center gap-1.5">
-              <LucideBot class="w-3.5 h-3.5 text-brand-blue" />
-              AI Performance Review
-            </div>
+        <UICard title="AI Performance Review" :class="{ 'ring-1 ring-brand-blue/30': aiAnalysis }">
+          <template #icon>
+            <LucideBot class="w-3.5 h-3.5 text-brand-blue" />
+          </template>
 
-            <button v-if="!aiAnalysis && !loadingAI" @click="askAI"
-              class="bg-brand-blue/20 hover:bg-brand-blue/30 text-brand-blue px-2.5 py-1 rounded-[6px] text-[10px] uppercase font-bold transition-colors flex items-center gap-1">
-              <LucideSparkles class="w-3 h-3" /> Analyze
-            </button>
+          <template #extra>
+            <UIButton v-if="!aiAnalysis && !loadingAI" @click="askAI" variant="primary" size="xs">
+              <template #icon>
+                <LucideSparkles class="w-3 h-3" />
+              </template>
+              Analyze
+            </UIButton>
             <div v-else-if="loadingAI"
               class="flex items-center gap-1.5 text-brand-blue px-2.5 py-1 text-[10px] uppercase font-bold">
               <LucideLoader2 class="w-3 h-3 animate-spin" /> Thinking...
             </div>
-          </h3>
+          </template>
 
           <div v-if="!aiAnalysis && !loadingAI"
             class="mt-1 text-xs text-text-muted leading-relaxed bg-bg-base rounded-[8px] p-3 border border-border-subtle border-dashed w-full text-center flex flex-col items-center gap-2">
@@ -87,29 +73,29 @@
             Ask the local AI behavior models to review your trades and provide strategic adjustments.
           </div>
 
-          <div v-if="aiAnalysis" class="flex flex-col gap-2">
+          <div v-if="aiAnalysis" class="flex flex-col gap-3">
             <!-- Summary -->
             <p class="text-[11px] text-text-primary leading-snug">{{ aiAnalysis.summary }}</p>
 
             <!-- Insight -->
-            <div class="bg-brand-blue/10 border border-brand-blue/20 rounded-[8px] p-2 flex gap-2 items-start">
+            <div class="bg-brand-blue/10 border border-brand-blue/20 rounded-[8px] p-2.5 flex gap-2 items-start">
               <LucideLightbulb class="w-3.5 h-3.5 text-brand-blue shrink-0 mt-0.5" />
               <p class="text-[10px] text-text-primary leading-normal italic"> "{{ aiAnalysis.insight }}"</p>
             </div>
 
             <!-- Rules -->
-            <div class="bg-bg-base rounded-[8px] p-2 border border-border-subtle">
-              <h4 class="text-[9px] font-bold text-text-dim uppercase mb-1.5">Strict Rules to Follow:</h4>
-              <ul class="flex flex-col gap-1">
+            <div class="bg-bg-base rounded-[8px] p-2.5 border border-border-subtle">
+              <h4 class="text-[9px] font-bold text-text-dim uppercase mb-2">Strict Rules to Follow:</h4>
+              <ul class="flex flex-col gap-1.5">
                 <li v-for="(rule, idx) in aiAnalysis.rules" :key="idx"
-                  class="text-[10px] text-text-primary flex items-start gap-1.5">
-                  <LucideCheckCircle2 class="w-3 h-3 text-brand-green shrink-0 mt-0.5 opacity-80" />
+                  class="text-[10px] text-text-primary flex items-start gap-2">
+                  <LucideCheckCircle2 class="w-3.5 h-3.5 text-brand-green shrink-0 mt-0.5 opacity-80" />
                   <span class="leading-tight">{{ rule }}</span>
                 </li>
               </ul>
             </div>
           </div>
-        </div>
+        </UICard>
       </template>
     </main>
   </div>

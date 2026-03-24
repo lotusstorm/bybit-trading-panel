@@ -1,47 +1,34 @@
 <template>
   <div class="flex flex-col gap-2 relative h-full">
-    <!-- Main Header -->
-    <header class="z-50 flex flex-col gap-2">
-      <div class="flex justify-between items-center gap-2">
-        <PairSelector v-model:activePair="activePair" v-model:pinnedPairs="market.pinnedPairs" />
-        <!-- Buy/Sell Toggle (Refined) -->
-        <div class="flex bg-bg-surface p-0.9 rounded-[8px] border border-border-subtle">
-          <button @click="activeTab = OrderSide.BUY"
-            class="px-3 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
-            :class="activeTab === OrderSide.BUY ? 'bg-brand-green text-white' : 'text-text-dim hover:text-text-dim'">
-            Buy
-          </button>
-          <button @click="activeTab = OrderSide.SELL"
-            class="px-3 py-1.5 text-[10px] font-bold uppercase rounded-[6px] transition-all duration-200"
-            :class="activeTab === OrderSide.SELL ? 'bg-brand-red text-white' : 'text-text-dim hover:text-text-dim'">
-            Sell
-          </button>
-        </div>
-
-        <TimeFilters v-model:activeFilter="activeTimeFilter" />
-
-        <!-- Navigation to Analysis -->
-        <button @click="router.push('/analysis')"
-          class="bg-bg-surface-hover text-text-muted hover:text-text-primary p-1.5 rounded-[8px] transition-colors border border-border-subtle"
-          title="History Analysis">
-          <LucideLineChart class="w-4 h-4" />
-        </button>
-      </div>
-
-      <!-- Pinned Pairs (Modernized) -->
-      <TabsPinned :pinned="market.pinnedPairs" :activePair="activePair" @update:activePair="activePair = $event"
-        @unpin="market.unpinPair" />
-    </header>
+    <!-- Shared Header -->
+    <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
+      @unpin="market.unpinPair" />
 
     <!-- Dynamic Panels -->
     <main class="flex flex-col gap-2">
       <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" />
+
       <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
+
       <MarketAnalysis :rsi="rsi" :ema20="ema20" :ema50="ema50" :atr="atr" :levels="levels"
         :currentPrice="currentPrice" />
+
       <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
         :potentialProfit="potentialProfit" />
+
+      <UICard :padding="false">
+        <div class="flex bg-bg-surface p-1 rounded-[12px]">
+          <UIButton @click="activeTab = OrderSide.BUY" :variant="activeTab === OrderSide.BUY ? 'success' : 'ghost'"
+            size="sm" class="flex-1">
+            Buy
+          </UIButton>
+          <UIButton @click="activeTab = OrderSide.SELL" :variant="activeTab === OrderSide.SELL ? 'danger' : 'ghost'"
+            size="sm" class="flex-1">
+            Sell
+          </UIButton>
+        </div>
+      </UICard>
 
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
         :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :avgBuyPrice="avgBuyPrice"

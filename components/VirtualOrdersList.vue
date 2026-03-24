@@ -3,16 +3,15 @@
         <div class="flex items-center justify-between px-1 mb-2">
             <div class="flex items-center gap-2">
                 <span class="text-[10px] uppercase font-bold text-brand-green">Virtual Suggestions (Bot)</span>
-                <button @click="askAI" :disabled="isAnalyzing"
-                    class="text-[9px] uppercase font-bold bg-brand-green/20 text-brand-green px-2 py-0.5 rounded hover:bg-brand-green/30 disabled:opacity-50 transition-colors">
-                    {{ isAnalyzing ? 'Analyzing...' : 'Ask AI 🤖' }}
-                </button>
+                <UIButton @click="askAI" :loading="isAnalyzing" variant="success" size="xs">
+                    Ask AI 🤖
+                </UIButton>
             </div>
             <span class="text-[9px] text-text-dim italic">Click to edit & create</span>
         </div>
 
         <div v-if="aiReason"
-            class="text-[10px] text-text-dim bg-bg-surface p-2 rounded mb-2 border border-border-subtle">
+            class="text-[10px] text-text-dim bg-bg-surface p-2.5 rounded-[8px] mb-2 border border-border-subtle">
             {{ aiReason }}
         </div>
 
@@ -42,10 +41,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
+import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import type { OrderData } from '~/types';
 
 const props = defineProps<{

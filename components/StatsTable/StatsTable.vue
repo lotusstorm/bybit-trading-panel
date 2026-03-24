@@ -44,6 +44,9 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
+import { OrderSide } from '~/utils/constants';
+
 const props = defineProps<{
   stats: Array<{
     type: OrderSide,

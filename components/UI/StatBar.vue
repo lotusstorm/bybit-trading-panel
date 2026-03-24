@@ -1,5 +1,5 @@
 <template>
-  <div class="flex justify-between items-center bg-bg-surface border border-border-subtle rounded-[8px] py-1.5 px-2"
+  <div class="flex justify-between items-center bg-bg-surface border border-border-subtle rounded-[12px] py-2 px-3"
     :class="gridClass">
     <slot />
   </div>

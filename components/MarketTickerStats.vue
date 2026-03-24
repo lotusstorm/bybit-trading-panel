@@ -1,14 +1,15 @@
 <template>
-    <!-- 24h Stats Bar (Refined) | Header: Price and BE-->
     <UIStatBar gridClass="grid-cols-5">
         <UIStatItem align="left" class="min-w-[120px]">
             <span class="font-sans text-[15px] font-bold tracking-tight"
                 :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
                 {{ ticker.price }}
             </span>
-            <span class="text-[10px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
+            <template #suffix>
+                <span class="text-[10px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
+            </template>
         </UIStatItem>
-        <UIStatItem label="24h Change" divider :value="`${priceIsUp ? '+' : ''}${ticker.change24h.toFixed(2)}%`"
+        <UIStatItem label="24h Change" divider :value="formattedChange"
             :valueClass="priceIsUp ? 'text-brand-green' : 'text-brand-red'" />
         <UIStatItem label="24h High" divider :value="ticker.high24h" valueClass="text-text-primary" />
         <UIStatItem label="24h Low" divider :value="ticker.low24h" valueClass="text-text-primary" />
@@ -26,4 +27,5 @@ const props = defineProps<{
 }>()
 
 const priceIsUp = computed(() => props.ticker.change24h > 0)
+const formattedChange = computed(() => `${priceIsUp.value ? '+' : ''}${props.ticker.change24h.toFixed(2)}%`)
 </script>
