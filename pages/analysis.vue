@@ -56,7 +56,7 @@
           </template>
 
           <template #extra>
-            <UIButton v-if="!aiAnalysis && !loadingAI" @click="askAI" variant="primary" size="xs">
+            <UIButton v-if="!aiAnalysis && !loadingAI" @click="askAI" :variant="UI_VARIANT.PRIMARY" :size="UI_SIZE.XS">
               <template #icon>
                 <LucideSparkles class="w-3 h-3" />
               </template>
@@ -115,6 +115,7 @@ import { useMarketStore } from '~/stores/market';
 import { calculateStats } from '~/utils/statsCalculator';
 import { TIME_FILTERS, OrderSide, type TimeFilter } from '~/utils/constants';
 import type { TradeData, StatData } from '~/types';
+import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
 

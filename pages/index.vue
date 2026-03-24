@@ -2,12 +2,14 @@
   <div class="flex flex-col gap-2 relative h-full">
     <UICard :padding="false">
       <div class="flex bg-bg-surface p-1 rounded-[12px]">
-        <UIButton @click="activeTab = OrderSide.BUY" :variant="activeTab === OrderSide.BUY ? 'success' : 'ghost'"
-          size="sm" class="flex-1">
+        <UIButton @click="activeTab = OrderSide.BUY"
+          :variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST" :size="UI_SIZE.SM"
+          class="flex-1">
           Buy
         </UIButton>
-        <UIButton @click="activeTab = OrderSide.SELL" :variant="activeTab === OrderSide.SELL ? 'danger' : 'ghost'"
-          size="sm" class="flex-1">
+        <UIButton @click="activeTab = OrderSide.SELL"
+          :variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST" :size="UI_SIZE.SM"
+          class="flex-1">
           Sell
         </UIButton>
       </div>
@@ -45,7 +47,7 @@ import BuyPanel from '~/components/BuyPanel.vue'
 import SellPanel from '~/components/SellPanel.vue'
 import TradeStats from '~/components/TradeStats.vue'
 import MarketTickerStats from '~/components/MarketTickerStats.vue'
-import WalletStats from '~/components/WalletStats.vue'
+// import WalletStats from '~/components/WalletStats.vue'
 import MarketAnalysis from '~/components/MarketAnalysis.vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
@@ -55,6 +57,7 @@ import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
 import { useBybitWS } from '~/composables/useBybitWS'
 import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
+import { UI_VARIANT, UI_SIZE } from '~/types/ui'
 
 const router = useRouter()
 const auth = useAuthStore()

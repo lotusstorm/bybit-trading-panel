@@ -1,5 +1,5 @@
 <template>
-  <div class="mt-2 pt-2 text-sm flex items-center justify-between">
+  <div class="pt-2 text-sm flex items-center justify-between">
     <!-- Цена -->
     <div class="flex flex-col gap-0.5">
       <span class="font-sans text-sm font-bold" :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">

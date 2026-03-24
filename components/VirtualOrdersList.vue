@@ -3,7 +3,7 @@
         <div class="flex items-center justify-between px-1 mb-2">
             <div class="flex items-center gap-2">
                 <span class="text-[10px] uppercase font-bold text-brand-green">Virtual Suggestions (Bot)</span>
-                <UIButton @click="askAI" :loading="isAnalyzing" variant="success" size="xs">
+                <UIButton @click="askAI" :loading="isAnalyzing" :variant="UI_VARIANT.SUCCESS" :size="UI_SIZE.XS">
                     Ask AI 🤖
                 </UIButton>
             </div>
@@ -47,6 +47,7 @@ import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import type { OrderData } from '~/types';
+import { UI_SIZE, UI_VARIANT } from '~/types/ui'
 
 const props = defineProps<{
     activePair: string

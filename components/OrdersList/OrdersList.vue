@@ -1,11 +1,11 @@
 <template>
   <div class="flex flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2 pb-6'">
     <!-- Actions Header -->
-    <div class="flex justify-between items-center mb-2.5 gap-2 px-1">
-      <UIButton @click="showAll = !showAll" variant="secondary" size="xs">
+    <div class="flex justify-between items-center mb-2.5 gap-2">
+      <UIButton @click="showAll = !showAll" :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS">
         {{ showAll ? 'Show Matching' : 'Show All' }}
       </UIButton>
-      <UIButton @click="cancelAll" variant="danger" size="xs">
+      <UIButton @click="cancelAll" :variant="UI_VARIANT.DANGER" :size="UI_SIZE.XS">
         Cancel All
       </UIButton>
     </div>
@@ -54,6 +54,7 @@ import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
 import type { OrderData } from '~/types';
+import { type UIVariant, type UISize, UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 const props = withDefaults(defineProps<{
   orders: Array<OrderData>,
