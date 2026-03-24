@@ -24,6 +24,12 @@ export default defineNuxtConfig({
   compatibilityDate: '2024-04-03',
   ssr: false,
 
+  router: {
+    options: {
+      hashMode: true
+    }
+  },
+
   app: {
     head: {
       title: 'Bybit Trading Panel'
