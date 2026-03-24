@@ -133,7 +133,10 @@ const trades = ref<TradeData[]>([]);
 const stats = ref<StatData[]>([]);
 const aiAnalysis = ref<any>(null);
 
-const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[1]);
+const activeTimeFilter = computed({
+  get: () => market.activeTimeFilter,
+  set: (val) => market.setActiveTimeFilter(val)
+})
 
 const activePair = computed({
   get: () => market.activePair,

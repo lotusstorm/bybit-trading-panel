@@ -72,8 +72,14 @@ const stats = ref<StatData[]>([])
 const balance = ref(0)
 const coinBalance = ref(0)
 
-const activeTimeFilter = ref<TimeFilter>(TIME_FILTERS[1])
-const activeTab = ref(OrderSide.BUY)
+const activeTimeFilter = computed({
+  get: () => market.activeTimeFilter,
+  set: (val) => market.setActiveTimeFilter(val)
+})
+const activeTab = computed({
+  get: () => market.activeTab,
+  set: (val) => market.setActiveTab(val)
+})
 
 
 const activePair = computed({

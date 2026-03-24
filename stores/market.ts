@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { useLocalStorage } from '@vueuse/core'
 import type { TickerData } from '~/types'
+import { TIME_FILTERS, OrderSide, type TimeFilter } from '~/utils/constants'
 
 export const useMarketStore = defineStore('market', () => {
     const currentTicker = ref<TickerData>({
@@ -11,10 +13,12 @@ export const useMarketStore = defineStore('market', () => {
         low24h: 0
     })
 
-    const activePair = ref<string>('SOL/USDT')
+    const activePair = useLocalStorage<string>('trading_active_pair', 'SOL/USDT')
     const availablePairs = ref<string[]>([])
-    const klineInterval = ref<string>('15')
-    const pinnedPairs = ref<string[]>(['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
+    const klineInterval = useLocalStorage<string>('trading_kline_interval', '15')
+    const pinnedPairs = useLocalStorage<string[]>('trading_pinned_pairs', ['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
+    const activeTimeFilter = useLocalStorage<TimeFilter>('trading_active_time_filter', TIME_FILTERS[1])
+    const activeTab = useLocalStorage<OrderSide>('trading_active_tab', OrderSide.BUY)
 
     const updateTicker = (data: Partial<TickerData>) => {
         currentTicker.value = { ...currentTicker.value, ...data }
@@ -26,6 +30,14 @@ export const useMarketStore = defineStore('market', () => {
 
     const setKlineInterval = (interval: string) => {
         klineInterval.value = interval
+    }
+
+    const setActiveTimeFilter = (filter: TimeFilter) => {
+        activeTimeFilter.value = filter
+    }
+
+    const setActiveTab = (tab: OrderSide) => {
+        activeTab.value = tab
     }
 
     const unpinPair = (pair: string) => {
@@ -49,9 +61,13 @@ export const useMarketStore = defineStore('market', () => {
         availablePairs,
         klineInterval,
         pinnedPairs,
+        activeTimeFilter,
+        activeTab,
         updateTicker,
         setActivePair,
         setKlineInterval,
+        setActiveTimeFilter,
+        setActiveTab,
         unpinPair,
         fetchAvailablePairs
     }
