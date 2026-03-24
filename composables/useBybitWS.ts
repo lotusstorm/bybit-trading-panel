@@ -44,7 +44,7 @@ export const useBybitWS = () => {
 
     const authenticatePrivate = async (ws: WebSocket | { send: (data: string) => void }) => {
         try {
-            const { apiKey, expires, signature } = await $fetch<{ apiKey: string, expires: number, signature: string }>('/api/bybit/ws-auth', {
+            const { apiKey, expires, signature } = await useApiFetch<{ apiKey: string, expires: number, signature: string }>('/api/bybit/ws-auth', {
                 headers: { Authorization: `Bearer ${auth.token}` }
             })
             ws.send(JSON.stringify({

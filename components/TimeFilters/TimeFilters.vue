@@ -1,6 +1,6 @@
 <template>
   <div
-    class="flex bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[10px] font-bold text-text-dim">
+    class="flex bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[10px] font-bold text-text-dim h-[30px]">
     <button v-for="tf in TIME_FILTERS" :key="tf" class="px-2.5 py-1.5 transition-all text-center min-w-[42px]"
       :class="activeFilter === tf ? 'bg-bg-base text-text-primary' : 'hover:bg-bg-surface hover:text-text-dim'"
       @click="emit('update:activeFilter', tf)">

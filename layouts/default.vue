@@ -1,8 +1,10 @@
 <template>
-  <div class="w-[470px] min-h-[600px] bg-bg-base text-text-primary px-3 py-4 font-sans select-none border border-border-subtle overflow-x-hidden flex flex-col gap-2 relative">
-    
+  <div
+    class="w-[400px] min-h-[600px] bg-bg-base text-text-primary px-2 py-2 font-sans select-none border border-border-subtle overflow-x-hidden flex flex-col gap-2 relative">
+
     <!-- Login Overlay -->
-    <div v-if="!auth.isAuthenticated" class="absolute inset-0 z-[100] bg-bg-base flex flex-col items-center justify-center p-8">
+    <div v-if="!auth.isAuthenticated"
+      class="absolute inset-0 z-[100] bg-bg-base flex flex-col items-center justify-center p-8">
       <div class="w-full max-w-[280px] bg-bg-surface border border-border-subtle p-8 rounded-[12px] glass-border">
         <div class="flex flex-col items-center mb-6">
           <div class="w-12 h-12 bg-brand-green rounded-full flex items-center justify-center mb-3">
@@ -39,7 +41,7 @@ const loginError = ref('')
 
 const handleLogin = async () => {
   try {
-    const res = await $fetch<{ token: string }>('/api/auth/login', {
+    const res = await useApiFetch<{ token: string }>('/api/auth/login', {
       method: 'POST',
       body: { password: loginPassword.value }
     })

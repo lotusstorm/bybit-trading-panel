@@ -1,23 +1,22 @@
 {
-    "manifest_version": 3,
-    "name": "Bybit Trading Panel",
-    "version": "1.0.0",
-    "description": "Trading panel for Bybit with quick access and analytics.",
-    "action": {
-        "default_popup": "index.html",
-        "default_title": "Open Trading Panel"
-    },
-    "side_panel": {
-        "default_path": "index.html"
-    },
-    "permissions": [
-        "sidePanel",
-        "storage",
-        "activeTab"
-    ],
-    "host_permissions": [
-        "https://api.bybit.com/*",
-        "https://api-testnet.bybit.com/*",
-        "wss://stream.bybit.com/*"
-    ]
+  "name": "Bybit Trading Panel",
+  "version": "1.0.0",
+  "manifest_version": 3,
+  "description": "Professional Bybit Trading Interface in your Side Panel",
+  "permissions": [
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "*://*.bybit.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Click to open Trading Panel"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  }
 }

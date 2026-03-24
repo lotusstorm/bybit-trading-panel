@@ -2,7 +2,7 @@
   <div class="relative w-[140px]">
     <!-- Trigger -->
     <button @click="isOpen = !isOpen"
-      class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1.5 rounded-[6px] hover:bg-bg-surface transition-all text-sm font-medium group"
+      class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1 rounded-[6px] hover:bg-bg-surface transition-all text-sm font-medium group"
       type="button">
       <span class="text-text-primary group-hover:text-white transition-colors">{{ activePair }}</span>
       <LucideChevronDown class="w-4 h-4 text-text-dim group-hover:text-text-dim transition-all"

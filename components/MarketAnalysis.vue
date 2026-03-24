@@ -1,10 +1,10 @@
 <template>
-    <UIStatBar class="justify-between gap-1.5 p-1.5!">
+    <UIStatBar class="flex justify-between gap-1.5 p-1.5!">
         <!-- Interval Selector -->
         <div class="flex shrink-0 self-stretch items-center">
             <select :value="market.klineInterval"
                 @change="e => market.setKlineInterval((e.target as HTMLSelectElement).value)"
-                class="bg-bg-base border border-border-subtle text-text-primary text-[10px] font-bold rounded-[6px] px-2 py-1.5 outline-none cursor-pointer focus:border-brand-green transition-colors"
+                class="bg-bg-base border border-border-subtle text-text-primary text-[10px] font-bold rounded-[6px] px-0.5 py-1.5 outline-none cursor-pointer focus:border-brand-green transition-colors w-[50px]"
                 title="Выберите таймфрейм для анализа">
                 <option value="15">15M</option>
                 <option value="30">30M</option>
@@ -12,15 +12,15 @@
             </select>
         </div>
 
-        <div class="flex items-center flex-1 grid grid-cols-6 ml-1">
+        <div class="flex justify-between items-center flex-1">
             <!-- Trend -->
-            <UIStatItem label="Trend" :align="UI_ALIGN.LEFT" :value="trend" :valueClass="trendColor" />
+            <!-- <UIStatItem label="Trend" :align="UI_ALIGN.LEFT" :value="trend" :valueClass="trendColor" /> -->
 
             <!-- RSI -->
             <UIStatItem label="RSI (14)" :value="rsi.toFixed(1)" :valueClass="rsiColor" divider />
 
             <!-- ATR -->
-            <UIStatItem label="ATR" :value="atr.toFixed(4)" valueClass="text-text-primary" divider />
+            <UIStatItem label="ATR" :value="atr.toFixed(2)" valueClass="text-text-primary" divider />
 
             <!-- EMA Spread -->
             <UIStatItem label="E 20/50" :value="`${emaDistance.toFixed(2)}%`" valueClass="text-text-primary" divider />

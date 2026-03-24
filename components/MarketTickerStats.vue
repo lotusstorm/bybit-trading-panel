@@ -1,6 +1,6 @@
 <template>
     <UIStatBar gridClass="grid-cols-5">
-        <UIStatItem align="left" class="min-w-[120px]">
+        <UIStatItem align="left" class="min-w-[80px]">
             <div class="flex flex-col">
                 <span class="font-sans text-[15px] font-bold tracking-tight"
                     :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">

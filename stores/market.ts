@@ -34,7 +34,7 @@ export const useMarketStore = defineStore('market', () => {
 
     const fetchAvailablePairs = async () => {
         try {
-            const pairs = await $fetch<string[]>('/api/bybit/symbols')
+            const pairs = await useApiFetch<string[]>('/api/bybit/symbols')
             if (pairs && pairs.length > 0) {
                 availablePairs.value = pairs
             }

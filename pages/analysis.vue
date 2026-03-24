@@ -293,7 +293,7 @@ const askAI = async () => {
       totalProfit: totalProfit.value
     };
 
-    const res = await $fetch<any>('/api/bot/analyze-history', {
+    const res = await useApiFetch<any>('/api/bot/analyze-history', {
       method: 'POST',
       headers: { Authorization: `Bearer ${authStore.token}` },
       body

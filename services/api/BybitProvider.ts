@@ -20,18 +20,18 @@ export class BybitProvider implements ITradingProvider {
 
     async getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]> {
         const symbol = pair.replace('/', '');
-        return await $fetch<StatData[]>(`/api/bybit/stats?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
+        return await useApiFetch<StatData[]>(`/api/bybit/stats?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
     }
 
     async getOrders(pair: string): Promise<OrderData[]> {
         const symbol = pair.replace('/', '');
-        return await $fetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers });
+        return await useApiFetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers });
     }
 
     async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean> {
         const bybitSymbol = symbol.replace('/', '');
         try {
-            await $fetch('/api/bybit/edit-order', {
+            await useApiFetch('/api/bybit/edit-order', {
                 method: 'POST',
                 headers: this.headers,
                 body: { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol }
@@ -46,7 +46,7 @@ export class BybitProvider implements ITradingProvider {
     async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
         const bybitSymbol = symbol.replace('/', '');
         try {
-            await $fetch('/api/bybit/cancel-order', {
+            await useApiFetch('/api/bybit/cancel-order', {
                 method: 'POST',
                 headers: this.headers,
                 body: { orderId, symbol: bybitSymbol }
@@ -59,12 +59,12 @@ export class BybitProvider implements ITradingProvider {
     }
 
     async getBalance(asset: string): Promise<number> {
-        return await $fetch<number>(`/api/bybit/balance?coin=${asset}`, { headers: this.headers });
+        return await useApiFetch<number>(`/api/bybit/balance?coin=${asset}`, { headers: this.headers });
     }
 
     async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {
         const symbol = pair.replace('/', '');
-        return await $fetch<TradeData[]>(`/api/bybit/history?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
+        return await useApiFetch<TradeData[]>(`/api/bybit/history?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
     }
 
     async cancelAllOrders(pair: string): Promise<boolean> {
@@ -83,7 +83,7 @@ export class BybitProvider implements ITradingProvider {
         };
 
         try {
-            await $fetch('/api/bybit/create-order', {
+            await useApiFetch('/api/bybit/create-order', {
                 method: 'POST',
                 headers: this.headers,
                 body
@@ -96,7 +96,7 @@ export class BybitProvider implements ITradingProvider {
     }
 
     async askAI(symbol: string, interval: string = '15'): Promise<any> {
-        return await $fetch('/api/bot/analyze', {
+        return await useApiFetch('/api/bot/analyze', {
             method: 'POST',
             headers: this.headers,
             body: { symbol: symbol.replace('/', ''), interval }

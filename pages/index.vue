@@ -18,8 +18,8 @@
 
     <!-- Dynamic Panels -->
     <main class="flex flex-col gap-2">
-      <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
-        :coinSymbol="coinSymbol" />
+      <!-- <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
+        :coinSymbol="coinSymbol" /> -->
 
       <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
 
