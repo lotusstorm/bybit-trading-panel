@@ -56,8 +56,7 @@ export class MockProvider implements ITradingProvider {
 
     async getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]> {
         await new Promise(resolve => setTimeout(resolve, 100));
-        const currentPrice = this.mockTicker.price;
-        return calculateStats(this.mockTrades, currentPrice);
+        return calculateStats(this.mockTrades);
     }
 
     async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {

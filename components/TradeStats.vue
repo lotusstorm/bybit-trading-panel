@@ -4,11 +4,12 @@
         <UICard class="flex-grow" :padding="false">
             <!-- BUY ROW -->
             <div class="flex items-center p-1.5">
-                <UIStatItem label="Buy" align="left" class="w-[35%]" :value="buyPrice.toFixed(3)" suffix="U" />
-                <UIStatItem label="Bought" align="left" class="w-[30%]" :value="buyCoins.toFixed(2)" suffix="C"
-                    divider />
-                <UIStatItem label="Spent" align="left" class="w-[35%]" :value="buyAmount.toFixed(2)" suffix="U"
-                    divider />
+                <UIStatItem label="Buy" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="buyPrice.toFixed(3)"
+                    suffix="U" />
+                <UIStatItem label="Bought" :align="UI_ALIGN.LEFT" class="w-[30%]" :value="buyCoins.toFixed(2)"
+                    suffix="C" divider />
+                <UIStatItem label="Spent" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="buyAmount.toFixed(2)"
+                    suffix="U" divider />
             </div>
 
             <!-- Horizontal Divider -->
@@ -16,18 +17,20 @@
 
             <!-- SELL ROW -->
             <div class="flex items-center p-1.5">
-                <UIStatItem label="Sell" align="left" class="w-[35%]" :value="sellPrice.toFixed(3)" suffix="U">
+                <UIStatItem label="Sell" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="sellPrice.toFixed(3)"
+                    suffix="U">
                     <template #extra>
                         <PercentageBadge :value="priceDiff" />
                     </template>
                 </UIStatItem>
-                <UIStatItem label="Sold" align="left" class="w-[30%]" :value="sellCoins.toFixed(2)" suffix="C" divider>
+                <UIStatItem label="Sold" :align="UI_ALIGN.LEFT" class="w-[30%]" :value="sellCoins.toFixed(2)" suffix="C"
+                    divider>
                     <template #extra>
                         <PercentageBadge :value="coinsDiff" />
                     </template>
                 </UIStatItem>
-                <UIStatItem label="Received" align="left" class="w-[35%]" :value="sellAmount.toFixed(2)" suffix="U"
-                    divider>
+                <UIStatItem label="Received" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="sellAmount.toFixed(2)"
+                    suffix="U" divider>
                     <template #extra>
                         <PercentageBadge :value="amountDiff" />
                     </template>
@@ -56,6 +59,7 @@
 import { computed } from 'vue'
 import type { StatData } from '~/types'
 import PercentageBadge from '~/components/UI/PercentageBadge.vue'
+import { UI_ALIGN } from '~/types/ui';
 
 const props = defineProps<{
     buyStats: StatData | null | undefined
