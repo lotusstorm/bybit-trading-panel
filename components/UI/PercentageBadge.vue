@@ -1,6 +1,5 @@
 <template>
     <Badge :class="colorClass">
-        <slot name="prefix" :is-positive="props.value >= 0">{{ prefix }}</slot>
         {{ value }}
     </Badge>
 </template>
@@ -18,10 +17,6 @@ const props = withDefaults(defineProps<{
 
 const value = computed(() => {
     return Math.abs(props.value).toFixed(props.precision) + '%'
-})
-
-const prefix = computed(() => {
-    return props.value >= 0 ? '+' : ''
 })
 
 const colorClass = computed(() => {

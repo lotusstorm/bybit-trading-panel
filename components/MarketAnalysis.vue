@@ -23,7 +23,8 @@
             <UIStatItem label="ATR" :value="atr.toFixed(2)" valueClass="text-text-primary" divider />
 
             <!-- EMA Spread -->
-            <UIStatItem label="E 20/50" :value="`${emaDistance.toFixed(2)}%`" valueClass="text-text-primary" divider />
+            <UIStatItem label="EMA 20/50" :value="`${emaDistance.toFixed(2)}%`" valueClass="text-text-primary"
+                divider />
 
             <!-- Resistance -->
             <UIStatItem label="Resist" :value="resistanceLabel" valueClass="text-brand-red" divider />
