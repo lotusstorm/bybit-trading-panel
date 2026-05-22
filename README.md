@@ -1,6 +1,6 @@
-# Nuxt Minimal Starter
+# Bybit Trading Panel
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+Nuxt-based Bybit trading panel that can run as a local web app or as a Chrome side panel extension.
 
 ## Setup
 
@@ -20,6 +20,12 @@ yarn install
 bun install
 ```
 
+Copy the env example and fill local secrets:
+
+```bash
+cp .env.example .env
+```
+
 ## Development Server
 
 Start the development server on `http://localhost:3000`:
@@ -37,6 +43,32 @@ yarn dev
 # bun
 bun run dev
 ```
+
+## Chrome Extension Build
+
+Set an absolute API URL before building the extension:
+
+```env
+API_BASE=http://localhost:3000
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,chrome-extension://your-extension-id
+```
+
+Build the unpacked extension:
+
+```bash
+pnpm run build:extension
+```
+
+Load `.output/public` in Chrome via `chrome://extensions` with Developer mode enabled.
+After Chrome assigns the extension ID, replace `chrome-extension://your-extension-id` in `.env`, restart `pnpm dev`, and rebuild the extension.
+
+Create a zip archive for distribution:
+
+```bash
+pnpm run package:extension
+```
+
+The archive is written to `.output/bybit-trading-panel-extension.zip`.
 
 ## Production
 

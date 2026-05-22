@@ -1,24 +1,30 @@
-// Handle side panel opening on extension icon click
+const BYBIT_URL_FILTERS = ['*://bybit.com/*', '*://*.bybit.com/*'];
+
+const logBackgroundError = (context, error) => {
+  console.error(`[Background] ${context}:`, error);
+};
+
+// Handle side panel opening on extension icon click.
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
-  .catch((error) => console.error('[Background] Error setting panel behavior:', error));
+  .catch((error) => logBackgroundError('Error setting panel behavior', error));
 
-// Optional: Open side panel automatically when navigating to bybit.com
-chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
-  if (!tab.url) return;
-  const url = new URL(tab.url);
-  // Matches all bybit domains
-  if (url.origin.includes('bybit.com')) {
+const enableSidePanelForTab = async (tabId) => {
+  try {
     await chrome.sidePanel.setOptions({
       tabId,
       path: 'index.html',
       enabled: true
     });
-  } else {
-    // Disable side panel for other domains if desired
-    await chrome.sidePanel.setOptions({
-      tabId,
-      enabled: false
-    });
+  } catch (error) {
+    logBackgroundError(`Error enabling side panel for tab ${tabId}`, error);
   }
-});
+};
+
+// Keep the side panel available on Bybit tabs without requesting broad tabs access.
+chrome.tabs.onUpdated.addListener(
+  (tabId) => {
+    void enableSidePanelForTab(tabId);
+  },
+  { urls: BYBIT_URL_FILTERS }
+);

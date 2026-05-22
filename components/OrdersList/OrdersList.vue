@@ -151,7 +151,7 @@ const getPotentialProfit = (order: OrderData) => {
 
 const executeInstant = async (order: OrderData) => {
   if (confirm(`Execute ${order.type} instantly at market price (${props.price})?`)) {
-    await provider.editOrder(props.activePair, order.id, props.price, order.qty)
+    await provider.editOrder(props.activePair, order.id, props.price, order.qty, order.type)
   }
 }
 
@@ -162,7 +162,7 @@ const isDirty = (order: OrderData) => {
 
 const saveOrder = async (order: OrderData) => {
   if (originalOrder.value?.id === order.id) {
-    const success = await provider.editOrder(props.activePair, order.id, order.price, order.qty)
+    const success = await provider.editOrder(props.activePair, order.id, order.price, order.qty, order.type)
     if (success) {
       originalOrder.value = null
     } else {

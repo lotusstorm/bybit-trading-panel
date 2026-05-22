@@ -28,13 +28,13 @@ export class BybitProvider implements ITradingProvider {
         return await useApiFetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers });
     }
 
-    async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean> {
+    async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean> {
         const bybitSymbol = symbol.replace('/', '');
         try {
             await useApiFetch('/api/bybit/edit-order', {
                 method: 'POST',
                 headers: this.headers,
-                body: { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol }
+                body: { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol, side }
             });
             return true;
         } catch (e) {

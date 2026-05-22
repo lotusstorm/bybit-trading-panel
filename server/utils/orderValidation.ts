@@ -58,7 +58,7 @@ const readOptionalPositiveNumber = (value: unknown, field: string) => {
     return readPositiveNumber(value, field)
 }
 
-const readSide = (value: unknown) => {
+const readSide = (value: unknown): 'Buy' | 'Sell' => {
     if (value === OrderSide.BUY || value === 'BUY' || value === 'Buy') return 'Buy'
     if (value === OrderSide.SELL || value === 'SELL' || value === 'Sell') return 'Sell'
 
@@ -84,6 +84,7 @@ export const readValidatedOrderEdit = (body: unknown) => {
     return {
         orderId: readOrderId(record.orderId),
         symbol: readSymbol(record.symbol),
+        side: readSide(record.side as RawOrderSide),
         qty: readPositiveNumber(record.qty, 'qty'),
         price: readPositiveNumber(record.price, 'price'),
     }

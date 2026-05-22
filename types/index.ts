@@ -75,7 +75,7 @@ export interface ITradingProvider {
     /**
      * Edits an existing order
      */
-    editOrder(symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean>;
+    editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean>;
 
     /**
      * Cancels a specific order

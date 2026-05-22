@@ -1,22 +1,26 @@
 import { useBybitClient } from '~/server/utils/bybit';
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
+import { getSpotInstrumentRules, normalizeSpotLimitOrder } from '~/server/utils/instrumentRules';
 import { checkAuth } from '~/server/utils/jwt';
 import { readValidatedOrderEdit } from '~/server/utils/orderValidation';
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
     const body = await readBody(event);
-    const { orderId, symbol, price, qty } = readValidatedOrderEdit(body);
+    const { orderId, symbol, side, price, qty } = readValidatedOrderEdit(body);
 
     const client = useBybitClient();
 
     try {
+        const rules = await getSpotInstrumentRules(client, symbol);
+        const normalizedOrder = normalizeSpotLimitOrder({ symbol, side, qty, price }, rules);
+
         const response = await client.amendOrder({
             category: 'spot',
-            symbol,
+            symbol: normalizedOrder.symbol,
             orderId,
-            price: price.toString(),
-            qty: qty.toString(),
+            price: normalizedOrder.price,
+            qty: normalizedOrder.qty,
         });
 
         if (response.retCode !== 0) {

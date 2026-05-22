@@ -1,5 +1,6 @@
 import { useBybitClient } from '~/server/utils/bybit';
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
+import { getSpotInstrumentRules, normalizeSpotLimitOrder } from '~/server/utils/instrumentRules';
 import { checkAuth } from '~/server/utils/jwt';
 import { readValidatedOrder } from '~/server/utils/orderValidation';
 
@@ -11,15 +12,18 @@ export default defineEventHandler(async (event) => {
     const client = useBybitClient();
 
     try {
+        const rules = await getSpotInstrumentRules(client, symbol);
+        const normalizedOrder = normalizeSpotLimitOrder({ symbol, side, qty, price, takeProfit, stopLoss }, rules);
+
         const response = await client.submitOrder({
             category: 'spot',
-            symbol,
-            side,
+            symbol: normalizedOrder.symbol,
+            side: normalizedOrder.side,
             orderType: 'Limit',
-            qty: qty.toString(),
-            price: price.toString(),
-            takeProfit: takeProfit?.toString(),
-            stopLoss: stopLoss?.toString(),
+            qty: normalizedOrder.qty,
+            price: normalizedOrder.price,
+            takeProfit: normalizedOrder.takeProfit,
+            stopLoss: normalizedOrder.stopLoss,
         });
 
         if (response.retCode !== 0) {

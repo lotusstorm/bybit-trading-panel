@@ -1,16 +1,14 @@
 import { useBybitClient } from '~/server/utils/bybit';
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
+import { mapSpotInstrumentRules, type PublicSpotInstrumentRules } from '~/server/utils/instrumentRules';
 
-interface BybitInstrument {
-    baseCoin?: string;
-    quoteCoin?: string;
-    status?: string;
-}
+const isPublicSpotInstrumentRules = (value: PublicSpotInstrumentRules | null): value is PublicSpotInstrumentRules => Boolean(value);
 
-export default defineEventHandler(async () => {
+export default defineEventHandler(async (event) => {
     // For symbols, we don't necessarily need auth if we use public endpoints,
     // but we can use our client to be consistent.
     const client = useBybitClient();
+    const includeDetails = getQuery(event).details === 'true';
 
     try {
         const response = await client.getInstrumentsInfo({
@@ -24,17 +22,17 @@ export default defineEventHandler(async () => {
             });
         }
 
-        // Filter for USDT pairs and format them as 'BASE/QUOTE'
-        const pairs = (response.result.list as BybitInstrument[])
-            .filter(item => item.quoteCoin === 'USDT' && item.status === 'Trading' && item.baseCoin)
-            .map((item) => {
-                const base = item.baseCoin;
-                const quote = item.quoteCoin;
-                return `${base}/${quote}`;
-            })
-            .sort();
+        const pairs = response.result.list
+            .map(mapSpotInstrumentRules)
+            .filter(isPublicSpotInstrumentRules)
+            .filter(item => item.quoteCoin === 'USDT')
+            .sort((a, b) => a.pair.localeCompare(b.pair));
 
-        return pairs;
+        if (includeDetails) {
+            return pairs;
+        }
+
+        return pairs.map(item => item.pair);
     } catch (error) {
         throw createError({
             statusCode: getErrorStatusCode(error),
