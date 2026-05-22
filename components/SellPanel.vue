@@ -7,13 +7,13 @@
             </template>
             <OrdersList :orders="orders" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
                 :activeTab="OrderSide.SELL" :netCoins="netCoins" :activePair="activePair" :price="ticker.price"
-                :compact="false" :side="OrderSide.SELL" />
+                :compact="false" :side="OrderSide.SELL" :instrument-rules="instrumentRules" />
         </UICard>
     </div>
 </template>
 
 <script setup lang="ts">
-import type { OrderData, TickerData } from '~/types'
+import type { InstrumentRules, OrderData, TickerData } from '~/types'
 import { OrderSide } from '~/utils/constants'
 import OrdersList from './OrdersList/OrdersList.vue'
 
@@ -23,6 +23,7 @@ defineProps<{
     avgSellPrice: number,
     orders: OrderData[],
     activePair: string,
-    netCoins: number
+    netCoins: number,
+    instrumentRules?: InstrumentRules
 }>()
 </script>

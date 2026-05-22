@@ -17,9 +17,12 @@
 
         <!-- Order Rows -->
         <ul class="flex flex-col gap-[1px]">
-            <OrderItem v-for="order in virtualOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
-                @update-price="updatePrice" @update-qty="updateQty" @fast-action="createRealOrder"
-                :disable-fast-action="!order.price || !order.qty || isCreating">
+            <OrderItem v-for="order in virtualOrders" :key="order.id" :order="order"
+                :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"
+                :min-qty="instrumentRules?.minOrderQty" :validation-message="getOrderValidationMessage(order)"
+                :disable-fast-action="!order.price || !order.qty || isCreating || Boolean(getOrderValidationMessage(order))"
+                @cancel-order="cancelOrder" @update-price="updatePrice" @update-qty="updateQty"
+                @fast-action="createRealOrder">
                 <template #type>
                     <span>CREATE</span>
                 </template>
@@ -45,13 +48,14 @@ import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
-import type { OrderData } from '~/types';
+import type { InstrumentRules, OrderData } from '~/types';
 import { UI_SIZE, UI_VARIANT } from '~/types/ui'
 
 const props = defineProps<{
     activePair: string
     avgBuyPrice: number,
     avgSellPrice: number,
+    instrumentRules?: InstrumentRules,
 }>()
 
 const provider = useTradingProvider()
@@ -122,8 +126,33 @@ const updateQty = (order: OrderData, event: Event) => {
     virtualOrdersStore.updateOrderQty(props.activePair, order.id, newQty)
 }
 
+const getOrderValidationMessage = (order: OrderData) => {
+    const rules = props.instrumentRules
+    if (!rules || !order.qty || !order.price) return ''
+
+    if (rules.minOrderQty > 0 && order.qty < rules.minOrderQty) {
+        return `Min qty ${rules.minOrderQty}`
+    }
+
+    if (rules.maxOrderQty > 0 && order.qty > rules.maxOrderQty) {
+        return `Max qty ${rules.maxOrderQty}`
+    }
+
+    const amount = order.qty * order.price
+    if (rules.minOrderAmt > 0 && amount < rules.minOrderAmt) {
+        return `Min order ${rules.minOrderAmt} ${rules.quoteCoin}`
+    }
+
+    if (rules.maxOrderAmt > 0 && amount > rules.maxOrderAmt) {
+        return `Max order ${rules.maxOrderAmt} ${rules.quoteCoin}`
+    }
+
+    return ''
+}
+
 const createRealOrder = async (order: OrderData) => {
     if (!order.price || !order.qty) return
+    if (getOrderValidationMessage(order)) return
 
     isCreating.value = true
     try {

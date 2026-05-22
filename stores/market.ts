@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
-import type { TickerData } from '~/types'
+import type { InstrumentRules, TickerData } from '~/types'
 import { TIME_FILTERS, OrderSide, type TimeFilter } from '~/utils/constants'
 
 export const useMarketStore = defineStore('market', () => {
@@ -15,10 +15,12 @@ export const useMarketStore = defineStore('market', () => {
 
     const activePair = useLocalStorage<string>('trading_active_pair', 'SOL/USDT')
     const availablePairs = ref<string[]>([])
+    const availablePairRules = ref<Record<string, InstrumentRules>>({})
     const klineInterval = useLocalStorage<string>('trading_kline_interval', '15')
     const pinnedPairs = useLocalStorage<string[]>('trading_pinned_pairs', ['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
     const activeTimeFilter = useLocalStorage<TimeFilter>('trading_active_time_filter', TIME_FILTERS[1])
     const activeTab = useLocalStorage<OrderSide>('trading_active_tab', OrderSide.BUY)
+    const activePairRules = computed(() => availablePairRules.value[activePair.value])
 
     const updateTicker = (data: Partial<TickerData>) => {
         currentTicker.value = { ...currentTicker.value, ...data }
@@ -50,9 +52,10 @@ export const useMarketStore = defineStore('market', () => {
 
     const fetchAvailablePairs = async () => {
         try {
-            const pairs = await useApiFetch<string[]>('/api/bybit/symbols')
-            if (pairs && pairs.length > 0) {
-                availablePairs.value = pairs
+            const rules = await useApiFetch<InstrumentRules[]>('/api/bybit/symbols?details=true')
+            if (rules && rules.length > 0) {
+                availablePairs.value = rules.map(item => item.pair)
+                availablePairRules.value = Object.fromEntries(rules.map(item => [item.pair, item]))
             }
         } catch (e) {
             console.error('Failed to fetch available pairs:', e)
@@ -63,6 +66,8 @@ export const useMarketStore = defineStore('market', () => {
         currentTicker,
         activePair,
         availablePairs,
+        availablePairRules,
+        activePairRules,
         klineInterval,
         pinnedPairs,
         activeTimeFilter,

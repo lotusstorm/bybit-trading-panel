@@ -33,9 +33,10 @@
 
       <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
         :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :avgBuyPrice="avgBuyPrice"
-        :avgSellPrice="avgSellPrice" />
+        :avgSellPrice="avgSellPrice" :instrument-rules="market.activePairRules" />
       <SellPanel v-else :ticker="market.currentTicker" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
-        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" />
+        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins"
+        :instrument-rules="market.activePairRules" />
     </main>
   </div>
 </template>

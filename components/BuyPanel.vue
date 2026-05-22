@@ -2,7 +2,8 @@
     <div class="flex flex-col gap-2">
         <!-- Top Section: Virtual Orders -->
         <UICard :padding="false">
-            <VirtualOrders :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :activePair="activePair" />
+            <VirtualOrders :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :activePair="activePair"
+                :instrument-rules="instrumentRules" />
         </UICard>
 
         <!-- Bottom Section: Real Active Buy Orders -->
@@ -12,13 +13,13 @@
             </template>
             <OrdersList :orders="orders" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
                 :activeTab="OrderSide.BUY" :netCoins="netCoins" :activePair="activePair" :price="ticker.price"
-                :compact="true" :side="OrderSide.BUY" />
+                :compact="true" :side="OrderSide.BUY" :instrument-rules="instrumentRules" />
         </UICard>
     </div>
 </template>
 
 <script setup lang="ts">
-import type { OrderData, TickerData } from '~/types'
+import type { InstrumentRules, OrderData, TickerData } from '~/types'
 import { OrderSide } from '~/utils/constants'
 import VirtualOrders from './VirtualOrdersList.vue'
 import OrdersList from './OrdersList/OrdersList.vue'
@@ -29,6 +30,7 @@ defineProps<{
     activePair: string,
     netCoins: number,
     avgBuyPrice: number,
-    avgSellPrice: number
+    avgSellPrice: number,
+    instrumentRules?: InstrumentRules
 }>()
 </script>

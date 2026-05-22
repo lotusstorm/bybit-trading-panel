@@ -1,4 +1,5 @@
 import type { ValidatedOrder } from '~/server/utils/orderValidation'
+import type { InstrumentRules } from '~/types'
 
 type SpotInstrument = {
     symbol?: string
@@ -27,22 +28,8 @@ export type NormalizedSpotOrder = Omit<ValidatedOrder, 'qty' | 'price' | 'takePr
     stopLoss?: string
 }
 
-export interface SpotInstrumentRules {
-    symbol: string
-    baseCoin: string
-    quoteCoin: string
-    status: string
-    qtyStep: string
-    tickSize: string
-    minOrderQty: number
-    maxOrderQty: number
-    minOrderAmt: number
-    maxOrderAmt: number
-}
-
-export interface PublicSpotInstrumentRules extends SpotInstrumentRules {
-    pair: string
-}
+export type SpotInstrumentRules = Omit<InstrumentRules, 'pair'>
+export type PublicSpotInstrumentRules = InstrumentRules
 
 const readPositiveFilterNumber = (value: unknown, fallback = 0) => {
     const numberValue = typeof value === 'number' ? value : Number(value)

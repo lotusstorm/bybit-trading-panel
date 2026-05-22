@@ -13,7 +13,8 @@
 
     <!-- Price Input -->
     <div class="flex items-center justify-center w-[85px] border-l border-border-subtle relative group/price">
-      <input type="number" :value="order.price" @focus="selectOrder(order)" @input="updatePrice(order, $event)"
+      <input type="number" :value="order.price" :step="priceStep || 'any'" :min="priceMin" :title="priceInputTitle"
+        @focus="selectOrder(order)" @input="updatePrice(order, $event)"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans z-10" />
 
       <!-- Bot Tooltip (SL/TP) -->
@@ -26,7 +27,8 @@
 
     <!-- Quantity Input -->
     <div class="flex items-center justify-center w-[85px] border-l border-border-subtle">
-      <input type="number" :value="order.qty" @focus="selectOrder(order)" @input="updateQty(order, $event)"
+      <input type="number" :value="order.qty" :step="qtyStep || 'any'" :min="minQty" :title="qtyInputTitle"
+        @focus="selectOrder(order)" @input="updateQty(order, $event)"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans" />
     </div>
 
@@ -35,6 +37,7 @@
       <slot name="profit" :value="order.estProfit"></slot>
 
       <div class="flex items-center gap-2">
+        <LucideTriangleAlert v-if="validationMessage" class="w-3.5 h-3.5 text-amber-300" :title="validationMessage" />
         <slot name="actions" :order="order"></slot>
         <button @click="cancelOrder(order.id)"
           class="text-text-dim hover:text-brand-red transition-all flex items-center justify-center opacity-0 group-hover:opacity-100 cursor-pointer">
@@ -46,14 +49,32 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { OrderSide } from '~/utils/constants'
 import type { OrderData } from '~/types';
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   order: OrderData,
   disableFastAction?: boolean,
+  priceStep?: string,
+  qtyStep?: string,
+  minQty?: number,
+  validationMessage?: string,
 }>(), {
   disableFastAction: false,
+  priceStep: undefined,
+  qtyStep: undefined,
+  minQty: undefined,
+  validationMessage: '',
+})
+
+const priceMin = computed(() => props.priceStep ? Number(props.priceStep) : undefined)
+const priceInputTitle = computed(() => props.priceStep ? `Price step: ${props.priceStep}` : 'Price')
+const qtyInputTitle = computed(() => {
+  const parts = []
+  if (props.qtyStep) parts.push(`Qty step: ${props.qtyStep}`)
+  if (props.minQty) parts.push(`Min qty: ${props.minQty}`)
+  return parts.join(', ') || 'Quantity'
 })
 
 const emit = defineEmits<{

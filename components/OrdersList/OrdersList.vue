@@ -12,8 +12,12 @@
 
     <!-- Order Rows -->
     <ul class="flex flex-grow overflow-y-auto flex-col gap-[1px]">
-      <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
-        @update-price="updatePrice" @update-qty="updateQty" @select-order="selectOrder" @fast-action="executeInstant">
+      <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order"
+        :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"
+        :min-qty="instrumentRules?.minOrderQty" :validation-message="getOrderValidationMessage(order)"
+        :disable-fast-action="Boolean(getOrderValidationMessage(order))" @cancel-order="cancelOrder"
+        @update-price="updatePrice" @update-qty="updateQty" @select-order="selectOrder"
+        @fast-action="executeInstant">
         <template #type>
           <span>{{ order.type === OrderSide.SELL ? 'SELL' : 'BUY' }}</span>
           <span class="font-sans text-[9px]">
@@ -32,7 +36,7 @@
               class="text-text-dim hover:text-text-primary text-[9px] font-bold uppercase transition-colors">
               ESC
             </button>
-            <button @click="saveOrder(order)"
+            <button :disabled="Boolean(getOrderValidationMessage(order))" @click="saveOrder(order)"
               class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors">
               SAVE
             </button>
@@ -53,7 +57,7 @@ import { ref, computed, watch } from 'vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
-import type { OrderData } from '~/types';
+import type { InstrumentRules, OrderData } from '~/types';
 import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 const props = withDefaults(defineProps<{
@@ -65,7 +69,8 @@ const props = withDefaults(defineProps<{
   activePair: string,
   price: number,
   compact?: boolean,
-  side?: OrderSide
+  side?: OrderSide,
+  instrumentRules?: InstrumentRules
 }>(), {
   orders: () => [],
   avgBuyPrice: 0,
@@ -73,7 +78,8 @@ const props = withDefaults(defineProps<{
   netCoins: 0,
   activePair: '',
   price: 0,
-  compact: false
+  compact: false,
+  instrumentRules: undefined
 })
 
 const provider = useTradingProvider()
@@ -127,6 +133,30 @@ const updateQty = (order: OrderData, event: Event) => {
   order.qty = Number((event.target as HTMLInputElement).value)
 }
 
+const getOrderValidationMessage = (order: OrderData) => {
+  const rules = props.instrumentRules
+  if (!rules || !order.qty || !order.price) return ''
+
+  if (rules.minOrderQty > 0 && order.qty < rules.minOrderQty) {
+    return `Min qty ${rules.minOrderQty}`
+  }
+
+  if (rules.maxOrderQty > 0 && order.qty > rules.maxOrderQty) {
+    return `Max qty ${rules.maxOrderQty}`
+  }
+
+  const amount = order.qty * order.price
+  if (rules.minOrderAmt > 0 && amount < rules.minOrderAmt) {
+    return `Min order ${rules.minOrderAmt} ${rules.quoteCoin}`
+  }
+
+  if (rules.maxOrderAmt > 0 && amount > rules.maxOrderAmt) {
+    return `Max order ${rules.maxOrderAmt} ${rules.quoteCoin}`
+  }
+
+  return ''
+}
+
 const getProfit = (order: OrderData, currentPrice: number) => {
   if (currentPrice === 0 || order.qty === 0) return '+0.00'
   let profit = 0
@@ -162,6 +192,8 @@ const isDirty = (order: OrderData) => {
 
 const saveOrder = async (order: OrderData) => {
   if (originalOrder.value?.id === order.id) {
+    if (getOrderValidationMessage(order)) return
+
     const success = await provider.editOrder(props.activePair, order.id, order.price, order.qty, order.type)
     if (success) {
       originalOrder.value = null

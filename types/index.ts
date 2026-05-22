@@ -51,6 +51,20 @@ export interface AIAnalysisResponse {
     reason?: string;
 }
 
+export interface InstrumentRules {
+    symbol: string;
+    pair: string;
+    baseCoin: string;
+    quoteCoin: string;
+    status: string;
+    qtyStep: string;
+    tickSize: string;
+    minOrderQty: number;
+    maxOrderQty: number;
+    minOrderAmt: number;
+    maxOrderAmt: number;
+}
+
 export interface ITradingProvider {
     /**
      * Initializes the provider (e.g., establishing WebSocket connections)
