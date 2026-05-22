@@ -1,6 +1,13 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 
-export default defineEventHandler(async (event) => {
+interface BybitInstrument {
+    baseCoin?: string;
+    quoteCoin?: string;
+    status?: string;
+}
+
+export default defineEventHandler(async () => {
     // For symbols, we don't necessarily need auth if we use public endpoints,
     // but we can use our client to be consistent.
     const client = useBybitClient();
@@ -18,9 +25,9 @@ export default defineEventHandler(async (event) => {
         }
 
         // Filter for USDT pairs and format them as 'BASE/QUOTE'
-        const pairs = response.result.list
-            .filter((item: any) => item.quoteCoin === 'USDT' && item.status === 'Trading')
-            .map((item: any) => {
+        const pairs = (response.result.list as BybitInstrument[])
+            .filter(item => item.quoteCoin === 'USDT' && item.status === 'Trading' && item.baseCoin)
+            .map((item) => {
                 const base = item.baseCoin;
                 const quote = item.quoteCoin;
                 return `${base}/${quote}`;
@@ -28,10 +35,10 @@ export default defineEventHandler(async (event) => {
             .sort();
 
         return pairs;
-    } catch (error: any) {
+    } catch (error) {
         throw createError({
-            statusCode: error.statusCode || 500,
-            statusMessage: error.message || 'Failed to fetch symbols',
+            statusCode: getErrorStatusCode(error),
+            statusMessage: getErrorMessage(error, 'Failed to fetch symbols'),
         });
     }
 });

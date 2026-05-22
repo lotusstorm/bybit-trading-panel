@@ -2,7 +2,7 @@
   <div class="flex flex-col gap-2 h-[600px] pb-4 px-1" :class="{ 'opacity-50 pointer-events-none': globalLoading }">
     <!-- Shared Header -->
     <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
-      @unpin="market.unpinPair" showBack>
+      @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" showBack>
       <template #icon>
         <LucideLineChart class="w-4 h-4 text-brand-blue" />
       </template>

@@ -1,4 +1,8 @@
+import { checkAuth } from '~/server/utils/jwt';
+
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
+
     try {
         const body = await readBody(event);
         const symbol = body.symbol || 'UNKNOWN';

@@ -144,7 +144,10 @@ export const useBybitWS = () => {
                                 type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
                                 price: parseFloat(o.price),
                                 qty: parseFloat(o.qty),
-                                estProfit: 0 // Will be recalculated by UI if needed
+                                estProfit: 0, // Will be recalculated by UI if needed
+                                status: o.orderStatus,
+                                takeProfit: o.takeProfit ? parseFloat(o.takeProfit) : undefined,
+                                stopLoss: o.stopLoss ? parseFloat(o.stopLoss) : undefined,
                             })
                         } else if (['Filled', 'Cancelled', 'Rejected', 'Deactivated'].includes(o.orderStatus)) {
                             orders.removeOrder(o.orderId)

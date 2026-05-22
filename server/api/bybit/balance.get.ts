@@ -1,5 +1,11 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
+
+interface WalletCoinBalance {
+    coin: string;
+    walletBalance?: string;
+}
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
@@ -34,13 +40,14 @@ export default defineEventHandler(async (event) => {
         console.log(`[Nitro] Successfully fetched balance for ${coin}`);
 
         const account = response.result.list[0];
-        const asset = account?.coin.find((c: any) => c.coin === coin);
+        const coins = account?.coin as WalletCoinBalance[] | undefined;
+        const asset = coins?.find(c => c.coin === coin);
 
         return Number(asset?.walletBalance || 0);
-    } catch (error: any) {
+    } catch (error) {
         throw createError({
-            statusCode: error.statusCode || 500,
-            statusMessage: error.message || 'Failed to fetch balance',
+            statusCode: getErrorStatusCode(error),
+            statusMessage: getErrorMessage(error, 'Failed to fetch balance'),
         });
     }
 });

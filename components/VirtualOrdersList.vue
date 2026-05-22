@@ -19,8 +19,7 @@
         <ul class="flex flex-col gap-[1px]">
             <OrderItem v-for="order in virtualOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
                 @update-price="updatePrice" @update-qty="updateQty" @fast-action="createRealOrder"
-                :disabled="!order.price || !order.qty || isCreating">
-                >
+                :disable-fast-action="!order.price || !order.qty || isCreating">
                 <template #type>
                     <span>CREATE</span>
                 </template>
@@ -73,14 +72,14 @@ const askAI = async () => {
     isAnalyzing.value = true
     aiReason.value = ''
     try {
-        const response: any = await provider.askAI(props.activePair, '15')
+        const response = await provider.askAI(props.activePair, '15')
 
         if (response.success && response.signals && Array.isArray(response.signals)) {
             let addedCount = 0;
             for (const sig of response.signals) {
                 const orderType = sig.action === 'BUY' ? OrderSide.BUY : (sig.action === 'SELL' ? OrderSide.SELL : null)
 
-                if (orderType) {
+                if (orderType && sig.price) {
                     const qtyVal = props.activePair.includes('BTC') ? 0.001 : 1;
                     virtualOrdersStore.addOrder(props.activePair, {
                         id: Math.random().toString(),
@@ -101,7 +100,7 @@ const askAI = async () => {
                 aiReason.value = `🤖 AI says HOLD. Reason: ${response.reason || 'No clear setup'}`
             }
         }
-    } catch (e: any) {
+    } catch (e) {
         console.error('AI Analysis Error:', e)
         aiReason.value = '❌ AI Analysis failed. Make sure Ollama is running locally.'
     } finally {

@@ -1,5 +1,5 @@
-import type { ITradingProvider, StatData, OrderData, TradeData } from '~/types';
-import type { TimeFilter } from '~/utils/constants';
+import type { AIAnalysisResponse, ITradingProvider, StatData, OrderData, TradeData } from '~/types';
+import type { OrderSide, TimeFilter } from '~/utils/constants';
 import { useAuthStore } from '~/stores/auth';
 
 export class BybitProvider implements ITradingProvider {
@@ -68,10 +68,21 @@ export class BybitProvider implements ITradingProvider {
     }
 
     async cancelAllOrders(pair: string): Promise<boolean> {
-        return true;
+        const bybitSymbol = pair.replace('/', '');
+        try {
+            await useApiFetch('/api/bybit/cancel-all-orders', {
+                method: 'POST',
+                headers: this.headers,
+                body: { symbol: bybitSymbol }
+            });
+            return true;
+        } catch (e) {
+            console.error(e);
+            return false;
+        }
     }
 
-    async createOrder(symbol: string, side: any, qty: number, price: number, takeProfit?: number, stopLoss?: number): Promise<boolean> {
+    async createOrder(symbol: string, side: OrderSide, qty: number, price: number, takeProfit?: number, stopLoss?: number): Promise<boolean> {
         const bybitSymbol = symbol.replace('/', '');
         const body = {
             symbol: bybitSymbol,
@@ -95,7 +106,7 @@ export class BybitProvider implements ITradingProvider {
         }
     }
 
-    async askAI(symbol: string, interval: string = '15'): Promise<any> {
+    async askAI(symbol: string, interval: string = '15'): Promise<AIAnalysisResponse> {
         return await useApiFetch('/api/bot/analyze', {
             method: 'POST',
             headers: this.headers,

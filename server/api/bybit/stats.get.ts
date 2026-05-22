@@ -1,4 +1,5 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
 import { calculateStats } from '~/utils/statsCalculator';
 import { getAllExecutions, mapExecutionsToTrades } from '~/server/utils/bybitExecutions';
@@ -15,11 +16,10 @@ export default defineEventHandler(async (event) => {
         const rawTrades = await getAllExecutions(client, symbol, timeFilter);
         const trades = mapExecutionsToTrades(rawTrades);
         return calculateStats(trades);
-    } catch (error: any) {
+    } catch (error) {
         throw createError({
-            statusCode: error.statusCode || 500,
-            statusMessage: error.message || 'Failed to calculate stats',
+            statusCode: getErrorStatusCode(error),
+            statusMessage: getErrorMessage(error, 'Failed to calculate stats'),
         });
     }
 });
-

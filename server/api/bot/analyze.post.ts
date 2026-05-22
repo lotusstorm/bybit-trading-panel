@@ -1,4 +1,5 @@
 import { RSI, EMA, ATR } from 'technicalindicators';
+import { checkAuth } from '~/server/utils/jwt';
 
 // Хелпер для поиска фракталов (уровней)
 function findSwingLevels(highs: number[], lows: number[], window = 10) {
@@ -21,6 +22,8 @@ function findSwingLevels(highs: number[], lows: number[], window = 10) {
 }
 
 export default defineEventHandler(async (event) => {
+    checkAuth(event);
+
     try {
         const body = await readBody(event);
         const symbol = body.symbol || 'SOLUSDT';

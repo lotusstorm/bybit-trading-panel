@@ -13,7 +13,7 @@
     <!-- Order Rows -->
     <ul class="flex flex-grow overflow-y-auto flex-col gap-[1px]">
       <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order" @cancel-order="cancelOrder"
-        @update-price="updatePrice" @update-qty="updateQty" @select-orde="selectOrder" @fast-action="executeInstant">
+        @update-price="updatePrice" @update-qty="updateQty" @select-order="selectOrder" @fast-action="executeInstant">
         <template #type>
           <span>{{ order.type === OrderSide.SELL ? 'SELL' : 'BUY' }}</span>
           <span class="font-sans text-[9px]">
@@ -54,7 +54,7 @@ import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
 import type { OrderData } from '~/types';
-import { type UIVariant, type UISize, UI_VARIANT, UI_SIZE } from '~/types/ui';
+import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 const props = withDefaults(defineProps<{
   orders: Array<OrderData>,
@@ -165,6 +165,8 @@ const saveOrder = async (order: OrderData) => {
     const success = await provider.editOrder(props.activePair, order.id, order.price, order.qty)
     if (success) {
       originalOrder.value = null
+    } else {
+      cancelEdit(order, originalOrder.value, true)
     }
   }
 }

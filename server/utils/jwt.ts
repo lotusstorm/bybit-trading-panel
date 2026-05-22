@@ -1,16 +1,30 @@
 import jwt from 'jsonwebtoken'
-import { H3Event } from 'h3'
+import type { H3Event } from 'h3'
 
-export const signToken = (payload: any) => {
+type TokenPayload = Record<string, unknown>
+
+const getJwtSecret = () => {
     const config = useRuntimeConfig()
-    return jwt.sign(payload, config.jwtSecret, { expiresIn: '7d' })
+    const secret = config.jwtSecret
+
+    if (typeof secret !== 'string' || secret.length < 32) {
+        throw createError({
+            statusCode: 500,
+            statusMessage: 'JWT_SECRET must be configured and at least 32 characters long',
+        })
+    }
+
+    return secret
+}
+
+export const signToken = (payload: TokenPayload) => {
+    return jwt.sign(payload, getJwtSecret(), { expiresIn: '12h' })
 }
 
 export const verifyToken = (token: string) => {
-    const config = useRuntimeConfig()
     try {
-        return jwt.verify(token, config.jwtSecret)
-    } catch (e) {
+        return jwt.verify(token, getJwtSecret())
+    } catch {
         return null
     }
 }

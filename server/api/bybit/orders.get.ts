@@ -1,4 +1,5 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
 import { OrderSide } from '~/utils/constants';
 
@@ -27,8 +28,9 @@ export default defineEventHandler(async (event) => {
 
         console.log(`[Nitro] Successfully fetched ${response.result.list.length} orders`);
 
-        // Filter for truly "active" orders (New, PartiallyFilled)
-        const activeStatuses = ['New', 'PartiallyFilled'];
+        // Active spot orders include regular open orders and conditional orders
+        // waiting for their trigger.
+        const activeStatuses = ['New', 'PartiallyFilled', 'Untriggered'];
         const activeOrders = response.result.list.filter(o => activeStatuses.includes(o.orderStatus));
 
         return activeOrders.map(o => ({
@@ -36,11 +38,14 @@ export default defineEventHandler(async (event) => {
             type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
             price: Number(o.price),
             qty: Number(o.qty),
+            status: o.orderStatus,
+            takeProfit: o.takeProfit ? Number(o.takeProfit) : undefined,
+            stopLoss: o.stopLoss ? Number(o.stopLoss) : undefined,
         }));
-    } catch (error: any) {
+    } catch (error) {
         throw createError({
-            statusCode: error.statusCode || 500,
-            statusMessage: error.message || 'Failed to fetch orders',
+            statusCode: getErrorStatusCode(error),
+            statusMessage: getErrorMessage(error, 'Failed to fetch orders'),
         });
     }
 });

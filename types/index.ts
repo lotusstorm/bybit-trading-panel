@@ -1,5 +1,4 @@
-import { OrderSide } from '../utils/constants';
-import type { TimeFilter } from '../utils/constants';
+import type { OrderSide, TimeFilter } from '../utils/constants';
 
 export interface TickerData {
     price: number;
@@ -36,6 +35,19 @@ export interface TradeData {
     qty: number;
     amount?: number;
     timestamp: number;
+}
+
+export interface AIAnalysisSignal {
+    action?: 'BUY' | 'SELL' | 'HOLD' | string;
+    price?: number;
+    takeProfit?: number;
+    stopLoss?: number;
+}
+
+export interface AIAnalysisResponse {
+    success?: boolean;
+    signals?: AIAnalysisSignal[];
+    reason?: string;
 }
 
 export interface ITradingProvider {
@@ -92,5 +104,5 @@ export interface ITradingProvider {
     /**
      * Asks the AI for an analysis of a specific pair
      */
-    askAI(symbol: string, interval: string): Promise<any>;
+    askAI(symbol: string, interval: string): Promise<AIAnalysisResponse>;
 }

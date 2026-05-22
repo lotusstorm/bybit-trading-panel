@@ -16,7 +16,7 @@
         </UIButton>
       </div>
       <PairSelector :activePair="activePair" @update:activePair="$emit('update:activePair', $event)"
-        :pinnedPairs="pinnedPairs" />
+        :pinnedPairs="pinnedPairs" @update:pinned-pairs="$emit('update:pinnedPairs', $event)" />
       <TimeFilters :activeFilter="activeFilter" @update:activeFilter="$emit('update:activeFilter', $event)" />
     </div>
 
@@ -29,7 +29,7 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router';
 import type { TimeFilter } from '~/utils/constants';
-import { type UIVariant, type UISize, UI_VARIANT, UI_SIZE } from '~/types/ui';
+import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 defineProps<{
   activePair: string;
@@ -39,9 +39,10 @@ defineProps<{
 }>();
 
 defineEmits<{
-  (e: 'update:activePair', val: string): void;
-  (e: 'update:activeFilter', val: TimeFilter): void;
-  (e: 'unpin', val: string): void;
+  'update:activePair': [val: string];
+  'update:activeFilter': [val: TimeFilter];
+  'update:pinnedPairs': [val: string[]];
+  unpin: [val: string];
 }>();
 
 const router = useRouter();

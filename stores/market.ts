@@ -44,6 +44,10 @@ export const useMarketStore = defineStore('market', () => {
         pinnedPairs.value = pinnedPairs.value.filter(p => p !== pair)
     }
 
+    const setPinnedPairs = (pairs: string[]) => {
+        pinnedPairs.value = [...new Set(pairs)]
+    }
+
     const fetchAvailablePairs = async () => {
         try {
             const pairs = await useApiFetch<string[]>('/api/bybit/symbols')
@@ -69,6 +73,7 @@ export const useMarketStore = defineStore('market', () => {
         setActiveTimeFilter,
         setActiveTab,
         unpinPair,
+        setPinnedPairs,
         fetchAvailablePairs
     }
 })

@@ -1,18 +1,20 @@
 import { useBybitClient } from "~/server/utils/bybit";
+import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
+import { readValidatedOrderCancel } from '~/server/utils/orderValidation';
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
     const body = await readBody(event);
-    const { orderId, symbol } = body;
+    const { orderId, symbol } = readValidatedOrderCancel(body);
 
     const client = useBybitClient();
 
     try {
         const response = await client.cancelOrder({
             category: 'spot',
-            symbol: symbol,
-            orderId: orderId,
+            symbol,
+            orderId,
         });
 
         if (response.retCode !== 0) {
@@ -20,10 +22,10 @@ export default defineEventHandler(async (event) => {
         }
 
         return { success: true };
-    } catch (error: any) {
+    } catch (error) {
         throw createError({
-            statusCode: error.statusCode || 500,
-            statusMessage: error.message || 'Failed to cancel order',
+            statusCode: getErrorStatusCode(error),
+            statusMessage: getErrorMessage(error, 'Failed to cancel order'),
         });
     }
 });

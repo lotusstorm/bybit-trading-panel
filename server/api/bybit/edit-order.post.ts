@@ -1,18 +1,20 @@
 import { useBybitClient } from '~/server/utils/bybit';
+import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
+import { readValidatedOrderEdit } from '~/server/utils/orderValidation';
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
     const body = await readBody(event);
-    const { orderId, symbol, price, qty } = body;
+    const { orderId, symbol, price, qty } = readValidatedOrderEdit(body);
 
     const client = useBybitClient();
 
     try {
         const response = await client.amendOrder({
             category: 'spot',
-            symbol: symbol,
-            orderId: orderId,
+            symbol,
+            orderId,
             price: price.toString(),
             qty: qty.toString(),
         });
@@ -22,10 +24,10 @@ export default defineEventHandler(async (event) => {
         }
 
         return { success: true };
-    } catch (error: any) {
+    } catch (error) {
         throw createError({
-            statusCode: error.statusCode || 500,
-            statusMessage: error.message || 'Failed to edit order',
+            statusCode: getErrorStatusCode(error),
+            statusMessage: getErrorMessage(error, 'Failed to edit order'),
         });
     }
 });

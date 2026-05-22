@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import tailwindcss from "@tailwindcss/vite";
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
@@ -16,7 +18,6 @@ export default defineNuxtConfig({
 
   vite: {
     plugins: [
-      // @ts-expect-error vite plugin mismatch
       tailwindcss()
     ]
   },
@@ -45,15 +46,11 @@ export default defineNuxtConfig({
     bybitTestnet: process.env.BYBIT_TESTNET === 'true',
     jwtSecret: process.env.JWT_SECRET,
     masterPassword: process.env.MASTER_PASSWORD,
+    corsOrigins: process.env.CORS_ORIGINS || '',
     // Public keys (client & server)
     public: {
       apiBase: process.env.API_BASE || ''
     }
-  },
-
-  // CORS for remote API calls if needed when running as a server
-  routeRules: {
-    '/api/**': { cors: true }
   },
 
   experimental: {
@@ -80,8 +77,6 @@ export default defineNuxtConfig({
           // Note: This assumes we are running nuxi generate which outputs to .output/public
           // During development this might not be needed or could behave differently
           try {
-            const fs = require('node:fs')
-            const path = require('node:path')
             const publicDir = path.join(process.cwd(), '.output/public')
             const filePath = path.join(publicDir, filename)
             const dir = path.dirname(filePath)

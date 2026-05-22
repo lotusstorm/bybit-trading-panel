@@ -16,7 +16,7 @@
     </UICard>
     <!-- Shared Header -->
     <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
-      @unpin="market.unpinPair" />
+      @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" />
 
     <!-- Dynamic Panels -->
     <main class="flex flex-col gap-2">
