@@ -13,15 +13,15 @@
 </template>
 
 <script setup lang="ts">
-import type { TickerData } from '~/types'
+import type { OrderData, TickerData } from '~/types'
 import { OrderSide } from '~/utils/constants'
 import OrdersList from './OrdersList/OrdersList.vue'
 
-const props = defineProps<{
+defineProps<{
     ticker: TickerData,
     avgBuyPrice: number,
     avgSellPrice: number,
-    orders: Array<any>,
+    orders: OrderData[],
     activePair: string,
     netCoins: number
 }>()

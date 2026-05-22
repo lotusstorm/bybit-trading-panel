@@ -1,18 +1,50 @@
 import { RSI, EMA, ATR } from 'technicalindicators';
+import type { KlineIntervalV3 } from 'bybit-api';
+import { getErrorMessage } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
+
+interface AnalyzeBody {
+    symbol?: string;
+    interval?: string;
+}
+
+interface OllamaResponse {
+    message?: {
+        content?: string;
+    };
+}
+
+interface ParsedOrderSignal {
+    action?: string;
+    confidence?: number;
+    price?: number;
+    takeProfit?: number;
+    stopLoss?: number;
+    reason?: string;
+}
+
+interface ParsedOrderResponse {
+    reason?: string;
+    orders: ParsedOrderSignal[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => (
+    typeof value === 'object' && value !== null
+);
 
 // Хелпер для поиска фракталов (уровней)
 function findSwingLevels(highs: number[], lows: number[], window = 10) {
     const resistance: number[] = [];
     const support: number[] = [];
     for (let i = window; i < highs.length - window; i++) {
-        if (highs[i] !== undefined && highs[i] === Math.max(...highs.slice(i - window, i + window + 1))) {
-            // @ts-ignore
-            resistance.push(highs[i]);
+        const high = highs[i];
+        const low = lows[i];
+
+        if (typeof high === 'number' && high === Math.max(...highs.slice(i - window, i + window + 1))) {
+            resistance.push(high);
         }
-        if (lows[i] !== undefined && lows[i] === Math.min(...lows.slice(i - window, i + window + 1))) {
-            // @ts-ignore
-            support.push(lows[i]);
+        if (typeof low === 'number' && low === Math.min(...lows.slice(i - window, i + window + 1))) {
+            support.push(low);
         }
     }
     return {
@@ -25,9 +57,9 @@ export default defineEventHandler(async (event) => {
     checkAuth(event);
 
     try {
-        const body = await readBody(event);
+        const body = await readBody<AnalyzeBody>(event);
         const symbol = body.symbol || 'SOLUSDT';
-        const interval = body.interval || '15';
+        const interval = (body.interval || '15') as KlineIntervalV3;
 
         const client = useBybitClient();
 
@@ -118,34 +150,42 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
             throw createError({ statusCode: 502, statusMessage: 'Ollama API error' });
         }
 
-        const ollamaData = await ollamaResponse.json();
+        const ollamaData = await ollamaResponse.json() as OllamaResponse;
         const contentMessage = ollamaData.message?.content || '{}';
 
         console.log(contentMessage, 'contentMessage');
         
-        let parsedData;
+        let parsedData: ParsedOrderResponse;
         try {
             // Strip any backticks or markdown JSON wrapper around the model's output just in case
-            const cleanContent = contentMessage.replace(/\`\`\`json/gi, '').replace(/\`\`\`/g, '').trim();
-            parsedData = JSON.parse(cleanContent);
+            const cleanContent = contentMessage.replace(/```json/gi, '').replace(/```/g, '').trim();
+            const rawParsed = JSON.parse(cleanContent) as unknown;
             
             // Validate the expected structure
-            if (!parsedData || typeof parsedData !== 'object') {
+            if (!isRecord(rawParsed) && !Array.isArray(rawParsed)) {
                 throw new Error('AI returned non-object JSON');
             }
             
-            if (!Array.isArray(parsedData.orders)) {
+            if (isRecord(rawParsed) && Array.isArray(rawParsed.orders)) {
+                parsedData = {
+                    reason: typeof rawParsed.reason === 'string' ? rawParsed.reason : undefined,
+                    orders: rawParsed.orders as ParsedOrderSignal[],
+                };
+            } else {
                 // Try to recover if it just returned the array directly
-                if (Array.isArray(parsedData)) {
-                     parsedData = { reason: 'AI omitted reason', orders: parsedData };
-                } else if (parsedData.action) {
+                if (Array.isArray(rawParsed)) {
+                     parsedData = { reason: 'AI omitted reason', orders: rawParsed as ParsedOrderSignal[] };
+                } else if (isRecord(rawParsed) && rawParsed.action) {
                      // Try to recover if it returned a single order directly
-                     parsedData = { reason: parsedData.reason || 'AI omitted reason', orders: [parsedData] };
+                     parsedData = {
+                        reason: typeof rawParsed.reason === 'string' ? rawParsed.reason : 'AI omitted reason',
+                        orders: [rawParsed as ParsedOrderSignal],
+                     };
                 } else {
                      throw new Error('AI returned JSON without an orders array');
                 }
             }
-        } catch (e) {
+        } catch {
             console.error('Failed to parse JSON from Ollama:', contentMessage);
             throw createError({ statusCode: 500, statusMessage: 'Invalid JSON from AI model' });
         }
@@ -156,11 +196,11 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
             signals: parsedData.orders,
         };
 
-    } catch (e: any) {
+    } catch (e) {
         console.error('Bot Analysis Error:', e);
         throw createError({
             statusCode: 500,
-            statusMessage: e.message || 'Internal Server Error'
+            statusMessage: getErrorMessage(e, 'Internal Server Error')
         });
     }
 });

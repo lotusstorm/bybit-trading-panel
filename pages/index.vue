@@ -42,7 +42,6 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import BuyPanel from '~/components/BuyPanel.vue'
 import SellPanel from '~/components/SellPanel.vue'
 import TradeStats from '~/components/TradeStats.vue'
@@ -50,7 +49,7 @@ import MarketTickerStats from '~/components/MarketTickerStats.vue'
 // import WalletStats from '~/components/WalletStats.vue'
 import MarketAnalysis from '~/components/MarketAnalysis.vue'
 import { useTradingProvider } from '~/services/api'
-import { OrderSide, type TimeFilter, TIME_FILTERS } from '~/utils/constants'
+import { OrderSide } from '~/utils/constants'
 import type { StatData } from '~/types'
 import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
@@ -59,7 +58,6 @@ import { useBybitWS } from '~/composables/useBybitWS'
 import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
 import { UI_VARIANT, UI_SIZE } from '~/types/ui'
 
-const router = useRouter()
 const auth = useAuthStore()
 const market = useMarketStore()
 const ordersStore = useOrdersStore()
@@ -67,6 +65,13 @@ const provider = useTradingProvider()
 // Websockets
 const { balanceUpdate, orderUpdate } = useBybitWS()
 const { rsi, ema20, ema50, atr, levels, currentPrice } = useMarketAnalysis()
+
+const hasStatusCode = (error: unknown, statusCode: number) => (
+  typeof error === 'object'
+  && error !== null
+  && 'statusCode' in error
+  && error.statusCode === statusCode
+)
 
 const stats = ref<StatData[]>([])
 const balance = ref(0)
@@ -153,7 +158,7 @@ const refreshData = async () => {
     coinBalance.value = cb
   } catch (err) {
     console.error('Failed to load API data:', err)
-    if ((err as any).statusCode === 401) auth.logout()
+    if (hasStatusCode(err, 401)) auth.logout()
   }
 }
 

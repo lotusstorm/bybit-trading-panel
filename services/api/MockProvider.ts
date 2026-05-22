@@ -1,4 +1,4 @@
-import type { ITradingProvider, TickerData, StatData, OrderData, TradeData } from '~/types';
+import type { AIAnalysisResponse, ITradingProvider, TickerData, StatData, OrderData, TradeData } from '~/types';
 import { OrderSide } from '~/utils/constants';
 import type { TimeFilter } from '~/utils/constants';
 import { calculateStats } from '~/utils/statsCalculator';
@@ -49,27 +49,27 @@ export class MockProvider implements ITradingProvider {
         console.log('[MockProvider] Destroyed');
     }
 
-    async getTicker(pair: string): Promise<TickerData> {
+    async getTicker(_pair: string): Promise<TickerData> {
         await new Promise(resolve => setTimeout(resolve, 100)); // Network latency sim
         return { ...this.mockTicker };
     }
 
-    async getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]> {
+    async getStats(_pair: string, _timeFilter: TimeFilter): Promise<StatData[]> {
         await new Promise(resolve => setTimeout(resolve, 100));
         return calculateStats(this.mockTrades);
     }
 
-    async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {
+    async getTradeHistory(_pair: string, _timeFilter: TimeFilter): Promise<TradeData[]> {
         await new Promise(resolve => setTimeout(resolve, 100));
         return [...this.mockTrades];
     }
 
-    async getOrders(pair: string): Promise<OrderData[]> {
+    async getOrders(_pair: string): Promise<OrderData[]> {
         await new Promise(resolve => setTimeout(resolve, 100));
         return [...this.mockOrders];
     }
 
-    async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean> {
+    async editOrder(_symbol: string, orderId: string, newPrice: number, newQty: number): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 200));
         const idx = this.mockOrders.findIndex(o => o.id === orderId);
         if (idx !== -1) {
@@ -83,24 +83,24 @@ export class MockProvider implements ITradingProvider {
         return false;
     }
 
-    async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
+    async cancelOrder(_symbol: string, orderId: string): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 200));
         this.mockOrders = this.mockOrders.filter(o => o.id !== orderId);
         return true;
     }
 
-    async getBalance(asset: string): Promise<number> {
+    async getBalance(_asset: string): Promise<number> {
         await new Promise(resolve => setTimeout(resolve, 100));
         return 1000.012344;
     }
 
-    async cancelAllOrders(pair: string): Promise<boolean> {
+    async cancelAllOrders(_pair: string): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 300));
         this.mockOrders = [];
         return true;
     }
 
-    async createOrder(symbol: string, side: OrderSide, qty: number, price: number): Promise<boolean> {
+    async createOrder(_symbol: string, side: OrderSide, qty: number, price: number): Promise<boolean> {
         await new Promise(resolve => setTimeout(resolve, 200));
         this.mockOrders.push({
             id: Math.random().toString(36).substr(2, 9),
@@ -112,7 +112,7 @@ export class MockProvider implements ITradingProvider {
         return true;
     }
 
-    async askAI(symbol: string, interval: string = '15'): Promise<any> {
+    async askAI(_symbol: string, _interval: string = '15'): Promise<AIAnalysisResponse> {
         await new Promise(resolve => setTimeout(resolve, 800)); // Simulate AI thinking time
         return {
             success: true,

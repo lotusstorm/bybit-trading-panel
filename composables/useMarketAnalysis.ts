@@ -1,7 +1,15 @@
-import { ref, watch, onUnmounted } from 'vue'
+import { ref, watch } from 'vue'
 import { useMarketStore } from '~/stores/market'
 import { useBybitWS } from '~/composables/useBybitWS'
 import { RSI, EMA, ATR } from 'technicalindicators'
+
+type RestKline = [string, string, string, string, string, string, string]
+
+interface BybitKlineResponse {
+    result?: {
+        list?: RestKline[]
+    }
+}
 
 export const useMarketAnalysis = () => {
     const market = useMarketStore()
@@ -15,7 +23,7 @@ export const useMarketAnalysis = () => {
     const levels = ref({ resistance: [] as number[], support: [] as number[] })
     
     // Store our kline history: [timestamp, open, high, low, close, volume, turnover]
-    const klines = ref<any[]>([])
+    const klines = ref<RestKline[]>([])
 
     // Helper to find swing levels
     function findSwingLevels(highs: number[], lows: number[], window = 10) {
@@ -62,7 +70,7 @@ export const useMarketAnalysis = () => {
         if (!pair) return;
         const symbol = pair.replace('/', '');
         try {
-            const data: any = await $fetch('https://api.bybit.com/v5/market/kline', {
+            const data = await $fetch<BybitKlineResponse>('https://api.bybit.com/v5/market/kline', {
                 query: { category: 'spot', symbol, interval: market.klineInterval, limit: 150 }
             });
             if (data?.result?.list) {
@@ -84,7 +92,7 @@ export const useMarketAnalysis = () => {
             const updateTime = Number(update.start);
             
             // Format to match REST API format: [startTime, openPrice, highPrice, lowPrice, closePrice, volume, turnover]
-            const formatted = [
+            const formatted: RestKline = [
                 update.start.toString(),
                 update.open,
                 update.high,
@@ -96,7 +104,10 @@ export const useMarketAnalysis = () => {
 
             const lastIndex = klines.value.length - 1;
             if (lastIndex >= 0) {
-                const lastTime = Number(klines.value[lastIndex][0]);
+                const lastKline = klines.value[lastIndex];
+                if (!lastKline) continue;
+
+                const lastTime = Number(lastKline[0]);
                 if (updateTime === lastTime) {
                     // Update current candle
                     klines.value[lastIndex] = formatted;
@@ -115,7 +126,7 @@ export const useMarketAnalysis = () => {
     })
 
     // React to active pair or interval changes
-    watch([() => market.activePair, () => market.klineInterval], ([newPair, newInterval]) => {
+    watch([() => market.activePair, () => market.klineInterval], ([newPair]) => {
         if (newPair) {
             klines.value = [];
             fetchInitialKlines(newPair);

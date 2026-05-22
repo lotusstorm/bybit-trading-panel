@@ -1,4 +1,4 @@
-import { RestClientV5 } from 'bybit-api';
+import { RestClientV5, type RestClientOptions } from 'bybit-api';
 
 export const useBybitClient = () => {
     const config = useRuntimeConfig();
@@ -10,7 +10,7 @@ export const useBybitClient = () => {
         });
     }
 
-    const clientConfig: any = {
+    const clientConfig: RestClientOptions = {
         key: config.bybitApiKey,
         secret: config.bybitApiSecret,
         testnet: config.bybitTestnet,

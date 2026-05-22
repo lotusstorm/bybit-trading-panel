@@ -49,20 +49,20 @@
 import { OrderSide } from '~/utils/constants'
 import type { OrderData } from '~/types';
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   order: OrderData,
   disableFastAction?: boolean,
 }>(), {
   disableFastAction: false,
 })
 
-const emit = defineEmits([
-  'fast-action',
-  'cancel-order',
-  'update-price',
-  'update-qty',
-  'select-order'
-])
+const emit = defineEmits<{
+  'fast-action': [order: OrderData],
+  'cancel-order': [id: string],
+  'update-price': [order: OrderData, event: Event],
+  'update-qty': [order: OrderData, event: Event],
+  'select-order': [order: OrderData],
+}>()
 
 const selectOrder = (order: OrderData) => {
   emit('select-order', order)

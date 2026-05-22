@@ -104,7 +104,6 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue';
-import { useRouter } from 'vue-router';
 // Chart JS imports
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler } from 'chart.js';
 import { Line } from 'vue-chartjs';
@@ -113,13 +112,36 @@ import { useTradingProvider } from '~/services/api';
 import { useAuthStore } from '~/stores/auth';
 import { useMarketStore } from '~/stores/market';
 import { calculateStats } from '~/utils/statsCalculator';
-import { TIME_FILTERS, OrderSide, type TimeFilter } from '~/utils/constants';
+import { OrderSide } from '~/utils/constants';
 import type { TradeData, StatData } from '~/types';
 import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
 
-const router = useRouter();
+interface AIHistoryAnalysis {
+  summary: string;
+  insight: string;
+  rules: string[];
+}
+
+interface AIHistoryResponse {
+  success?: boolean;
+  analysis?: AIHistoryAnalysis;
+}
+
+const getStatusMessage = (error: unknown, fallback: string) => {
+  if (
+    typeof error === 'object'
+    && error !== null
+    && 'statusMessage' in error
+    && typeof error.statusMessage === 'string'
+  ) {
+    return error.statusMessage;
+  }
+
+  return fallback;
+}
+
 const auth = useAuthStore();
 const market = useMarketStore();
 const provider = useTradingProvider();
@@ -131,7 +153,7 @@ const error = ref('');
 
 const trades = ref<TradeData[]>([]);
 const stats = ref<StatData[]>([]);
-const aiAnalysis = ref<any>(null);
+const aiAnalysis = ref<AIHistoryAnalysis | null>(null);
 
 const activeTimeFilter = computed({
   get: () => market.activeTimeFilter,
@@ -145,8 +167,6 @@ const activePair = computed({
 
 // Calculate custom PnL stats from trades array
 const winrate = computed(() => {
-  let wins = 0;
-  let totalPnlTrades = 0;
   // We can approximate PnL trades from SELL executions if we assume each sell is realizing profit/loss
   // For a precise calculation it requires matching buys to sells. Let's use basic math on recent history
   // Since Bybit Execution history doesn't inherently link open/close pairs without more complex logic, 
@@ -255,7 +275,7 @@ const chartOptions = {
       position: 'right' as const,
       grid: { color: 'rgba(255, 255, 255, 0.05)' },
       border: { display: false },
-      ticks: { color: '#8a8d98', font: { size: 9 }, callback: (v: any) => v > 0 ? `+${v}` : v }
+      ticks: { color: '#8a8d98', font: { size: 9 }, callback: (v: string | number) => Number(v) > 0 ? `+${v}` : v }
     }
   },
   interaction: {
@@ -274,9 +294,9 @@ const fetchHistory = async () => {
     const rawTrades = await provider.getTradeHistory(activePair.value, activeTimeFilter.value);
     trades.value = rawTrades;
     stats.value = calculateStats(rawTrades);
-  } catch (err: any) {
+  } catch (err) {
     console.error('Failed to load history:', err);
-    error.value = err.statusMessage || 'Failed to load history data';
+    error.value = getStatusMessage(err, 'Failed to load history data');
   } finally {
     loadingHistory.value = false;
   }
@@ -291,13 +311,13 @@ const askAI = async () => {
     const body = {
       symbol,
       trades: trades.value,
-      stats: stats.value.reduce((acc, curr) => { acc[curr.type.toLowerCase()] = curr; return acc; }, {} as any),
+      stats: stats.value.reduce<Record<string, StatData>>((acc, curr) => { acc[curr.type.toLowerCase()] = curr; return acc; }, {}),
       winrate: winrate.value,
       profitFactor: profitFactor.value,
       totalProfit: totalProfit.value
     };
 
-    const res = await useApiFetch<any>('/api/bot/analyze-history', {
+    const res = await useApiFetch<AIHistoryResponse>('/api/bot/analyze-history', {
       method: 'POST',
       headers: { Authorization: `Bearer ${authStore.token}` },
       body
@@ -308,7 +328,7 @@ const askAI = async () => {
     } else {
       error.value = 'AI could not analyze the history';
     }
-  } catch (err: any) {
+  } catch (err) {
     console.error('Failed to ask AI:', err);
     error.value = 'Failed to connect to AI Advisor';
   } finally {

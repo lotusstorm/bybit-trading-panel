@@ -38,7 +38,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useMarketStore } from '~/stores/market'
-import { UI_ALIGN } from '~/types/ui';
 
 const market = useMarketStore()
 
@@ -57,9 +56,6 @@ const props = withDefaults(defineProps<{
     levels: () => ({ resistance: [], support: [] }),
     currentPrice: 0
 });
-
-const trend = computed(() => props.currentPrice > props.ema50 ? Trend.BULLISH : Trend.BEARISH);
-const trendColor = computed(() => trend.value === Trend.BULLISH ? 'text-brand-green' : 'text-brand-red');
 
 const rsiColor = computed(() => {
     if (props.rsi > 70) return 'text-brand-red';

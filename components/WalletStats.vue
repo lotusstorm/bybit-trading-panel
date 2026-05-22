@@ -44,13 +44,14 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { OrderData } from '~/types';
 import Badge from '~/components/UI/Badge.vue';
 import { OrderSide } from '~/utils/constants';
 
 const props = defineProps<{
     usdtTotal: number,
     coinTotal: number,
-    orders: Array<any>,
+    orders: OrderData[],
     coinSymbol: string
 }>()
 

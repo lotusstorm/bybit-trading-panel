@@ -5,14 +5,56 @@ import { useWebSocket } from '@vueuse/core'
 import { ref, watch } from 'vue'
 import { OrderSide } from '~/utils/constants'
 
+interface BybitWsMessage {
+    topic?: string
+    data?: unknown
+}
+
+interface TickerPayload {
+    lastPrice: string
+    highPrice24h: string
+    lowPrice24h: string
+    prevPrice24h: string
+}
+
+interface KlinePayload {
+    start: number | string
+    open: string
+    high: string
+    low: string
+    close: string
+    volume: string
+    turnover: string
+}
+
+interface WalletCoinPayload {
+    coin: string
+    walletBalance: string
+}
+
+interface WalletPayload {
+    coin?: WalletCoinPayload[]
+}
+
+interface OrderPayload {
+    orderId: string
+    symbol: string
+    side: 'Buy' | 'Sell'
+    price: string
+    qty: string
+    orderStatus: string
+    takeProfit?: string
+    stopLoss?: string
+}
+
 export const useBybitWS = () => {
     const auth = useAuthStore()
     const market = useMarketStore()
     const orders = useOrdersStore()
 
     const balanceUpdate = ref<{ coin: string, walletBalance: number } | null>(null)
-    const orderUpdate = ref<any>(null)
-    const klineUpdate = ref<any>(null)
+    const orderUpdate = ref<OrderPayload | null>(null)
+    const klineUpdate = ref<KlinePayload[] | null>(null)
 
     // Public Ticker Stream
     const { status: publicStatus, data: publicData, send: publicSend } = useWebSocket('wss://stream.bybit.com/v5/public/spot', {
@@ -28,7 +70,7 @@ export const useBybitWS = () => {
     })
 
     // Private Stream (Orders & Wallet)
-    const { status: privateStatus, data: privateData, send: privateSend, open: privateOpen } = useWebSocket('wss://stream.bybit.com/v5/private', {
+    const { status: privateStatus, data: privateData, open: privateOpen } = useWebSocket('wss://stream.bybit.com/v5/private', {
         autoReconnect: true,
         immediate: false, // Don't connect until we have auth
         heartbeat: {
@@ -98,10 +140,10 @@ export const useBybitWS = () => {
     watch(publicData, (newData) => {
         if (!newData) return
         try {
-            const msg = JSON.parse(newData)
+            const msg = JSON.parse(newData) as BybitWsMessage
             const currentSymbol = market.activePair.replace('/', '')
             if (msg.topic === `tickers.${currentSymbol}`) {
-                const t = msg.data
+                const t = msg.data as TickerPayload
                 market.updateTicker({
                     price: parseFloat(t.lastPrice),
                     priceUsd: parseFloat(t.lastPrice),
@@ -110,7 +152,7 @@ export const useBybitWS = () => {
                     change24h: (parseFloat(t.prevPrice24h) ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100) : 0)
                 })
             } else if (msg.topic === `kline.${market.klineInterval}.${currentSymbol}`) {
-                klineUpdate.value = msg.data
+                klineUpdate.value = Array.isArray(msg.data) ? msg.data as KlinePayload[] : null
             }
         } catch (e) {
             console.error('[WS] Public Parse error', e)
@@ -121,20 +163,20 @@ export const useBybitWS = () => {
     watch(privateData, (newData) => {
         if (!newData) return
         try {
-            const msg = JSON.parse(newData)
+            const msg = JSON.parse(newData) as BybitWsMessage
 
             if (msg.topic === 'wallet') {
-                const wallet = msg.data[0]
+                const wallet = Array.isArray(msg.data) ? msg.data[0] as WalletPayload | undefined : undefined
                 if (wallet && wallet.coin) {
-                    wallet.coin.forEach((c: any) => {
+                    wallet.coin.forEach((c) => {
                         balanceUpdate.value = { coin: c.coin, walletBalance: parseFloat(c.walletBalance) }
                     })
                 }
             }
 
             if (msg.topic === 'order') {
-                const orderDataList = msg.data
-                orderDataList.forEach((o: any) => {
+                const orderDataList = Array.isArray(msg.data) ? msg.data as OrderPayload[] : []
+                orderDataList.forEach((o) => {
                     // Only care about current active pair
                     const currentSymbol = market.activePair.replace('/', '')
                     if (o.symbol === currentSymbol) {

@@ -1,10 +1,39 @@
+import { getErrorMessage } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
+import type { StatData, TradeData } from '~/types';
+
+interface AnalyzeHistoryBody {
+    symbol?: string;
+    trades?: TradeData[];
+    stats?: Record<string, Partial<StatData>>;
+    winrate?: number;
+    profitFactor?: number;
+    totalProfit?: number;
+}
+
+interface OllamaResponse {
+    message?: {
+        content?: string;
+    };
+}
+
+interface ParsedHistoryAnalysis {
+    summary: string;
+    insight: string;
+    rules: string[];
+}
+
+const fallbackAnalysis: ParsedHistoryAnalysis = {
+    summary: 'AI response format was invalid.',
+    insight: 'Could not parse insight.',
+    rules: ['Follow strict risk management.'],
+};
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
 
     try {
-        const body = await readBody(event);
+        const body = await readBody<AnalyzeHistoryBody>(event);
         const symbol = body.symbol || 'UNKNOWN';
         const trades = body.trades || [];
         const stats = body.stats || {};
@@ -15,7 +44,7 @@ export default defineEventHandler(async (event) => {
         // Построение сводки для ИИ
         let recentTradesStr = '';
         if (trades.length > 0) {
-            recentTradesStr = trades.slice(0, 20).map((t: any) => 
+            recentTradesStr = trades.slice(0, 20).map((t) => 
                 `[${new Date(t.timestamp).toISOString()}] ${t.type} ${t.qty} @ ${t.price} (Amnt: ${t.amount})`
             ).join('\n');
         }
@@ -73,22 +102,28 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
             throw createError({ statusCode: 502, statusMessage: 'Ollama API error' });
         }
 
-        const ollamaData = await ollamaResponse.json();
+        const ollamaData = await ollamaResponse.json() as OllamaResponse;
         const contentMessage = ollamaData.message?.content || '{}';
 
-        let parsedData;
+        let parsedData: ParsedHistoryAnalysis;
         try {
-            const cleanContent = contentMessage.replace(/\`\`\`json/gi, '').replace(/\`\`\`/g, '').trim();
-            parsedData = JSON.parse(cleanContent);
+            const cleanContent = contentMessage.replace(/```json/gi, '').replace(/```/g, '').trim();
+            const rawParsed = JSON.parse(cleanContent) as Partial<ParsedHistoryAnalysis>;
             
-            if (!parsedData || typeof parsedData !== 'object' || !parsedData.rules) {
-                 parsedData = { 
-                     summary: "AI response format was invalid.", 
-                     insight: "Could not parse insight.", 
-                     rules: ["Follow strict risk management."] 
-                 };
+            if (
+                typeof rawParsed.summary === 'string'
+                && typeof rawParsed.insight === 'string'
+                && Array.isArray(rawParsed.rules)
+            ) {
+                parsedData = {
+                    summary: rawParsed.summary,
+                    insight: rawParsed.insight,
+                    rules: rawParsed.rules.filter(rule => typeof rule === 'string'),
+                };
+            } else {
+                 parsedData = fallbackAnalysis;
             }
-        } catch (e) {
+        } catch {
             console.error('Failed to parse JSON from AI model:', contentMessage);
             throw createError({ statusCode: 500, statusMessage: 'Invalid JSON from AI model' });
         }
@@ -98,11 +133,11 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
             analysis: parsedData
         };
 
-    } catch (e: any) {
+    } catch (e) {
         console.error('History Analysis Error:', e);
         throw createError({
             statusCode: 500,
-            statusMessage: e.message || 'Internal Server Error'
+            statusMessage: getErrorMessage(e, 'Internal Server Error')
         });
     }
 });

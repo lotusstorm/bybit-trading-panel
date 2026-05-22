@@ -39,6 +39,7 @@ export interface TradeData {
 
 export interface AIAnalysisSignal {
     action?: 'BUY' | 'SELL' | 'HOLD' | string;
+    confidence?: number;
     price?: number;
     takeProfit?: number;
     stopLoss?: number;

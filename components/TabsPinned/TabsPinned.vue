@@ -16,14 +16,14 @@
 </template>
 
 <script setup lang="ts">
-const props = defineProps<{
+defineProps<{
   pinned: string[],
   activePair: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'update:activePair', val: string): void,
-  (e: 'unpin', val: string): void
+  'update:activePair': [val: string],
+  unpin: [val: string]
 }>()
 
 const unpin = (pair: string) => {

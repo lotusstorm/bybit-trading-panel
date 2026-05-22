@@ -39,6 +39,19 @@ const auth = useAuthStore()
 const loginPassword = ref('')
 const loginError = ref('')
 
+const getStatusMessage = (error: unknown) => {
+  if (
+    typeof error === 'object'
+    && error !== null
+    && 'statusMessage' in error
+    && typeof error.statusMessage === 'string'
+  ) {
+    return error.statusMessage
+  }
+
+  return 'Login failed'
+}
+
 const handleLogin = async () => {
   try {
     const res = await useApiFetch<{ token: string }>('/api/auth/login', {
@@ -47,8 +60,8 @@ const handleLogin = async () => {
     })
     auth.setToken(res.token)
     loginError.value = ''
-  } catch (e: any) {
-    loginError.value = e.statusMessage || 'Login failed'
+  } catch (e) {
+    loginError.value = getStatusMessage(e)
   }
 }
 </script>
