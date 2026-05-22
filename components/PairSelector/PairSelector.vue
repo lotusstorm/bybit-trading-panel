@@ -1,31 +1,38 @@
 <template>
   <div class="relative w-[140px]">
     <!-- Trigger -->
-    <button @click="isOpen = !isOpen"
-      class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1 rounded-[6px] hover:bg-bg-surface transition-all text-sm font-medium group"
-      type="button">
+    <button
+class="w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-3 py-1 rounded-[6px] hover:bg-bg-surface transition-all text-sm font-medium group"
+      type="button"
+      @click="isOpen = !isOpen">
       <span class="text-text-primary group-hover:text-white transition-colors">{{ activePair }}</span>
-      <LucideChevronDown class="w-4 h-4 text-text-dim group-hover:text-text-dim transition-all"
+      <LucideChevronDown
+class="w-4 h-4 text-text-dim group-hover:text-text-dim transition-all"
         :class="{ 'rotate-180': isOpen }" />
     </button>
 
     <!-- Dropdown -->
-    <div v-if="isOpen"
+    <div
+v-if="isOpen"
       class="absolute top-full left-0 mt-1.5 w-full bg-bg-surface border border-border-subtle rounded-[6px] z-50 overflow-hidden">
       <div class="p-2 border-b border-border-subtle flex items-center bg-white/[0.02]">
         <LucideSearch class="w-3.5 h-3.5 text-text-dim mr-2" />
-        <input v-model="search" type="text" placeholder="Search..."
-          class="bg-transparent w-full outline-none text-xs text-text-primary placeholder:text-text-dim" />
+        <input
+v-model="search" type="text" placeholder="Search..."
+          class="bg-transparent w-full outline-none text-xs text-text-primary placeholder:text-text-dim" >
       </div>
       <div class="max-h-48 overflow-y-auto">
-        <div v-for="pair in filteredPairs" :key="pair"
+        <div
+v-for="pair in filteredPairs" :key="pair"
           class="flex justify-between items-center px-3 py-2 hover:bg-white/[0.05] cursor-pointer text-[13px] group transition-colors">
-          <span @click="selectPair(pair)" class="flex-1 font-medium transition-colors"
-            :class="{ 'text-brand-green': pair === activePair, 'text-text-dim hover:text-text-primary': pair !== activePair }">
+          <span
+class="flex-1 font-medium transition-colors" :class="{ 'text-brand-green': pair === activePair, 'text-text-dim hover:text-text-primary': pair !== activePair }"
+            @click="selectPair(pair)">
             {{ pair }}
           </span>
-          <button @click.stop="togglePin(pair)" class="outline-none p-1 rounded-full hover:bg-white/5 transition-all"
-            :class="isPinned(pair) ? 'text-brand-green' : 'text-text-dim group-hover:text-text-dim'">
+          <button
+class="outline-none p-1 rounded-full hover:bg-white/5 transition-all" :class="isPinned(pair) ? 'text-brand-green' : 'text-text-dim group-hover:text-text-dim'"
+            @click.stop="togglePin(pair)">
             <LucidePin class="w-3 h-3" />
           </button>
         </div>

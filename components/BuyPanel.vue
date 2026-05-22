@@ -2,17 +2,19 @@
     <div class="flex flex-col gap-2">
         <!-- Top Section: Virtual Orders -->
         <UICard :padding="false">
-            <VirtualOrders :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice" :activePair="activePair"
+            <VirtualOrders
+:avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice" :active-pair="activePair"
                 :instrument-rules="instrumentRules" />
         </UICard>
 
         <!-- Bottom Section: Real Active Buy Orders -->
         <UICard title="Active Buy Orders">
             <template #icon>
-                <div class="w-1.5 h-1.5 rounded-full bg-brand-green"></div>
+                <div class="w-1.5 h-1.5 rounded-full bg-brand-green"/>
             </template>
-            <OrdersList :orders="orders" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
-                :activeTab="OrderSide.BUY" :netCoins="netCoins" :activePair="activePair" :price="ticker.price"
+            <OrdersList
+:orders="orders" :avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice"
+                :active-tab="OrderSide.BUY" :net-coins="netCoins" :active-pair="activePair" :price="ticker.price"
                 :compact="true" :side="OrderSide.BUY" :instrument-rules="instrumentRules" />
         </UICard>
     </div>

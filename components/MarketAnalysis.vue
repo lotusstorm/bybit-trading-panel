@@ -2,10 +2,11 @@
     <UIStatBar class="flex justify-between gap-1.5 p-1.5!">
         <!-- Interval Selector -->
         <div class="flex shrink-0 self-stretch items-center">
-            <select :value="market.klineInterval"
-                @change="e => market.setKlineInterval((e.target as HTMLSelectElement).value)"
+            <select
+:value="market.klineInterval"
                 class="bg-bg-base border border-border-subtle text-text-primary text-[10px] font-bold rounded-[6px] px-0.5 py-1.5 outline-none cursor-pointer focus:border-brand-green transition-colors w-[50px]"
-                title="Выберите таймфрейм для анализа">
+                title="Выберите таймфрейм для анализа"
+                @change="e => market.setKlineInterval((e.target as HTMLSelectElement).value)">
                 <option value="15">15M</option>
                 <option value="30">30M</option>
                 <option value="60">1H</option>
@@ -17,20 +18,21 @@
             <!-- <UIStatItem label="Trend" :align="UI_ALIGN.LEFT" :value="trend" :valueClass="trendColor" /> -->
 
             <!-- RSI -->
-            <UIStatItem label="RSI (14)" :value="rsi.toFixed(1)" :valueClass="rsiColor" divider />
+            <UIStatItem label="RSI (14)" :value="rsi.toFixed(1)" :value-class="rsiColor" divider />
 
             <!-- ATR -->
-            <UIStatItem label="ATR" :value="atr.toFixed(2)" valueClass="text-text-primary" divider />
+            <UIStatItem label="ATR" :value="atr.toFixed(2)" value-class="text-text-primary" divider />
 
             <!-- EMA Spread -->
-            <UIStatItem label="EMA 20/50" :value="`${emaDistance.toFixed(2)}%`" valueClass="text-text-primary"
+            <UIStatItem
+label="EMA 20/50" :value="`${emaDistance.toFixed(2)}%`" value-class="text-text-primary"
                 divider />
 
             <!-- Resistance -->
-            <UIStatItem label="Resist" :value="resistanceLabel" valueClass="text-brand-red" divider />
+            <UIStatItem label="Resist" :value="resistanceLabel" value-class="text-brand-red" divider />
 
             <!-- Support -->
-            <UIStatItem label="Support" :value="supportLabel" valueClass="text-brand-green" divider />
+            <UIStatItem label="Support" :value="supportLabel" value-class="text-brand-green" divider />
         </div>
     </UIStatBar>
 </template>

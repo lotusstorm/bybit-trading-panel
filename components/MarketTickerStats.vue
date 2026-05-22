@@ -1,19 +1,21 @@
 <template>
-    <UIStatBar gridClass="grid-cols-5">
+    <UIStatBar grid-class="grid-cols-5">
         <UIStatItem align="left" class="min-w-[80px]">
             <div class="flex flex-col">
-                <span class="font-sans text-[15px] font-bold tracking-tight"
+                <span
+class="font-sans text-[15px] font-bold tracking-tight"
                     :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
                     {{ ticker.price }}
                 </span>
                 <span class="text-[10px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
             </div>
         </UIStatItem>
-        <UIStatItem label="24h Change" divider :value="formattedChange"
-            :valueClass="priceIsUp ? 'text-brand-green' : 'text-brand-red'" />
-        <UIStatItem label="24h High" divider :value="ticker.high24h" valueClass="text-text-primary" />
-        <UIStatItem label="24h Low" divider :value="ticker.low24h" valueClass="text-text-primary" />
-        <UIStatItem label="BE: Price" divider :value="bePrice.toFixed(3)" valueClass="text-text-primary" />
+        <UIStatItem
+label="24h Change" divider :value="formattedChange"
+            :value-class="priceIsUp ? 'text-brand-green' : 'text-brand-red'" />
+        <UIStatItem label="24h High" divider :value="ticker.high24h" value-class="text-text-primary" />
+        <UIStatItem label="24h Low" divider :value="ticker.low24h" value-class="text-text-primary" />
+        <UIStatItem label="BE: Price" divider :value="bePrice.toFixed(3)" value-class="text-text-primary" />
     </UIStatBar>
 </template>
 

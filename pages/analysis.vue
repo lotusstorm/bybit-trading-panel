@@ -1,8 +1,9 @@
 <template>
   <div class="flex flex-col gap-2 h-[600px] pb-4 px-1" :class="{ 'opacity-50 pointer-events-none': globalLoading }">
     <!-- Shared Header -->
-    <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
-      @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" showBack>
+    <AppHeader
+v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinned-pairs="market.pinnedPairs"
+      show-back @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs">
       <template #icon>
         <LucideLineChart class="w-4 h-4 text-brand-blue" />
       </template>
@@ -31,12 +32,14 @@
 
       <template v-else>
         <!-- STATS ROW -->
-        <UIStatBar gridClass="grid-cols-3">
-          <UIStatItem label="Winrate" :value="`${winrate.toFixed(1)}%`"
-            :valueClass="winrate >= 50 ? 'text-brand-green' : 'text-brand-red'" />
-          <UIStatItem label="PnL" :value="`${totalProfit > 0 ? '+' : ''}${totalProfit.toFixed(2)}`"
-            :valueClass="totalProfit >= 0 ? 'text-brand-green' : 'text-brand-red'" divider />
-          <UIStatItem label="Prf. Factor" :value="profitFactor.toFixed(2)" valueClass="text-text-primary" divider />
+        <UIStatBar grid-class="grid-cols-3">
+          <UIStatItem
+label="Winrate" :value="`${winrate.toFixed(1)}%`"
+            :value-class="winrate >= 50 ? 'text-brand-green' : 'text-brand-red'" />
+          <UIStatItem
+label="PnL" :value="`${totalProfit > 0 ? '+' : ''}${totalProfit.toFixed(2)}`"
+            :value-class="totalProfit >= 0 ? 'text-brand-green' : 'text-brand-red'" divider />
+          <UIStatItem label="Prf. Factor" :value="profitFactor.toFixed(2)" value-class="text-text-primary" divider />
         </UIStatBar>
 
         <!-- EQUITY CHART -->
@@ -56,19 +59,21 @@
           </template>
 
           <template #extra>
-            <UIButton v-if="!aiAnalysis && !loadingAI" @click="askAI" :variant="UI_VARIANT.PRIMARY" :size="UI_SIZE.XS">
+            <UIButton v-if="!aiAnalysis && !loadingAI" :variant="UI_VARIANT.PRIMARY" :size="UI_SIZE.XS" @click="askAI">
               <template #icon>
                 <LucideSparkles class="w-3 h-3" />
               </template>
               Analyze
             </UIButton>
-            <div v-else-if="loadingAI"
+            <div
+v-else-if="loadingAI"
               class="flex items-center gap-1.5 text-brand-blue px-2.5 py-1 text-[10px] uppercase font-bold">
               <LucideLoader2 class="w-3 h-3 animate-spin" /> Thinking...
             </div>
           </template>
 
-          <div v-if="!aiAnalysis && !loadingAI"
+          <div
+v-if="!aiAnalysis && !loadingAI"
             class="mt-1 text-xs text-text-muted leading-relaxed bg-bg-base rounded-[8px] p-3 border border-border-subtle border-dashed w-full text-center flex flex-col items-center gap-2">
             <LucideBrain class="w-4 h-4 opacity-40" />
             Ask the local AI behavior models to review your trades and provide strategic adjustments.
@@ -88,7 +93,8 @@
             <div class="bg-bg-base rounded-[8px] p-2.5 border border-border-subtle">
               <h4 class="text-[9px] font-bold text-text-dim uppercase mb-2">Strict Rules to Follow:</h4>
               <ul class="flex flex-col gap-1.5">
-                <li v-for="(rule, idx) in aiAnalysis.rules" :key="idx"
+                <li
+v-for="(rule, idx) in aiAnalysis.rules" :key="idx"
                   class="text-[10px] text-text-primary flex items-start gap-2">
                   <LucideCheckCircle2 class="w-3.5 h-3.5 text-brand-green shrink-0 mt-0.5 opacity-80" />
                   <span class="leading-tight">{{ rule }}</span>

@@ -2,7 +2,7 @@
   <div class="flex flex-col" :class="[alignClass, { 'border-l border-border-subtle pl-1': divider }]">
     <div class="flex items-center justify-between w-full mb-1">
       <span v-if="label" class="text-[8px] uppercase font-bold text-text-dim tracking-widest">{{ label }}</span>
-      <slot name="extra"></slot>
+      <slot name="extra"/>
     </div>
     <div class="flex items-baseline gap-1">
       <slot name="prefix">
@@ -36,6 +36,12 @@ const props = withDefaults(defineProps<{
   divider?: boolean;
   align?: UIAlign;
 }>(), {
+  label: '',
+  value: '',
+  valueClass: '',
+  unit: '',
+  suffix: '',
+  prefix: '',
   align: UI_ALIGN.CENTER,
   divider: false
 });

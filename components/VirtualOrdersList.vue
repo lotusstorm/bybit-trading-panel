@@ -3,21 +3,23 @@
         <div class="flex items-center justify-between px-1 mb-2">
             <div class="flex items-center gap-2">
                 <span class="text-[10px] uppercase font-bold text-brand-green">Virtual Suggestions (Bot)</span>
-                <UIButton @click="askAI" :loading="isAnalyzing" :variant="UI_VARIANT.SUCCESS" :size="UI_SIZE.XS">
+                <UIButton :loading="isAnalyzing" :variant="UI_VARIANT.SUCCESS" :size="UI_SIZE.XS" @click="askAI">
                     Ask AI 🤖
                 </UIButton>
             </div>
             <span class="text-[9px] text-text-dim italic">Click to edit & create</span>
         </div>
 
-        <div v-if="aiReason"
+        <div
+v-if="aiReason"
             class="text-[10px] text-text-dim bg-bg-surface p-2.5 rounded-[8px] mb-2 border border-border-subtle">
             {{ aiReason }}
         </div>
 
         <!-- Order Rows -->
         <ul class="flex flex-col gap-[1px]">
-            <OrderItem v-for="order in virtualOrders" :key="order.id" :order="order"
+            <OrderItem
+v-for="order in virtualOrders" :key="order.id" :order="order"
                 :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"
                 :min-qty="instrumentRules?.minOrderQty" :validation-message="getOrderValidationMessage(order)"
                 :disable-fast-action="!order.price || !order.qty || isCreating || Boolean(getOrderValidationMessage(order))"
@@ -27,7 +29,8 @@
                     <span>CREATE</span>
                 </template>
                 <template #profit>
-                    <div class="text-[10px] font-medium font-sans truncate mr-1"
+                    <div
+class="text-[10px] font-medium font-sans truncate mr-1"
                         :class="getProfit(order).startsWith('+') ? 'text-brand-green' : 'text-brand-red'">
                         {{ getProfit(order) }}
                     </div>
@@ -35,7 +38,8 @@
             </OrderItem>
         </ul>
         <!-- Empty State / Placeholder if no suggestions -->
-        <div v-if="virtualOrders.length === 0"
+        <div
+v-if="virtualOrders.length === 0"
             class="py-4 border border-dashed border-border-subtle rounded flex items-center justify-center text-[10px] text-text-dim italic">
             Waiting for bot signals...
         </div>

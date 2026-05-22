@@ -2,17 +2,18 @@
   <div class="flex flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2 pb-6'">
     <!-- Actions Header -->
     <div class="flex justify-between items-center mb-2.5 gap-2">
-      <UIButton @click="showAll = !showAll" :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS">
+      <UIButton :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS" @click="showAll = !showAll">
         {{ showAll ? 'Show Matching' : 'Show All' }}
       </UIButton>
-      <UIButton @click="cancelAll" :variant="UI_VARIANT.DANGER" :size="UI_SIZE.XS">
+      <UIButton :variant="UI_VARIANT.DANGER" :size="UI_SIZE.XS" @click="cancelAll">
         Cancel All
       </UIButton>
     </div>
 
     <!-- Order Rows -->
     <ul class="flex flex-grow overflow-y-auto flex-col gap-[1px]">
-      <OrderItem v-for="order in filteredOrders" :key="order.id" :order="order"
+      <OrderItem
+v-for="order in filteredOrders" :key="order.id" :order="order"
         :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"
         :min-qty="instrumentRules?.minOrderQty" :validation-message="getOrderValidationMessage(order)"
         :disable-fast-action="Boolean(getOrderValidationMessage(order))" @cancel-order="cancelOrder"
@@ -25,19 +26,22 @@
           </span>
         </template>
         <template #profit>
-          <div class="text-[10px] font-medium font-sans truncate mr-1"
+          <div
+class="text-[10px] font-medium font-sans truncate mr-1"
             :class="getEstProfit(order).startsWith('+') ? 'text-brand-green' : 'text-brand-red'">
             {{ getEstProfit(order) }}
           </div>
         </template>
         <template #actions>
           <template v-if="isDirty(order)">
-            <button @click="cancelEdit(order, originalOrder, true)"
-              class="text-text-dim hover:text-text-primary text-[9px] font-bold uppercase transition-colors">
+            <button
+class="text-text-dim hover:text-text-primary text-[9px] font-bold uppercase transition-colors"
+              @click="cancelEdit(order, originalOrder, true)">
               ESC
             </button>
-            <button :disabled="Boolean(getOrderValidationMessage(order))" @click="saveOrder(order)"
-              class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors">
+            <button
+:disabled="Boolean(getOrderValidationMessage(order))" class="text-brand-green hover:text-white text-[9px] font-bold uppercase transition-colors"
+              @click="saveOrder(order)">
               SAVE
             </button>
           </template>
@@ -45,7 +49,8 @@
       </OrderItem>
     </ul>
     <!-- Empty State -->
-    <div v-if="filteredOrders.length === 0"
+    <div
+v-if="filteredOrders.length === 0"
       class="py-2 text-center text-[9px] text-text-dim italic bg-bg-base/10 rounded border border-dashed border-border-subtle">
       No {{ showAll ? '' : 'matching' }} {{ props.side ? props.side.toLowerCase() : 'active' }} orders
     </div>
@@ -61,13 +66,13 @@ import type { InstrumentRules, OrderData } from '~/types';
 import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 const props = withDefaults(defineProps<{
-  orders: Array<OrderData>,
-  avgBuyPrice: number,
-  avgSellPrice: number,
+  orders?: Array<OrderData>,
+  avgBuyPrice?: number,
+  avgSellPrice?: number,
   activeTab: OrderSide,
-  netCoins: number,
-  activePair: string,
-  price: number,
+  netCoins?: number,
+  activePair?: string,
+  price?: number,
   compact?: boolean,
   side?: OrderSide,
   instrumentRules?: InstrumentRules
@@ -79,6 +84,7 @@ const props = withDefaults(defineProps<{
   activePair: '',
   price: 0,
   compact: false,
+  side: undefined,
   instrumentRules: undefined
 })
 

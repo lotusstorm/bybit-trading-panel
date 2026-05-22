@@ -1,14 +1,16 @@
 <template>
   <div class="flex items-center gap-2 overflow-x-auto scrollbar-hide no-scrollbar">
-    <div v-for="pair in pinned" :key="pair"
+    <div
+v-for="pair in pinned" :key="pair"
       class="flex items-center border border-border-subtle rounded-full px-3 py-1.5 text-[11px] font-medium whitespace-nowrap group transition-all"
       :class="pair === activePair ? 'bg-bg-base' : 'bg-bg-surface'">
-      <span class="cursor-pointer mr-2 transition-colors"
+      <span
+class="cursor-pointer mr-2 transition-colors"
         :class="pair === activePair ? 'text-text-primary' : 'text-text-dim group-hover:text-text-primary'"
         @click="emit('update:activePair', pair)">
         {{ pair }}
       </span>
-      <button @click.stop="unpin(pair)" class="outline-none opacity-0 group-hover:opacity-100 transition-opacity">
+      <button class="outline-none opacity-0 group-hover:opacity-100 transition-opacity" @click.stop="unpin(pair)">
         <LucideX class="w-3 h-3 text-text-dim hover:text-brand-red transition-colors" />
       </button>
     </div>

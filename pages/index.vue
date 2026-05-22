@@ -2,20 +2,23 @@
   <div class="flex flex-col gap-2 relative h-full">
     <UICard :padding="false">
       <div class="flex bg-bg-surface p-1 rounded-[12px]">
-        <UIButton @click="activeTab = OrderSide.BUY"
-          :variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST" :size="UI_SIZE.SM"
-          class="flex-1">
+        <UIButton
+:variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
+          :size="UI_SIZE.SM" class="flex-1"
+          @click="activeTab = OrderSide.BUY">
           Buy
         </UIButton>
-        <UIButton @click="activeTab = OrderSide.SELL"
-          :variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST" :size="UI_SIZE.SM"
-          class="flex-1">
+        <UIButton
+:variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST"
+          :size="UI_SIZE.SM" class="flex-1"
+          @click="activeTab = OrderSide.SELL">
           Sell
         </UIButton>
       </div>
     </UICard>
     <!-- Shared Header -->
-    <AppHeader v-model:activePair="activePair" v-model:activeFilter="activeTimeFilter" :pinnedPairs="market.pinnedPairs"
+    <AppHeader
+v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinned-pairs="market.pinnedPairs"
       @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" />
 
     <!-- Dynamic Panels -->
@@ -23,19 +26,23 @@
       <!-- <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" /> -->
 
-      <MarketTickerStats :ticker="market.currentTicker" :bePrice="bePrice" />
+      <MarketTickerStats :ticker="market.currentTicker" :be-price="bePrice" />
 
-      <MarketAnalysis :rsi="rsi" :ema20="ema20" :ema50="ema50" :atr="atr" :levels="levels"
-        :currentPrice="currentPrice" />
+      <MarketAnalysis
+:rsi="rsi" :ema20="ema20" :ema50="ema50" :atr="atr" :levels="levels"
+        :current-price="currentPrice" />
 
-      <TradeStats :buyStats="buyStat" :sellStats="sellStat" :realizedProfit="totalProfit"
-        :potentialProfit="potentialProfit" />
+      <TradeStats
+:buy-stats="buyStat" :sell-stats="sellStat" :realized-profit="totalProfit"
+        :potential-profit="potentialProfit" />
 
-      <BuyPanel v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
-        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins" :avgBuyPrice="avgBuyPrice"
-        :avgSellPrice="avgSellPrice" :instrument-rules="market.activePairRules" />
-      <SellPanel v-else :ticker="market.currentTicker" :avgBuyPrice="avgBuyPrice" :avgSellPrice="avgSellPrice"
-        :orders="ordersStore.activeOrders" :activePair="activePair" :netCoins="netCoins"
+      <BuyPanel
+v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
+        :orders="ordersStore.activeOrders" :active-pair="activePair" :net-coins="netCoins" :avg-buy-price="avgBuyPrice"
+        :avg-sell-price="avgSellPrice" :instrument-rules="market.activePairRules" />
+      <SellPanel
+v-else :ticker="market.currentTicker" :avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice"
+        :orders="ordersStore.activeOrders" :active-pair="activePair" :net-coins="netCoins"
         :instrument-rules="market.activePairRules" />
     </main>
   </div>

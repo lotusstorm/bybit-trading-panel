@@ -30,14 +30,16 @@
 
     <!-- Кнопка BUY / SELL -->
     <div class="flex flex-col gap-1 mx-2">
-      <button @click="emit('update:activeTab', OrderSide.BUY)"
-        class="px-2.5 py-[1px] rounded-[3px] text-[10px] font-bold uppercase transition-all bg-brand-green text-white border border-transparent opacity-90"
-        :class="{ 'ring-1 ring-white/80': activeTab === OrderSide.BUY }">
+      <button
+class="px-2.5 py-[1px] rounded-[3px] text-[10px] font-bold uppercase transition-all bg-brand-green text-white border border-transparent opacity-90"
+        :class="{ 'ring-1 ring-white/80': activeTab === OrderSide.BUY }"
+        @click="emit('update:activeTab', OrderSide.BUY)">
         Buy
       </button>
-      <button @click="emit('update:activeTab', OrderSide.SELL)"
-        class="px-2.5 py-[1px] rounded-[3px] text-[10px] font-bold uppercase transition-all bg-brand-red text-white border border-transparent opacity-90"
-        :class="{ 'ring-1 ring-white/80': activeTab === OrderSide.SELL }">
+      <button
+class="px-2.5 py-[1px] rounded-[3px] text-[10px] font-bold uppercase transition-all bg-brand-red text-white border border-transparent opacity-90"
+        :class="{ 'ring-1 ring-white/80': activeTab === OrderSide.SELL }"
+        @click="emit('update:activeTab', OrderSide.SELL)">
         Sell
       </button>
     </div>

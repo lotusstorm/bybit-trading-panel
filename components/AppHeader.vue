@@ -2,26 +2,30 @@
   <header class="flex flex-col gap-2 z-50">
     <div class="flex justify-between items-center gap-2 h-9">
       <div class="flex items-center gap-2">
-        <UIButton v-if="showBack" @click="router.push('/')" :size="UI_SIZE.SM" :variant="UI_VARIANT.SECONDARY"
-          title="Back to Trade">
+        <UIButton
+v-if="showBack" :size="UI_SIZE.SM" :variant="UI_VARIANT.SECONDARY" title="Back to Trade"
+          @click="router.push('/')">
           <template #icon>
             <LucideArrowLeft class="w-4 h-4" />
           </template>
         </UIButton>
-        <UIButton v-else @click="router.push('/analysis')" :size="UI_SIZE.SM" :variant="UI_VARIANT.SECONDARY"
-          title="History Analysis">
+        <UIButton
+v-else :size="UI_SIZE.SM" :variant="UI_VARIANT.SECONDARY" title="History Analysis"
+          @click="router.push('/analysis')">
           <template #icon>
             <LucideLineChart class="w-4 h-4" />
           </template>
         </UIButton>
       </div>
-      <PairSelector :activePair="activePair" @update:activePair="$emit('update:activePair', $event)"
-        :pinnedPairs="pinnedPairs" @update:pinned-pairs="$emit('update:pinnedPairs', $event)" />
-      <TimeFilters :activeFilter="activeFilter" @update:activeFilter="$emit('update:activeFilter', $event)" />
+      <PairSelector
+:active-pair="activePair" :pinned-pairs="pinnedPairs"
+        @update:active-pair="$emit('update:activePair', $event)" @update:pinned-pairs="$emit('update:pinnedPairs', $event)" />
+      <TimeFilters :active-filter="activeFilter" @update:active-filter="$emit('update:activeFilter', $event)" />
     </div>
 
     <!-- Pinned Pairs -->
-    <TabsPinned :pinned="pinnedPairs" :activePair="activePair" @update:activePair="$emit('update:activePair', $event)"
+    <TabsPinned
+:pinned="pinnedPairs" :active-pair="activePair" @update:active-pair="$emit('update:activePair', $event)"
       @unpin="$emit('unpin', $event)" />
   </header>
 </template>

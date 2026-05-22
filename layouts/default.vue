@@ -3,7 +3,8 @@
     class="w-[400px] min-h-[600px] bg-bg-base text-text-primary px-2 py-2 font-sans select-none border border-border-subtle overflow-x-hidden flex flex-col gap-2 relative">
 
     <!-- Login Overlay -->
-    <div v-if="!auth.isAuthenticated"
+    <div
+v-if="!auth.isAuthenticated"
       class="absolute inset-0 z-[100] bg-bg-base flex flex-col items-center justify-center p-8">
       <div class="w-full max-w-[280px] bg-bg-surface border border-border-subtle p-8 rounded-[12px] glass-border">
         <div class="flex flex-col items-center mb-6">
@@ -14,11 +15,13 @@
           <p class="text-xs text-text-dim text-center mt-1">Authorized access only</p>
         </div>
 
-        <input v-model="loginPassword" type="password" placeholder="Master Password" @keyup.enter="handleLogin"
-          class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50" />
+        <input
+v-model="loginPassword" type="password" placeholder="Master Password" class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50"
+          @keyup.enter="handleLogin" >
 
-        <button @click="handleLogin"
-          class="w-full bg-brand-green hover:bg-brand-green text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98]">
+        <button
+class="w-full bg-brand-green hover:bg-brand-green text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98]"
+          @click="handleLogin">
           Unlock Terminal
         </button>
         <p v-if="loginError" class="mt-4 text-[11px] text-brand-red text-center font-medium">{{ loginError }}</p>

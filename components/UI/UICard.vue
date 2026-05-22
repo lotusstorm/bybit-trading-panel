@@ -1,5 +1,6 @@
 <template>
-  <div class="bg-bg-surface border border-border-subtle rounded-[12px] overflow-hidden"
+  <div
+class="bg-bg-surface border border-border-subtle rounded-[12px] overflow-hidden"
     :class="[padding ? 'p-1.5' : '']">
     <div v-if="$slots.header || title" class="flex items-center justify-between mb-3">
       <slot name="header">
@@ -19,6 +20,7 @@ withDefaults(defineProps<{
   title?: string;
   padding?: boolean;
 }>(), {
+  title: '',
   padding: true
 });
 </script>
