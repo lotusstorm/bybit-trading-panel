@@ -56,6 +56,12 @@
   }
 }
 
+html,
+body,
+#__nuxt {
+  min-height: 100dvh;
+}
+
 body {
   @apply bg-bg-base text-text-primary font-sans antialiased select-none;
   margin: 0;
@@ -89,4 +95,5 @@ body {
 #__nuxt {
   display: flex;
   justify-content: center;
+  align-items: stretch;
 }

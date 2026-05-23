@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-2 h-[600px] pb-4 px-1" :class="{ 'opacity-50 pointer-events-none': globalLoading }">
+  <div class="flex flex-col gap-2 h-full min-h-0 px-1" :class="{ 'opacity-50 pointer-events-none': globalLoading }">
     <!-- Shared Header -->
     <AppHeader
 v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinned-pairs="market.pinnedPairs"
@@ -9,7 +9,7 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
       </template>
     </AppHeader>
 
-    <main class="flex-1 overflow-y-auto flex flex-col gap-2 custom-scrollbar pr-1">
+    <main class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 custom-scrollbar pr-1">
       <div v-if="loadingHistory" class="min-h-[160px] flex items-center justify-center">
         <UICard class="w-full flex flex-col items-center justify-center p-8">
           <LucideLoader2 class="w-6 h-6 animate-spin text-brand-blue mb-2" />
@@ -31,78 +31,251 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
       </div>
 
       <template v-else>
-        <!-- STATS ROW -->
-        <UIStatBar grid-class="grid-cols-3">
-          <UIStatItem
-label="Winrate" :value="`${winrate.toFixed(1)}%`"
-            :value-class="winrate >= 50 ? 'text-brand-green' : 'text-brand-red'" />
-          <UIStatItem
-label="PnL" :value="`${totalProfit > 0 ? '+' : ''}${totalProfit.toFixed(2)}`"
-            :value-class="totalProfit >= 0 ? 'text-brand-green' : 'text-brand-red'" divider />
-          <UIStatItem label="Prf. Factor" :value="profitFactor.toFixed(2)" value-class="text-text-primary" divider />
-        </UIStatBar>
-
-        <!-- EQUITY CHART -->
-        <UICard title="Equity Curve">
-          <template #icon>
-            <LucideTrendingUp class="w-3.5 h-3.5 text-brand-green" />
-          </template>
-          <div class="h-[120px] w-full mt-1">
-            <Line :data="chartData" :options="chartOptions" />
-          </div>
-        </UICard>
-
-        <!-- AI ADVISOR -->
-        <UICard title="AI Performance Review" :class="{ 'ring-1 ring-brand-blue/30': aiAnalysis }">
-          <template #icon>
-            <LucideBot class="w-3.5 h-3.5 text-brand-blue" />
-          </template>
-
-          <template #extra>
-            <UIButton v-if="!aiAnalysis && !loadingAI" :variant="UI_VARIANT.PRIMARY" :size="UI_SIZE.XS" @click="askAI">
+        <UICard :padding="false">
+          <div class="flex bg-bg-surface p-1 rounded-[12px]">
+            <UIButton
+:variant="analysisTab === 'performance' ? UI_VARIANT.PRIMARY : UI_VARIANT.GHOST"
+              :size="UI_SIZE.SM" class="flex-1" @click="analysisTab = 'performance'">
               <template #icon>
-                <LucideSparkles class="w-3 h-3" />
+                <LucideActivity class="w-3.5 h-3.5" />
               </template>
-              Analyze
+              Curve
             </UIButton>
-            <div
-v-else-if="loadingAI"
-              class="flex items-center gap-1.5 text-brand-blue px-2.5 py-1 text-[10px] uppercase font-bold">
-              <LucideLoader2 class="w-3 h-3 animate-spin" /> Thinking...
-            </div>
-          </template>
-
-          <div
-v-if="!aiAnalysis && !loadingAI"
-            class="mt-1 text-xs text-text-muted leading-relaxed bg-bg-base rounded-[8px] p-3 border border-border-subtle border-dashed w-full text-center flex flex-col items-center gap-2">
-            <LucideBrain class="w-4 h-4 opacity-40" />
-            Ask the local AI behavior models to review your trades and provide strategic adjustments.
-          </div>
-
-          <div v-if="aiAnalysis" class="flex flex-col gap-3">
-            <!-- Summary -->
-            <p class="text-[11px] text-text-primary leading-snug">{{ aiAnalysis.summary }}</p>
-
-            <!-- Insight -->
-            <div class="bg-brand-blue/10 border border-brand-blue/20 rounded-[8px] p-2.5 flex gap-2 items-start">
-              <LucideLightbulb class="w-3.5 h-3.5 text-brand-blue shrink-0 mt-0.5" />
-              <p class="text-[10px] text-text-primary leading-normal italic"> "{{ aiAnalysis.insight }}"</p>
-            </div>
-
-            <!-- Rules -->
-            <div class="bg-bg-base rounded-[8px] p-2.5 border border-border-subtle">
-              <h4 class="text-[9px] font-bold text-text-dim uppercase mb-2">Strict Rules to Follow:</h4>
-              <ul class="flex flex-col gap-1.5">
-                <li
-v-for="(rule, idx) in aiAnalysis.rules" :key="idx"
-                  class="text-[10px] text-text-primary flex items-start gap-2">
-                  <LucideCheckCircle2 class="w-3.5 h-3.5 text-brand-green shrink-0 mt-0.5 opacity-80" />
-                  <span class="leading-tight">{{ rule }}</span>
-                </li>
-              </ul>
-            </div>
+            <UIButton
+:variant="analysisTab === 'basket' ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
+              :size="UI_SIZE.SM" class="flex-1" @click="analysisTab = 'basket'">
+              <template #icon>
+                <LucideBoxes class="w-3.5 h-3.5" />
+              </template>
+              Basket
+            </UIButton>
           </div>
         </UICard>
+
+        <template v-if="analysisTab === 'performance'">
+          <!-- STATS ROW -->
+          <UIStatBar grid-class="grid-cols-3">
+            <UIStatItem
+label="Winrate" :value="`${winrate.toFixed(1)}%`"
+              :value-class="winrate >= 50 ? 'text-brand-green' : 'text-brand-red'" />
+            <UIStatItem
+label="PnL" :value="`${totalProfit > 0 ? '+' : ''}${totalProfit.toFixed(2)}`"
+              :value-class="totalProfit >= 0 ? 'text-brand-green' : 'text-brand-red'" divider />
+            <UIStatItem label="Prf. Factor" :value="profitFactor.toFixed(2)" value-class="text-text-primary" divider />
+          </UIStatBar>
+
+          <!-- EQUITY CHART -->
+          <UICard title="Equity Curve">
+            <template #icon>
+              <LucideTrendingUp class="w-3.5 h-3.5 text-brand-green" />
+            </template>
+            <div class="h-[120px] w-full mt-1">
+              <Line :data="chartData" :options="chartOptions" />
+            </div>
+          </UICard>
+
+          <!-- AI ADVISOR -->
+          <UICard title="AI Performance Review" :class="{ 'ring-1 ring-brand-blue/30': aiAnalysis }">
+            <template #icon>
+              <LucideBot class="w-3.5 h-3.5 text-brand-blue" />
+            </template>
+
+            <template #extra>
+              <UIButton v-if="!aiAnalysis && !loadingAI" :variant="UI_VARIANT.PRIMARY" :size="UI_SIZE.XS" @click="askAI">
+                <template #icon>
+                  <LucideSparkles class="w-3 h-3" />
+                </template>
+                Analyze
+              </UIButton>
+              <div
+v-else-if="loadingAI"
+                class="flex items-center gap-1.5 text-brand-blue px-2.5 py-1 text-[10px] uppercase font-bold">
+                <LucideLoader2 class="w-3 h-3 animate-spin" /> Thinking...
+              </div>
+            </template>
+
+            <div
+v-if="!aiAnalysis && !loadingAI"
+              class="mt-1 text-xs text-text-muted leading-relaxed bg-bg-base rounded-[8px] p-3 border border-border-subtle border-dashed w-full text-center flex flex-col items-center gap-2">
+              <LucideBrain class="w-4 h-4 opacity-40" />
+              Ask the local AI behavior models to review your trades and provide strategic adjustments.
+            </div>
+
+            <div v-if="aiAnalysis" class="flex flex-col gap-3">
+              <!-- Summary -->
+              <p class="text-[11px] text-text-primary leading-snug">{{ aiAnalysis.summary }}</p>
+
+              <!-- Insight -->
+              <div class="bg-brand-blue/10 border border-brand-blue/20 rounded-[8px] p-2.5 flex gap-2 items-start">
+                <LucideLightbulb class="w-3.5 h-3.5 text-brand-blue shrink-0 mt-0.5" />
+                <p class="text-[10px] text-text-primary leading-normal italic"> "{{ aiAnalysis.insight }}"</p>
+              </div>
+
+              <!-- Rules -->
+              <div class="bg-bg-base rounded-[8px] p-2.5 border border-border-subtle">
+                <h4 class="text-[9px] font-bold text-text-dim uppercase mb-2">Strict Rules to Follow:</h4>
+                <ul class="flex flex-col gap-1.5">
+                  <li
+v-for="(rule, idx) in aiAnalysis.rules" :key="idx"
+                    class="text-[10px] text-text-primary flex items-start gap-2">
+                    <LucideCheckCircle2 class="w-3.5 h-3.5 text-brand-green shrink-0 mt-0.5 opacity-80" />
+                    <span class="leading-tight">{{ rule }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </UICard>
+        </template>
+
+        <template v-else>
+          <UIStatBar grid-class="grid-cols-3">
+            <UIStatItem
+label="Live Price" :value="formatPrice(effectiveCurrentPrice)"
+              :value-class="priceVsBreakEvenClass" class="cursor-help" :title="basketTooltips.currentPrice" />
+            <UIStatItem
+label="BE Price" :value="formatPrice(basket.cashBreakEvenPrice)"
+              value-class="text-text-primary" divider class="cursor-help" :title="basketTooltips.breakEven" />
+            <UIStatItem
+label="To BE" :value="signedPercent(basket.distanceToBreakEvenPct)"
+              :value-class="toneClass(basket.distanceToBreakEvenPct)" divider class="cursor-help"
+              :title="basketTooltips.distanceToBreakEven" />
+          </UIStatBar>
+
+          <UIStatBar grid-class="grid-cols-3">
+            <UIStatItem
+label="Basket PnL" :value="signedCurrency(basket.totalPnl)"
+              :value-class="toneClass(basket.totalPnl)" class="cursor-help" :title="basketTooltips.totalPnl" />
+            <UIStatItem
+label="Avg Open" :value="formatPrice(basket.avgOpenPrice)"
+              value-class="text-text-primary" divider class="cursor-help" :title="basketTooltips.avgOpen" />
+            <UIStatItem
+label="Open Cost" :value="formatCurrency(basket.remainingCostBasis)"
+              value-class="text-text-primary" divider class="cursor-help" :title="basketTooltips.openCost" />
+          </UIStatBar>
+
+          <UICard title="Grid Basket">
+            <template #icon>
+              <LucideBoxes class="w-3.5 h-3.5 text-brand-green" />
+            </template>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="metric-tile" :title="basketTooltips.realized">
+                <span class="metric-label">Realized</span>
+                <strong :class="toneClass(basket.realizedPnl)">{{ signedCurrency(basket.realizedPnl) }}</strong>
+                <small>{{ signedPercent(basket.realizedRoi) }}</small>
+              </div>
+              <div class="metric-tile" :title="basketTooltips.unrealized">
+                <span class="metric-label">Unrealized</span>
+                <strong :class="toneClass(basket.unrealizedPnl)">{{ signedCurrency(basket.unrealizedPnl) }}</strong>
+                <small>{{ formatQty(basket.openQty) }}</small>
+              </div>
+              <div class="metric-tile" :title="basketTooltips.returned">
+                <span class="metric-label">Returned</span>
+                <strong>{{ basket.returnedCapitalPct.toFixed(1) }}%</strong>
+                <small>{{ formatCurrency(basket.sellAmount) }}</small>
+              </div>
+              <div class="metric-tile" :title="basketTooltips.buckets">
+                <span class="metric-label">Buckets</span>
+                <strong>{{ basket.openBucketCount }}</strong>
+                <small>{{ basket.buyCount }} buys / {{ basket.sellCount }} sells</small>
+              </div>
+            </div>
+          </UICard>
+
+          <UICard title="Sell Delay">
+            <template #icon>
+              <LucideTimerReset class="w-3.5 h-3.5 text-brand-blue" />
+            </template>
+
+            <template #extra>
+              <UIButton
+                :size="UI_SIZE.XS" :variant="UI_VARIANT.GHOST" title="Reset local trailing high"
+                @click="resetSellDelayHigh">
+                <template #icon>
+                  <LucideRotateCcw class="w-3 h-3" />
+                </template>
+              </UIButton>
+            </template>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="metric-tile" :title="sellDelayTooltips.mode">
+                <span class="metric-label">Mode</span>
+                <strong :class="sellDelayModeClass">{{ sellDelayPlan.mode }}</strong>
+                <small>{{ sellDelayPlan.readyBucketCount }} ready buckets</small>
+              </div>
+              <div class="metric-tile" :title="sellDelayTooltips.trailStop">
+                <span class="metric-label">Trail Stop</span>
+                <strong>{{ formatPrice(sellDelayPlan.stopPrice) }}</strong>
+                <small>{{ SELL_DELAY_TRAIL_PCT }}% from high</small>
+              </div>
+              <div class="metric-tile" :title="sellDelayTooltips.highWater">
+                <span class="metric-label">High Water</span>
+                <strong>{{ formatPrice(sellDelayPlan.highWater) }}</strong>
+                <small>{{ priceSourceLabel }}</small>
+              </div>
+              <div class="metric-tile" :title="sellDelayTooltips.readyCost">
+                <span class="metric-label">Ready Cost</span>
+                <strong>{{ formatCurrency(sellDelayPlan.readyOpenCost) }}</strong>
+                <small>{{ formatQty(sellDelayPlan.readyQty) }}</small>
+              </div>
+            </div>
+          </UICard>
+
+          <UICard title="Buy Buckets">
+            <template #icon>
+              <LucideLayers3 class="w-3.5 h-3.5 text-brand-blue" />
+            </template>
+
+            <div class="flex flex-col divide-y divide-border-subtle">
+              <div
+v-for="bucket in visibleBuckets" :key="bucket.id"
+                class="py-2 first:pt-0 last:pb-0 flex flex-col gap-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="text-[11px] font-bold text-text-primary">{{ bucket.label }}</span>
+                    <span
+class="text-[8px] uppercase font-bold px-1.5 py-0.5 rounded border cursor-help"
+                      :title="bucketStatusTooltip(bucket)"
+                      :class="bucketBadgeClass(bucket)">
+                      {{ bucketStatus(bucket) }}
+                    </span>
+                  </div>
+                  <span
+class="text-[11px] font-bold shrink-0 cursor-help" :class="toneClass(bucket.totalPnl)"
+                    :title="bucketTotalTooltip(bucket)">
+                    {{ signedCurrency(bucket.totalPnl) }}
+                  </span>
+                </div>
+
+                <div class="h-1.5 bg-bg-base rounded-full overflow-hidden cursor-help" :title="bucketBarTooltip(bucket)">
+                  <div
+class="h-full transition-all"
+                    :class="bucket.totalPnl >= 0 ? 'bg-brand-green' : 'bg-brand-red'"
+                    :style="{ width: bucketBarWidth(bucket) }" />
+                </div>
+
+                <div class="grid grid-cols-4 gap-1.5 text-[9px]">
+                  <div class="bucket-cell" :title="bucketCellTooltip(bucket, 'buy')">
+                    <span>Buy</span>
+                    <strong>{{ formatCurrency(bucket.buyCost) }}</strong>
+                  </div>
+                  <div class="bucket-cell" :title="bucketCellTooltip(bucket, 'open')">
+                    <span>Open</span>
+                    <strong>{{ formatCurrency(bucket.openCostBasis) }}</strong>
+                  </div>
+                  <div class="bucket-cell" :title="bucketCellTooltip(bucket, 'breakEven')">
+                    <span>BE</span>
+                    <strong>{{ formatPrice(bucket.breakEvenPrice) }}</strong>
+                  </div>
+                  <div class="bucket-cell" :title="bucketCellTooltip(bucket, 'age')">
+                    <span>Age</span>
+                    <strong>{{ bucket.oldestOpenAgeDays }}d</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </UICard>
+        </template>
       </template>
     </main>
   </div>
@@ -113,11 +286,14 @@ import { ref, computed, onMounted, watch } from 'vue';
 // Chart JS imports
 import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler } from 'chart.js';
 import { Line } from 'vue-chartjs';
+import { useLocalStorage } from '@vueuse/core';
 
 import { useTradingProvider } from '~/services/api';
 import { useAuthStore } from '~/stores/auth';
 import { useMarketStore } from '~/stores/market';
+import { useBybitWS } from '~/composables/useBybitWS';
 import { calculateStats } from '~/utils/statsCalculator';
+import { calculateGridBasket, type GridBasketBucket } from '~/utils/gridBasketCalculator';
 import { OrderSide } from '~/utils/constants';
 import type { TradeData, StatData } from '~/types';
 import { UI_VARIANT, UI_SIZE } from '~/types/ui';
@@ -135,6 +311,8 @@ interface AIHistoryResponse {
   analysis?: AIHistoryAnalysis;
 }
 
+const SELL_DELAY_TRAIL_PCT = 2;
+
 const getStatusMessage = (error: unknown, fallback: string) => {
   if (
     typeof error === 'object'
@@ -151,6 +329,7 @@ const getStatusMessage = (error: unknown, fallback: string) => {
 const auth = useAuthStore();
 const market = useMarketStore();
 const provider = useTradingProvider();
+const { publicStatus } = useBybitWS();
 
 const globalLoading = ref(false);
 const loadingHistory = ref(false);
@@ -160,6 +339,8 @@ const error = ref('');
 const trades = ref<TradeData[]>([]);
 const stats = ref<StatData[]>([]);
 const aiAnalysis = ref<AIHistoryAnalysis | null>(null);
+const analysisTab = ref<'performance' | 'basket'>('performance');
+const sellDelayHighs = useLocalStorage<Record<string, number>>('grid_sell_delay_highs', {});
 
 const activeTimeFilter = computed({
   get: () => market.activeTimeFilter,
@@ -170,6 +351,210 @@ const activePair = computed({
   get: () => market.activePair,
   set: (val) => market.setActivePair(val)
 });
+
+const effectiveCurrentPrice = computed(() => {
+  if (market.currentTicker.price > 0) return market.currentTicker.price;
+  return [...trades.value].sort((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0;
+});
+
+const basket = computed(() => calculateGridBasket(trades.value, effectiveCurrentPrice.value));
+
+const isTickerLive = computed(() => publicStatus.value === 'OPEN' && market.currentTicker.price > 0);
+const priceSourceLabel = computed(() => isTickerLive.value ? 'Live ticker' : 'Last trade');
+const priceVsBreakEvenClass = computed(() => {
+  if (basket.value.cashBreakEvenPrice <= 0) return 'text-text-primary';
+  return effectiveCurrentPrice.value >= basket.value.cashBreakEvenPrice ? 'text-brand-green' : 'text-brand-red';
+});
+
+const visibleBuckets = computed(() => {
+  return basket.value.buckets.filter((bucket) => {
+    return bucket.openQty > 0 || Math.abs(bucket.totalPnl) > 0.01;
+  });
+});
+
+const getStepDecimals = (step?: string) => {
+  const normalized = step?.trim();
+  if (!normalized) return 2;
+
+  if (normalized.toLowerCase().includes('e-')) {
+    const exponent = Number(normalized.toLowerCase().split('e-')[1]);
+    return Number.isFinite(exponent) ? exponent : 2;
+  }
+
+  const [, decimalPart = ''] = normalized.split('.');
+  return decimalPart.replace(/0+$/, '').length;
+};
+
+const priceTickDecimals = computed(() => {
+  return Math.min(8, Math.max(2, getStepDecimals(market.activePairRules?.tickSize)));
+});
+
+const basketTooltips = {
+  currentPrice: 'Текущая цена из live ticker. Если WS еще не подключился, используется цена последней сделки в истории.',
+  totalPnl: 'Realized + Unrealized PnL по всей корзине сетки по текущей цене.',
+  breakEven: 'Цена выхода в ноль по оставшемуся объему: (все покупки - все продажи) / open qty.',
+  distanceToBreakEven: 'На сколько текущая цена выше или ниже BE Price.',
+  avgOpen: 'Средняя себестоимость открытого остатка корзины.',
+  openCost: 'Сколько USDT сейчас занято в открытом остатке.',
+  oldest: 'Возраст самого старого bucket, где еще есть открытый остаток.',
+  realized: 'PnL закрытой части корзины. Продажи распределяются по средней себестоимости.',
+  unrealized: 'Оценка PnL открытого остатка по текущей цене.',
+  returned: 'Доля общего buy cost, уже возвращенная продажами.',
+  buckets: 'Количество buckets с открытым остатком; ниже показаны buy buckets периода.'
+};
+
+const sellDelayTooltips = {
+  mode: 'Planner без авто-торговли: Wait если продавать нечего, Delay если держим рост, Sell Signal если цена ниже trail stop.',
+  trailStop: 'Условная цена выхода: максимум из локального trailing stop и среднего BE готовых buckets.',
+  highWater: 'Локальный максимум цены с момента наблюдения этой пары в панели. Нужен для trailing stop.',
+  readyCost: 'Себестоимость открытых buckets, которые уже READY/PAID и подходят для delayed sell.'
+};
+
+const formatCurrency = (value: number) => {
+  return `${value.toFixed(value >= 1000 ? 0 : 2)} USDT`;
+};
+
+const signedCurrency = (value: number) => {
+  const prefix = value > 0 ? '+' : '';
+  return `${prefix}${formatCurrency(value)}`;
+};
+
+const formatPrice = (value: number) => {
+  if (!Number.isFinite(value) || value < 0) return '-';
+  const decimals = Math.max(priceTickDecimals.value, value > 0 && value < 1 ? 4 : 2);
+  return value.toFixed(decimals);
+};
+
+const formatQty = (value: number) => {
+  if (value >= 100) return value.toFixed(2);
+  if (value >= 1) return value.toFixed(4);
+  return value.toFixed(6);
+};
+
+const signedPercent = (value: number) => {
+  const prefix = value > 0 ? '+' : '';
+  return `${prefix}${value.toFixed(1)}%`;
+};
+
+const toneClass = (value: number) => {
+  if (value > 0) return 'text-brand-green';
+  if (value < 0) return 'text-brand-red';
+  return 'text-text-primary';
+};
+
+const bucketStatus = (bucket: GridBasketBucket) => {
+  if (bucket.openQty <= 0) return 'Closed';
+  if (bucket.breakEvenPrice <= 0) return 'Paid';
+  if (isDustBucket(bucket)) return 'Dust';
+  if (bucket.breakEvenPrice > 0 && basket.value.currentPrice >= bucket.breakEvenPrice) return 'Ready';
+  return 'Avg';
+};
+
+const bucketBadgeClass = (bucket: GridBasketBucket) => {
+  const status = bucketStatus(bucket);
+
+  if (status === 'Closed') return 'border-border-subtle text-text-muted bg-bg-base';
+  if (status === 'Paid') return 'border-brand-green/30 text-brand-green bg-brand-green/10';
+  if (status === 'Ready') return 'border-brand-green/30 text-brand-green bg-brand-green/10';
+  if (status === 'Dust') return 'border-brand-red/30 text-brand-red bg-brand-red/10';
+  return 'border-brand-blue/30 text-brand-blue bg-brand-blue/10';
+};
+
+const bucketBarWidth = (bucket: GridBasketBucket) => {
+  const base = Math.max(bucket.buyCost, bucket.openCostBasis, Math.abs(bucket.totalPnl));
+  if (base <= 0) return '0%';
+
+  const pct = Math.min(100, Math.max(6, Math.abs(bucket.totalPnl) / base * 100));
+  return `${pct.toFixed(0)}%`;
+};
+
+const isDustBucket = (bucket: GridBasketBucket) => {
+  if (bucket.openQty <= 0 || bucket.openCostBasis <= 0) return false;
+  const minOrderAmount = market.activePairRules?.minOrderAmt ?? 5;
+  return bucket.openCostBasis < Math.max(1, minOrderAmount);
+};
+
+const sellDelayBuckets = computed(() => {
+  return visibleBuckets.value.filter((bucket) => {
+    if (bucket.openQty <= 0 || isDustBucket(bucket)) return false;
+    return bucket.breakEvenPrice <= 0 || effectiveCurrentPrice.value >= bucket.breakEvenPrice;
+  });
+});
+
+const sellDelayHighWater = computed(() => {
+  return sellDelayHighs.value[activePair.value] ?? effectiveCurrentPrice.value;
+});
+
+const sellDelayPlan = computed(() => {
+  const current = effectiveCurrentPrice.value;
+  const readyQty = sellDelayBuckets.value.reduce((sum, bucket) => sum + bucket.openQty, 0);
+  const readyOpenCost = sellDelayBuckets.value.reduce((sum, bucket) => sum + bucket.openCostBasis, 0);
+  const readyBucketCount = sellDelayBuckets.value.length;
+  const weightedBreakEven = readyQty > 0
+    ? sellDelayBuckets.value.reduce((sum, bucket) => sum + Math.max(0, bucket.breakEvenPrice) * bucket.openQty, 0) / readyQty
+    : 0;
+  const highWater = Math.max(sellDelayHighWater.value, current);
+  const trailingStop = highWater * (1 - SELL_DELAY_TRAIL_PCT / 100);
+  const stopPrice = readyBucketCount > 0 ? Math.max(trailingStop, weightedBreakEven) : 0;
+  const mode = readyBucketCount === 0
+    ? 'Wait'
+    : current > 0 && current <= stopPrice
+      ? 'Sell Signal'
+      : 'Delay';
+
+  return {
+    mode,
+    highWater,
+    readyQty,
+    readyOpenCost,
+    readyBucketCount,
+    stopPrice,
+    weightedBreakEven
+  };
+});
+
+const sellDelayModeClass = computed(() => {
+  if (sellDelayPlan.value.mode === 'Sell Signal') return 'text-brand-red';
+  if (sellDelayPlan.value.mode === 'Delay') return 'text-brand-green';
+  return 'text-text-primary';
+});
+
+const resetSellDelayHigh = () => {
+  sellDelayHighs.value = {
+    ...sellDelayHighs.value,
+    [activePair.value]: effectiveCurrentPrice.value
+  };
+};
+
+const bucketStatusTooltip = (bucket: GridBasketBucket) => {
+  const status = bucketStatus(bucket);
+
+  if (status === 'Closed') return 'Bucket полностью закрыт: открытого остатка нет.';
+  if (status === 'Paid') return 'Продажи уже вернули стоимость bucket; остаток можно считать оплаченным.';
+  if (status === 'Dust') return 'В bucket остался маленький хвост ниже минимального ордера; высокий BE лучше читать как остаточный долг bucket, а не как реальную цель продажи.';
+  if (status === 'Ready') return 'Текущая цена выше или равна BE этого bucket.';
+  return 'Bucket еще ниже BE: сетка усредняет открытую позицию.';
+};
+
+const bucketTotalTooltip = (bucket: GridBasketBucket) => {
+  return `Итог ${bucket.label}: realized + unrealized PnL по покупкам этого периода.`;
+};
+
+const bucketBarTooltip = (bucket: GridBasketBucket) => {
+  const sign = bucket.totalPnl >= 0 ? 'плюс' : 'минус';
+  return `Полоса показывает размер PnL bucket относительно его стоимости. Цвет: ${sign}.`;
+};
+
+const bucketCellTooltip = (
+  bucket: GridBasketBucket,
+  cell: 'buy' | 'open' | 'breakEven' | 'age'
+) => {
+  if (cell === 'buy') return `Сумма всех покупок, попавших в bucket ${bucket.label}.`;
+  if (cell === 'open') return 'Себестоимость объема, который еще открыт в этом bucket.';
+  if (cell === 'breakEven' && isDustBucket(bucket)) return 'BE раздут из-за маленького остатка: bucket уже почти закрыт, а прошлый минус распределен на tiny open qty.';
+  if (cell === 'breakEven') return 'Цена, при которой открытый остаток bucket выводит его в ноль.';
+  return 'Возраст bucket от первой покупки до текущего момента.';
+};
 
 // Calculate custom PnL stats from trades array
 const winrate = computed(() => {
@@ -344,6 +729,17 @@ const askAI = async () => {
 
 watch([() => market.activePair, activeTimeFilter], fetchHistory);
 
+watch([effectiveCurrentPrice, activePair], ([price, pair]) => {
+  if (!pair || price <= 0) return;
+  const currentHigh = sellDelayHighs.value[pair] ?? 0;
+  if (price <= currentHigh) return;
+
+  sellDelayHighs.value = {
+    ...sellDelayHighs.value,
+    [pair]: price
+  };
+}, { immediate: true });
+
 onMounted(() => {
   market.fetchAvailablePairs();
   if (auth.isAuthenticated) fetchHistory();
@@ -362,5 +758,71 @@ onMounted(() => {
 .custom-scrollbar::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.1);
   border-radius: 4px;
+}
+
+.metric-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  cursor: help;
+}
+
+.metric-label {
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.metric-tile strong {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metric-tile small {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 9px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bucket-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px 6px;
+  background: var(--color-bg-base);
+  border-radius: 6px;
+  cursor: help;
+}
+
+.bucket-cell span {
+  color: var(--color-text-muted);
+  font-weight: 700;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.bucket-cell strong {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-weight: 700;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
