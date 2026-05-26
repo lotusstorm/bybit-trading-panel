@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2 pb-6'">
+  <div class="flex min-h-0 flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2'" data-testid="orders-list">
     <!-- Actions Header -->
     <div class="flex justify-between items-center mb-2.5 gap-2">
       <UIButton :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS" @click="showAll = !showAll">
@@ -11,7 +11,11 @@
     </div>
 
     <!-- Order Rows -->
-    <ul class="flex flex-grow overflow-y-auto flex-col gap-[1px]">
+    <ul
+      class="flex min-h-0 flex-col gap-[1px] overflow-y-auto custom-scrollbar pr-1 pb-2"
+      :class="orderListClass"
+      data-testid="orders-scroll-list"
+    >
       <OrderItem
 v-for="order in filteredOrders" :key="order.id" :order="order"
         :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"
@@ -91,6 +95,12 @@ const props = withDefaults(defineProps<{
 const provider = useTradingProvider()
 const showAll = ref(false)
 const originalOrder = ref<OrderData | null>(null)
+
+const orderListClass = computed(() => (
+  props.compact
+    ? 'max-h-[min(260px,32dvh)]'
+    : 'max-h-[min(420px,48dvh)]'
+))
 
 const filteredOrders = computed(() => {
   // 1. Filter by side if provided, otherwise by activeTab

@@ -1,6 +1,7 @@
 import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
+import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import { useWebSocket } from '@vueuse/core'
 import { ref, watch } from 'vue'
 import { OrderSide } from '~/utils/constants'
@@ -42,6 +43,8 @@ interface OrderPayload {
     side: 'Buy' | 'Sell'
     price: string
     qty: string
+    avgPrice?: string
+    cumExecQty?: string
     orderStatus: string
     takeProfit?: string
     stopLoss?: string
@@ -51,6 +54,7 @@ export const useBybitWS = () => {
     const auth = useAuthStore()
     const market = useMarketStore()
     const orders = useOrdersStore()
+    const virtualOrders = useVirtualOrdersStore()
 
     const balanceUpdate = ref<{ coin: string, walletBalance: number } | null>(null)
     const orderUpdate = ref<OrderPayload | null>(null)
@@ -180,6 +184,17 @@ export const useBybitWS = () => {
                     // Only care about current active pair
                     const currentSymbol = market.activePair.replace('/', '')
                     if (o.symbol === currentSymbol) {
+                        if (o.side === 'Buy' && o.orderStatus === 'Filled') {
+                            const entryPrice = parseFloat(o.avgPrice || o.price)
+                            const qty = parseFloat(o.cumExecQty || o.qty)
+                            virtualOrders.createTrailingSellFromBuy(market.activePair, {
+                                sourceOrderId: o.orderId,
+                                entryPrice,
+                                qty,
+                                currentPrice: market.currentTicker.price,
+                            })
+                        }
+
                         if (['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)) {
                             orders.upsertOrder({
                                 id: o.orderId,

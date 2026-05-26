@@ -1,4 +1,4 @@
-import type { AIAnalysisResponse, ITradingProvider, StatData, OrderData, TradeData } from '~/types';
+import type { AIAnalysisResponse, ITradingProvider, MarketCandle, StatData, OrderData, TradeData } from '~/types';
 import type { OrderSide, TimeFilter } from '~/utils/constants';
 import { useAuthStore } from '~/stores/auth';
 
@@ -65,6 +65,14 @@ export class BybitProvider implements ITradingProvider {
     async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {
         const symbol = pair.replace('/', '');
         return await useApiFetch<TradeData[]>(`/api/bybit/history?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
+    }
+
+    async getMarketCandles(pair: string, timeFilter: TimeFilter, interval: string = '15'): Promise<MarketCandle[]> {
+        const symbol = pair.replace('/', '');
+        return await useApiFetch<MarketCandle[]>(
+            `/api/bybit/klines?symbol=${symbol}&timeFilter=${timeFilter}&interval=${interval}`,
+            { headers: this.headers }
+        );
     }
 
     async cancelAllOrders(pair: string): Promise<boolean> {

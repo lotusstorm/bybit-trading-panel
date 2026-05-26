@@ -1,4 +1,4 @@
-import type { AIAnalysisResponse, ITradingProvider, TickerData, StatData, OrderData, TradeData } from '~/types';
+import type { AIAnalysisResponse, ITradingProvider, MarketCandle, TickerData, StatData, OrderData, TradeData } from '~/types';
 import { OrderSide } from '~/utils/constants';
 import type { TimeFilter } from '~/utils/constants';
 import { calculateStats } from '~/utils/statsCalculator';
@@ -62,6 +62,24 @@ export class MockProvider implements ITradingProvider {
     async getTradeHistory(_pair: string, _timeFilter: TimeFilter): Promise<TradeData[]> {
         await new Promise(resolve => setTimeout(resolve, 100));
         return [...this.mockTrades];
+    }
+
+    async getMarketCandles(_pair: string, _timeFilter: TimeFilter, _interval: string = '15'): Promise<MarketCandle[]> {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const start = Date.now() - 1_200_000;
+
+        return Array.from({ length: 80 }, (_, index) => {
+            const close = 80 + Math.sin(index / 8) * 5 + index * 0.14;
+            return {
+                timestamp: start + index * 15 * 60_000,
+                open: close - 0.6,
+                high: close + 1.4,
+                low: close - 1.2,
+                close,
+                volume: 1000 + index * 10,
+                turnover: close * (1000 + index * 10)
+            };
+        });
     }
 
     async getOrders(_pair: string): Promise<OrderData[]> {

@@ -4,7 +4,7 @@
         <UICard :padding="false">
             <VirtualOrders
 :avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice" :active-pair="activePair"
-                :instrument-rules="instrumentRules" />
+                :instrument-rules="instrumentRules" :side-filter="OrderSide.BUY" :current-price="ticker.price" />
         </UICard>
 
         <!-- Bottom Section: Real Active Buy Orders -->

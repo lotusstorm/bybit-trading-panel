@@ -221,6 +221,184 @@ label="Open Cost" :value="formatCurrency(basket.remainingCostBasis)"
             </div>
           </UICard>
 
+          <UICard title="Strategy Backtest">
+            <template #icon>
+              <LucideGitCompare class="w-3.5 h-3.5 text-brand-blue" />
+            </template>
+
+            <template #extra>
+              <div class="flex items-center gap-1">
+                <label class="mini-control" title="Profit target that arms the virtual sell.">
+                  <span>TP</span>
+                  <input v-model.number="backtestProfitPct" type="number" min="0.5" max="20" step="0.5">
+                </label>
+                <label class="mini-control" title="Trailing distance after the target was reached.">
+                  <span>Trail</span>
+                  <input v-model.number="backtestTrailPct" type="number" min="0.5" max="20" step="0.5">
+                </label>
+                <label class="mini-control" title="Percent of each buy lot sold immediately at TP. The rest follows trailing.">
+                  <span>Split</span>
+                  <input v-model.number="splitFixedSellPct" type="number" min="0" max="100" step="5">
+                </label>
+              </div>
+            </template>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="metric-tile" :title="backtestTooltips.splitPnl">
+                <span class="metric-label">Split PnL</span>
+                <strong :class="toneClass(splitBacktest.totalPnl)">
+                  {{ signedCurrency(splitBacktest.totalPnl) }}
+                </strong>
+                <small>{{ splitFixedSellPct.toFixed(0) }}% TP / {{ (100 - splitFixedSellPct).toFixed(0) }}% trail</small>
+              </div>
+              <div class="metric-tile" :title="backtestTooltips.trailingPnl">
+                <span class="metric-label">Trail PnL</span>
+                <strong :class="toneClass(trailingBacktest.trailingTotalPnl)">
+                  {{ signedCurrency(trailingBacktest.trailingTotalPnl) }}
+                </strong>
+                <small>{{ trailingBacktest.trailingSignals }} sells / {{ trailingBacktest.trackingCount }} tracking</small>
+              </div>
+              <div class="metric-tile" :title="backtestTooltips.fixedPnl">
+                <span class="metric-label">Fixed TP</span>
+                <strong :class="toneClass(trailingBacktest.fixedTotalPnl)">
+                  {{ signedCurrency(trailingBacktest.fixedTotalPnl) }}
+                </strong>
+                <small>{{ trailingBacktest.fixedSignals }} target hits</small>
+              </div>
+              <div class="metric-tile" :title="backtestTooltips.delta">
+                <span class="metric-label">Delta</span>
+                <strong :class="toneClass(splitBacktest.deltaVsFixed)">
+                  {{ signedCurrency(splitBacktest.deltaVsFixed) }}
+                </strong>
+                <small>split vs fixed target</small>
+              </div>
+              <div class="metric-tile" :title="backtestTooltips.hold">
+                <span class="metric-label">Hold</span>
+                <strong>{{ splitBacktest.avgHoldDays.toFixed(0) }}d</strong>
+                <small>{{ formatQty(splitBacktest.openQty) }} open</small>
+              </div>
+            </div>
+
+            <div class="strategy-row mt-2" :title="backtestTooltips.best">
+              <div class="min-w-0">
+                <span class="metric-label">Best Split</span>
+                <strong :class="toneClass(bestSplitBacktest.totalPnl)">
+                  {{ signedCurrency(bestSplitBacktest.totalPnl) }}
+                </strong>
+              </div>
+              <small>{{ bestSplitBacktest.fixedSellPct }}% TP / +{{ bestSplitBacktest.profitPct }}% / -{{ bestSplitBacktest.trailPct }}%</small>
+            </div>
+
+            <div class="strategy-row mt-2" :title="backtestTooltips.source">
+              <div class="min-w-0">
+                <span class="metric-label">Market Path</span>
+                <strong>{{ isCandleBacktest ? 'Kline H/L' : 'Executions' }}</strong>
+              </div>
+              <small>{{ isCandleBacktest ? `${marketCandles.length} candles` : 'fallback mode' }}</small>
+            </div>
+          </UICard>
+
+          <UICard title="Risk Governor">
+            <template #icon>
+              <LucideShieldCheck class="w-3.5 h-3.5 text-brand-blue" />
+            </template>
+
+            <template #extra>
+              <div class="flex items-center gap-1">
+                <label class="mini-control" title="Target monthly realized pace for this pair.">
+                  <span>Goal</span>
+                  <input v-model.number="targetMonthlyPct" type="number" min="1" max="30" step="0.5">
+                </label>
+                <label class="mini-control" title="Maximum open cost as a share of loaded buy volume before adding buys becomes risky.">
+                  <span>Max</span>
+                  <input v-model.number="maxOpenExposurePct" type="number" min="10" max="100" step="5">
+                </label>
+              </div>
+            </template>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="metric-tile" :title="governorTooltips.state">
+                <span class="metric-label">State</span>
+                <strong :class="riskGovernor.stateClass">{{ riskGovernor.state }}</strong>
+                <small>{{ riskGovernor.reason }}</small>
+              </div>
+              <div class="metric-tile" :title="governorTooltips.pace">
+                <span class="metric-label">Monthly Pace</span>
+                <strong :class="toneClass(monthlyRealizedPacePct - targetMonthlyPct)">
+                  {{ signedPercent(monthlyRealizedPacePct) }}
+                </strong>
+                <small>goal {{ targetMonthlyPct.toFixed(1) }}%</small>
+              </div>
+              <div class="metric-tile" :title="governorTooltips.gap">
+                <span class="metric-label">Gap</span>
+                <strong :class="toneClass(goalGapPct * -1)">
+                  {{ goalGapPct <= 0 ? 'Ahead' : `${goalGapPct.toFixed(1)}%` }}
+                </strong>
+                <small>{{ formatCurrency(goalGapAmount) }}</small>
+              </div>
+              <div class="metric-tile" :title="governorTooltips.exposure">
+                <span class="metric-label">Open Load</span>
+                <strong :class="openExposurePct > maxOpenExposurePct ? 'text-brand-red' : 'text-text-primary'">
+                  {{ openExposurePct.toFixed(1) }}%
+                </strong>
+                <small>{{ formatCurrency(basket.remainingCostBasis) }}</small>
+              </div>
+            </div>
+
+            <div class="strategy-row mt-2" :title="governorTooltips.action">
+              <div class="min-w-0">
+                <span class="metric-label">Next Action</span>
+                <strong :class="riskGovernor.stateClass">{{ riskGovernor.action }}</strong>
+              </div>
+              <small>{{ riskGovernor.detail }}</small>
+            </div>
+          </UICard>
+
+          <UICard title="Bucket Ledger">
+            <template #icon>
+              <LucideBookOpenCheck class="w-3.5 h-3.5 text-brand-green" />
+            </template>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="metric-tile" :title="ledgerTooltips.mode">
+                <span class="metric-label">Mode</span>
+                <strong>FIFO</strong>
+                <small>source bucket</small>
+              </div>
+              <div class="metric-tile" :title="ledgerTooltips.recovered">
+                <span class="metric-label">Recovered</span>
+                <strong>{{ ledgerRecoveredCount }}</strong>
+                <small>{{ sourceLedger.sellCount }} sells mapped</small>
+              </div>
+              <div class="metric-tile" :title="ledgerTooltips.stuckCost">
+                <span class="metric-label">Stuck Cost</span>
+                <strong :class="ledgerStuckCost > 0 ? 'text-brand-red' : 'text-brand-green'">
+                  {{ formatCurrency(ledgerStuckCost) }}
+                </strong>
+                <small>{{ ledgerRiskBuckets.length }} risk buckets</small>
+              </div>
+              <div class="metric-tile" :title="ledgerTooltips.worst">
+                <span class="metric-label">Worst</span>
+                <strong :class="ledgerWorstBucket ? toneClass(ledgerWorstBucket.totalPnl) : 'text-text-primary'">
+                  {{ ledgerWorstBucket?.label ?? '-' }}
+                </strong>
+                <small>{{ ledgerWorstBucket ? signedCurrency(ledgerWorstBucket.totalPnl) : 'no risk' }}</small>
+              </div>
+            </div>
+
+            <div v-if="ledgerRiskBuckets.length > 0" class="mt-2 flex flex-col divide-y divide-border-subtle">
+              <div
+v-for="bucket in ledgerRiskBuckets" :key="bucket.id"
+                class="ledger-row" :title="ledgerBucketTooltip(bucket)">
+                <div class="min-w-0">
+                  <strong>{{ bucket.label }}</strong>
+                  <small>{{ bucket.oldestOpenAgeDays }}d / BE {{ formatPrice(bucket.breakEvenPrice) }}</small>
+                </div>
+                <span :class="toneClass(bucket.totalPnl)">{{ signedCurrency(bucket.totalPnl) }}</span>
+              </div>
+            </div>
+          </UICard>
+
           <UICard title="Buy Buckets">
             <template #icon>
               <LucideLayers3 class="w-3.5 h-3.5 text-brand-blue" />
@@ -293,9 +471,21 @@ import { useAuthStore } from '~/stores/auth';
 import { useMarketStore } from '~/stores/market';
 import { useBybitWS } from '~/composables/useBybitWS';
 import { calculateStats } from '~/utils/statsCalculator';
-import { calculateGridBasket, type GridBasketBucket } from '~/utils/gridBasketCalculator';
+import {
+  calculateGridBasket,
+  calculateSourceBucketLedger,
+  type GridBasketBucket
+} from '~/utils/gridBasketCalculator';
+import {
+  runTrailingSellBacktest,
+  runTrailingSellBacktestWithCandles,
+  runSplitSellBacktest,
+  runSplitSellBacktestWithCandles,
+  sweepSplitSellBacktests,
+  sweepSplitSellBacktestsWithCandles
+} from '~/utils/trailingBacktest';
 import { OrderSide } from '~/utils/constants';
-import type { TradeData, StatData } from '~/types';
+import type { MarketCandle, TradeData, StatData } from '~/types';
 import { UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
@@ -337,10 +527,19 @@ const loadingAI = ref(false);
 const error = ref('');
 
 const trades = ref<TradeData[]>([]);
+const marketCandles = ref<MarketCandle[]>([]);
 const stats = ref<StatData[]>([]);
 const aiAnalysis = ref<AIHistoryAnalysis | null>(null);
 const analysisTab = ref<'performance' | 'basket'>('performance');
 const sellDelayHighs = useLocalStorage<Record<string, number>>('grid_sell_delay_highs', {});
+const trailingBacktestSettings = useLocalStorage<Record<string, { profitPct: number; trailPct: number; splitFixedSellPct?: number }>>(
+  'grid_trailing_backtest_settings',
+  {}
+);
+const riskGovernorSettings = useLocalStorage<Record<string, { targetMonthlyPct: number; maxOpenExposurePct: number }>>(
+  'grid_risk_governor_settings',
+  {}
+);
 
 const activeTimeFilter = computed({
   get: () => market.activeTimeFilter,
@@ -358,6 +557,120 @@ const effectiveCurrentPrice = computed(() => {
 });
 
 const basket = computed(() => calculateGridBasket(trades.value, effectiveCurrentPrice.value));
+const sourceLedger = computed(() => calculateSourceBucketLedger(trades.value, effectiveCurrentPrice.value));
+
+const clampPct = (value: number, fallback: number) => {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(20, Math.max(0.5, value));
+};
+
+const activeBacktestSettings = computed(() => {
+  return trailingBacktestSettings.value[activePair.value] ?? { profitPct: 3, trailPct: 2, splitFixedSellPct: 50 };
+});
+
+const updateBacktestSettings = (patch: Partial<{ profitPct: number; trailPct: number; splitFixedSellPct: number }>) => {
+  const current = activeBacktestSettings.value;
+  trailingBacktestSettings.value = {
+    ...trailingBacktestSettings.value,
+    [activePair.value]: {
+      profitPct: clampPct(patch.profitPct ?? current.profitPct, 3),
+      trailPct: clampPct(patch.trailPct ?? current.trailPct, 2),
+      splitFixedSellPct: Math.min(100, Math.max(0, patch.splitFixedSellPct ?? current.splitFixedSellPct ?? 50))
+    }
+  };
+};
+
+const backtestProfitPct = computed({
+  get: () => clampPct(activeBacktestSettings.value.profitPct, 3),
+  set: (value) => updateBacktestSettings({ profitPct: value })
+});
+
+const backtestTrailPct = computed({
+  get: () => clampPct(activeBacktestSettings.value.trailPct, 2),
+  set: (value) => updateBacktestSettings({ trailPct: value })
+});
+
+const splitFixedSellPct = computed({
+  get: () => Math.min(100, Math.max(0, activeBacktestSettings.value.splitFixedSellPct ?? 50)),
+  set: (value) => updateBacktestSettings({ splitFixedSellPct: value })
+});
+
+const trailingBacktest = computed(() => {
+  if (marketCandles.value.length > 0) {
+    return runTrailingSellBacktestWithCandles(
+      trades.value,
+      marketCandles.value,
+      effectiveCurrentPrice.value,
+      backtestProfitPct.value,
+      backtestTrailPct.value
+    );
+  }
+
+  return runTrailingSellBacktest(
+    trades.value,
+    effectiveCurrentPrice.value,
+    backtestProfitPct.value,
+    backtestTrailPct.value
+  );
+});
+
+const isCandleBacktest = computed(() => marketCandles.value.length > 0);
+
+const splitBacktest = computed(() => {
+  if (marketCandles.value.length > 0) {
+    return runSplitSellBacktestWithCandles(
+      trades.value,
+      marketCandles.value,
+      effectiveCurrentPrice.value,
+      backtestProfitPct.value,
+      backtestTrailPct.value,
+      splitFixedSellPct.value
+    );
+  }
+
+  return runSplitSellBacktest(
+    trades.value,
+    effectiveCurrentPrice.value,
+    backtestProfitPct.value,
+    backtestTrailPct.value,
+    splitFixedSellPct.value
+  );
+});
+
+const splitBacktestSweep = computed(() => {
+  if (marketCandles.value.length > 0) {
+    return sweepSplitSellBacktestsWithCandles(trades.value, marketCandles.value, effectiveCurrentPrice.value);
+  }
+
+  return sweepSplitSellBacktests(trades.value, effectiveCurrentPrice.value);
+});
+
+const bestSplitBacktest = computed(() => splitBacktestSweep.value[0] ?? splitBacktest.value);
+
+const activeGovernorSettings = computed(() => {
+  return riskGovernorSettings.value[activePair.value] ?? { targetMonthlyPct: 10, maxOpenExposurePct: 65 };
+});
+
+const updateGovernorSettings = (patch: Partial<{ targetMonthlyPct: number; maxOpenExposurePct: number }>) => {
+  const current = activeGovernorSettings.value;
+  riskGovernorSettings.value = {
+    ...riskGovernorSettings.value,
+    [activePair.value]: {
+      targetMonthlyPct: Math.min(30, Math.max(1, patch.targetMonthlyPct ?? current.targetMonthlyPct)),
+      maxOpenExposurePct: Math.min(100, Math.max(10, patch.maxOpenExposurePct ?? current.maxOpenExposurePct))
+    }
+  };
+};
+
+const targetMonthlyPct = computed({
+  get: () => activeGovernorSettings.value.targetMonthlyPct,
+  set: (value) => updateGovernorSettings({ targetMonthlyPct: value })
+});
+
+const maxOpenExposurePct = computed({
+  get: () => activeGovernorSettings.value.maxOpenExposurePct,
+  set: (value) => updateGovernorSettings({ maxOpenExposurePct: value })
+});
 
 const isTickerLive = computed(() => publicStatus.value === 'OPEN' && market.currentTicker.price > 0);
 const priceSourceLabel = computed(() => isTickerLive.value ? 'Live ticker' : 'Last trade');
@@ -408,6 +721,31 @@ const sellDelayTooltips = {
   trailStop: 'Условная цена выхода: максимум из локального trailing stop и среднего BE готовых buckets.',
   highWater: 'Локальный максимум цены с момента наблюдения этой пары в панели. Нужен для trailing stop.',
   readyCost: 'Себестоимость открытых buckets, которые уже READY/PAID и подходят для delayed sell.'
+};
+
+const backtestTooltips = {
+  splitPnl: 'Гибрид: выбранный процент объема продается сразу на TP, остаток идет в trailing. Это снижает риск слишком раннего полного выхода.',
+  trailingPnl: 'Симуляция: каждый buy получает виртуальный sell, который активируется на TP и выходит по trailing откату. Если свечи загружены, используется high/low траектория рынка.',
+  fixedPnl: 'База сравнения: каждый buy продается по фиксированному TP. На свечах target считается достигнутым, если candle high дошел до TP.',
+  delta: 'Разница между гибридом Split TP + Trail и фиксированным TP на той же рыночной траектории.',
+  hold: 'Среднее время удержания trailing-части тех лотов, где гибридная стратегия дала sell signal.',
+  best: 'Лучший гибрид из локального перебора TP 2/3/4/5%, trail 1/1.5/2/3% и split 25/50/75%.',
+  source: 'Kline H/L значит, что расчет идет по свечам: входы реальные, а достижение TP/trail берется из high/low. Если свечи не загрузились, включается fallback по executions.'
+};
+
+const ledgerTooltips = {
+  mode: 'FIFO attribution: продажа возвращается в bucket самой старой открытой покупки, а не в текущий календарный период.',
+  recovered: 'Количество buy buckets, которые полностью закрыты и завершились плюсом по source-ledger расчету.',
+  stuckCost: 'Себестоимость открытых убыточных buckets, где капитал все еще застрял.',
+  worst: 'Самый слабый открытый bucket по total PnL: realized + unrealized.'
+};
+
+const governorTooltips = {
+  state: 'Buy OK/Caution/Freeze считается по открытой нагрузке, возрасту bucket, дистанции до BE и качеству trailing backtest.',
+  pace: 'Примерный месячный темп: realized ROI по закрытой части, нормализованный на 30 дней загруженной истории.',
+  gap: 'Сколько темпа не хватает до выбранной месячной цели. Это аналитический ориентир, а не прогноз.',
+  exposure: 'Open Load = открытая себестоимость / общий buy volume в загруженном окне.',
+  action: 'Подсказка по дисциплине: продолжать сетку, уменьшить размер buy или ждать разгрузки старых buckets.'
 };
 
 const formatCurrency = (value: number) => {
@@ -473,6 +811,101 @@ const isDustBucket = (bucket: GridBasketBucket) => {
   const minOrderAmount = market.activePairRules?.minOrderAmt ?? 5;
   return bucket.openCostBasis < Math.max(1, minOrderAmount);
 };
+
+const sourceLedgerBuckets = computed(() => {
+  return sourceLedger.value.buckets.filter((bucket) => {
+    return bucket.openQty > 0 || Math.abs(bucket.totalPnl) > 0.01;
+  });
+});
+
+const ledgerRiskBuckets = computed(() => {
+  return sourceLedgerBuckets.value
+    .filter(bucket => bucket.openQty > 0 && bucket.totalPnl < 0 && !isDustBucket(bucket))
+    .sort((a, b) => a.totalPnl - b.totalPnl)
+    .slice(0, 3);
+});
+
+const ledgerRecoveredCount = computed(() => {
+  return sourceLedgerBuckets.value.filter(bucket => bucket.openQty <= 0 && bucket.realizedPnl > 0).length;
+});
+
+const ledgerStuckCost = computed(() => {
+  return sourceLedgerBuckets.value
+    .filter(bucket => bucket.openQty > 0 && bucket.totalPnl < 0 && !isDustBucket(bucket))
+    .reduce((sum, bucket) => sum + bucket.openCostBasis, 0);
+});
+
+const ledgerWorstBucket = computed(() => ledgerRiskBuckets.value[0]);
+
+const loadedWindowDays = computed(() => {
+  if (trades.value.length < 2) return 30;
+  const timestamps = trades.value.map(trade => trade.timestamp);
+  const min = Math.min(...timestamps);
+  const max = Math.max(...timestamps);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return 30;
+  return Math.max(1, (max - min) / 86_400_000);
+});
+
+const monthlyRealizedPacePct = computed(() => {
+  if (basket.value.closedCostBasis <= 0) return 0;
+  return basket.value.realizedRoi * (30 / loadedWindowDays.value);
+});
+
+const openExposurePct = computed(() => {
+  if (basket.value.buyAmount <= 0) return 0;
+  return basket.value.remainingCostBasis / basket.value.buyAmount * 100;
+});
+
+const goalGapPct = computed(() => targetMonthlyPct.value - monthlyRealizedPacePct.value);
+
+const goalGapAmount = computed(() => {
+  if (goalGapPct.value <= 0 || basket.value.closedCostBasis <= 0) return 0;
+  return basket.value.closedCostBasis * goalGapPct.value / 100;
+});
+
+const riskGovernor = computed(() => {
+  const reasons: string[] = [];
+  const exposureHigh = openExposurePct.value > maxOpenExposurePct.value;
+  const oldBucketsHigh = basket.value.oldestOpenAgeDays >= 90;
+  const beDistanceBad = basket.value.distanceToBreakEvenPct < -8;
+  const stuckHigh = ledgerRiskBuckets.value.length >= 3;
+  const trailUnderperforms = trailingBacktest.value.deltaVsFixed < 0;
+
+  if (exposureHigh) reasons.push('open load high');
+  if (oldBucketsHigh) reasons.push('old buckets');
+  if (beDistanceBad) reasons.push('far below BE');
+  if (stuckHigh) reasons.push('stuck buckets');
+  if (trailUnderperforms) reasons.push('fixed TP wins');
+
+  const hardStop = exposureHigh && (oldBucketsHigh || beDistanceBad || stuckHigh);
+  if (hardStop) {
+    return {
+      state: 'Freeze',
+      stateClass: 'text-brand-red',
+      reason: reasons[0] ?? 'risk high',
+      action: 'Pause new buys',
+      detail: 'let sells reduce old exposure first'
+    };
+  }
+
+  if (reasons.length > 0) {
+    return {
+      state: 'Caution',
+      stateClass: 'text-amber-300',
+      reason: reasons[0] ?? 'mixed signals',
+      action: 'Reduce buy size',
+      detail: 'prefer support levels only'
+    };
+  }
+
+  return {
+    state: 'Buy OK',
+    stateClass: 'text-brand-green',
+    reason: 'risk in range',
+    action: 'Follow grid plan',
+    detail: 'keep bucket limits active'
+  };
+});
 
 const sellDelayBuckets = computed(() => {
   return visibleBuckets.value.filter((bucket) => {
@@ -554,6 +987,10 @@ const bucketCellTooltip = (
   if (cell === 'breakEven' && isDustBucket(bucket)) return 'BE раздут из-за маленького остатка: bucket уже почти закрыт, а прошлый минус распределен на tiny open qty.';
   if (cell === 'breakEven') return 'Цена, при которой открытый остаток bucket выводит его в ноль.';
   return 'Возраст bucket от первой покупки до текущего момента.';
+};
+
+const ledgerBucketTooltip = (bucket: GridBasketBucket) => {
+  return `${bucket.label}: продажи списывались на этот bucket по FIFO, поэтому PnL показывает вклад исходных покупок периода.`;
 };
 
 // Calculate custom PnL stats from trades array
@@ -685,6 +1122,13 @@ const fetchHistory = async () => {
     const rawTrades = await provider.getTradeHistory(activePair.value, activeTimeFilter.value);
     trades.value = rawTrades;
     stats.value = calculateStats(rawTrades);
+
+    try {
+      marketCandles.value = await provider.getMarketCandles(activePair.value, activeTimeFilter.value, '15');
+    } catch (candleError) {
+      console.warn('Failed to load market candles for backtest:', candleError);
+      marketCandles.value = [];
+    }
   } catch (err) {
     console.error('Failed to load history:', err);
     error.value = getStatusMessage(err, 'Failed to load history data');
@@ -824,5 +1268,76 @@ onMounted(() => {
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mini-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 5px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+}
+
+.mini-control span {
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.mini-control input {
+  width: 34px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  outline: none;
+}
+
+.strategy-row,
+.ledger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  cursor: help;
+}
+
+.strategy-row strong,
+.ledger-row strong {
+  display: block;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: 11px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strategy-row small,
+.ledger-row small {
+  display: block;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 9px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ledger-row span {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
 }
 </style>

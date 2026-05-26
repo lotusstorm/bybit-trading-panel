@@ -26,6 +26,21 @@ export interface OrderData {
     status?: string;
     takeProfit?: number;
     stopLoss?: number;
+    virtual?: {
+        strategy: 'trailing-sell' | 'fixed-tp-sell';
+        sourceOrderId?: string;
+        entryPrice: number;
+        activationPrice: number;
+        profitPct: number;
+        trailPct: number;
+        splitFixedSellPct?: number;
+        highWater: number;
+        triggerPrice: number;
+        armed: boolean;
+        signal: 'waiting' | 'tracking' | 'sell-signal' | 'ready';
+        createdAt: number;
+        updatedAt: number;
+    };
 }
 
 export interface TradeData {
@@ -35,6 +50,16 @@ export interface TradeData {
     qty: number;
     amount?: number;
     timestamp: number;
+}
+
+export interface MarketCandle {
+    timestamp: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    turnover: number;
 }
 
 export interface AIAnalysisSignal {
@@ -100,6 +125,11 @@ export interface ITradingProvider {
      * Fetches raw executed trades for a specific pair and timeframe
      */
     getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]>;
+
+    /**
+     * Fetches public OHLC candles through the secure server proxy
+     */
+    getMarketCandles(pair: string, timeFilter: TimeFilter, interval?: string): Promise<MarketCandle[]>;
 
     /**
      * Fetches user balance for a specific asset

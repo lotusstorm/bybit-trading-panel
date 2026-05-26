@@ -271,3 +271,189 @@ export function calculateGridBasket(
         buckets: bucketRows
     };
 }
+
+export function calculateSourceBucketLedger(
+    trades: TradeData[],
+    currentPrice = 0,
+    now = Date.now()
+): GridBasketAnalysis {
+    const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp);
+    const fallbackPrice = sortedTrades.at(-1)?.price ?? 0;
+    const markPrice = currentPrice > 0 ? currentPrice : fallbackPrice;
+    const buckets = new Map<string, MutableBucket>();
+    const openLots: Array<{ bucketId: string; qty: number; cost: number }> = [];
+
+    let buyCount = 0;
+    let sellCount = 0;
+    let buyQty = 0;
+    let sellQty = 0;
+    let openQty = 0;
+    let buyAmount = 0;
+    let sellAmount = 0;
+    let closedCostBasis = 0;
+    let remainingCostBasis = 0;
+    let realizedPnl = 0;
+
+    for (const trade of sortedTrades) {
+        const qty = trade.qty;
+        const amount = amountOf(trade);
+
+        if (trade.type === OrderSide.BUY) {
+            const bucket = getBucket(buckets, trade);
+
+            buyCount += 1;
+            buyQty += qty;
+            buyAmount += amount;
+            openQty += qty;
+            remainingCostBasis += amount;
+
+            bucket.buyCount += 1;
+            bucket.buyQty += qty;
+            bucket.openQty += qty;
+            bucket.buyCost += amount;
+            bucket.openCostBasis += amount;
+            bucket.firstBuyTimestamp = Math.min(bucket.firstBuyTimestamp, trade.timestamp);
+            bucket.lastBuyTimestamp = Math.max(bucket.lastBuyTimestamp, trade.timestamp);
+
+            openLots.push({ bucketId: bucket.id, qty, cost: amount });
+            continue;
+        }
+
+        if (trade.type !== OrderSide.SELL || openQty <= EPSILON || qty <= EPSILON) continue;
+
+        let remainingSellQty = Math.min(qty, openQty);
+        const closeRatio = remainingSellQty / qty;
+        const closeProceeds = amount * closeRatio;
+        let allocatedProceeds = 0;
+        let allocatedCost = 0;
+        const touchedBuckets = new Set<string>();
+
+        while (remainingSellQty > EPSILON && openLots.length > 0) {
+            const lot = openLots[0];
+            if (!lot) break;
+
+            if (lot.qty <= EPSILON) {
+                openLots.shift();
+                continue;
+            }
+
+            const closeQty = Math.min(lot.qty, remainingSellQty);
+            const lotCost = lot.cost;
+            const lotQty = lot.qty;
+            const bucket = buckets.get(lot.bucketId);
+            const lotCloseCost = lotCost * (closeQty / lotQty);
+            const lotCloseProceeds = amount * (closeQty / qty);
+
+            allocatedProceeds += lotCloseProceeds;
+            allocatedCost += lotCloseCost;
+            touchedBuckets.add(lot.bucketId);
+
+            if (bucket) {
+                bucket.soldQty += closeQty;
+                bucket.sellProceeds += lotCloseProceeds;
+                bucket.closedCostBasis += lotCloseCost;
+                bucket.realizedPnl += lotCloseProceeds - lotCloseCost;
+                bucket.openQty -= closeQty;
+                bucket.openCostBasis -= lotCloseCost;
+
+                if (bucket.openQty < EPSILON) {
+                    bucket.openQty = 0;
+                    bucket.openCostBasis = 0;
+                }
+            }
+
+            lot.qty -= closeQty;
+            lot.cost -= lotCloseCost;
+            remainingSellQty -= closeQty;
+
+            if (lot.qty <= EPSILON) openLots.shift();
+        }
+
+        for (const bucketId of touchedBuckets) {
+            const bucket = buckets.get(bucketId);
+            if (bucket) bucket.sellCount += 1;
+        }
+
+        const closedQty = Math.min(qty, openQty);
+        sellCount += 1;
+        sellQty += closedQty;
+        sellAmount += closeProceeds;
+        closedCostBasis += allocatedCost;
+        realizedPnl += allocatedProceeds - allocatedCost;
+        openQty -= closedQty;
+        remainingCostBasis -= allocatedCost;
+
+        if (openQty < EPSILON) {
+            openQty = 0;
+            remainingCostBasis = 0;
+        }
+    }
+
+    const avgBuyPrice = buyQty > EPSILON ? buyAmount / buyQty : 0;
+    const avgOpenPrice = openQty > EPSILON ? remainingCostBasis / openQty : 0;
+    const cashBreakEvenPrice = openQty > EPSILON ? Math.max(0, (buyAmount - sellAmount) / openQty) : 0;
+    const unrealizedPnl = openQty > EPSILON ? openQty * markPrice - remainingCostBasis : 0;
+    const totalPnl = realizedPnl + unrealizedPnl;
+    const realizedRoi = closedCostBasis > EPSILON ? realizedPnl / closedCostBasis * 100 : 0;
+    const totalRoi = buyAmount > EPSILON ? totalPnl / buyAmount * 100 : 0;
+    const returnedCapitalPct = buyAmount > EPSILON ? sellAmount / buyAmount * 100 : 0;
+    const distanceToBreakEvenPct = cashBreakEvenPrice > EPSILON
+        ? (markPrice - cashBreakEvenPrice) / cashBreakEvenPrice * 100
+        : 0;
+
+    const bucketRows = [...buckets.values()]
+        .map<GridBasketBucket>((bucket) => {
+            const bucketUnrealized = bucket.openQty > EPSILON
+                ? bucket.openQty * markPrice - bucket.openCostBasis
+                : 0;
+            const bucketTotalPnl = bucket.realizedPnl + bucketUnrealized;
+            const bucketAvgBuyPrice = bucket.buyQty > EPSILON ? bucket.buyCost / bucket.buyQty : 0;
+            const bucketAvgOpenPrice = bucket.openQty > EPSILON ? bucket.openCostBasis / bucket.openQty : 0;
+            const bucketBreakEvenPrice = bucket.openQty > EPSILON
+                ? Math.max(0, (bucket.buyCost - bucket.sellProceeds) / bucket.openQty)
+                : 0;
+
+            return {
+                ...bucket,
+                unrealizedPnl: bucketUnrealized,
+                totalPnl: bucketTotalPnl,
+                realizedRoi: bucket.closedCostBasis > EPSILON ? bucket.realizedPnl / bucket.closedCostBasis * 100 : 0,
+                totalRoi: bucket.buyCost > EPSILON ? bucketTotalPnl / bucket.buyCost * 100 : 0,
+                avgBuyPrice: bucketAvgBuyPrice,
+                avgOpenPrice: bucketAvgOpenPrice,
+                breakEvenPrice: bucketBreakEvenPrice,
+                oldestOpenAgeDays: bucket.openQty > EPSILON ? daysBetween(bucket.firstBuyTimestamp, now) : 0
+            };
+        })
+        .sort((a, b) => b.id.localeCompare(a.id));
+
+    const oldestOpenTimestamp = bucketRows
+        .filter(bucket => bucket.openQty > EPSILON)
+        .reduce((oldest, bucket) => Math.min(oldest, bucket.firstBuyTimestamp), Number.POSITIVE_INFINITY);
+
+    return {
+        buyCount,
+        sellCount,
+        buyQty,
+        sellQty,
+        openQty,
+        buyAmount,
+        sellAmount,
+        closedCostBasis,
+        remainingCostBasis,
+        avgBuyPrice,
+        avgOpenPrice,
+        cashBreakEvenPrice,
+        realizedPnl,
+        realizedRoi,
+        unrealizedPnl,
+        totalPnl,
+        totalRoi,
+        returnedCapitalPct,
+        distanceToBreakEvenPct,
+        currentPrice: markPrice,
+        oldestOpenAgeDays: Number.isFinite(oldestOpenTimestamp) ? daysBetween(oldestOpenTimestamp, now) : 0,
+        openBucketCount: bucketRows.filter(bucket => bucket.openQty > EPSILON).length,
+        buckets: bucketRows
+    };
+}
