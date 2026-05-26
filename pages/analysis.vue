@@ -221,6 +221,62 @@ label="Open Cost" :value="formatCurrency(basket.remainingCostBasis)"
             </div>
           </UICard>
 
+          <UICard title="Action Center" :class="actionCenter.cardClass">
+            <template #icon>
+              <LucideClipboardCheck class="w-3.5 h-3.5" :class="actionCenter.iconClass" />
+            </template>
+
+            <template #extra>
+              <span class="action-badge" :class="actionCenter.badgeClass">
+                {{ actionCenter.badge }}
+              </span>
+            </template>
+
+            <div class="action-primary" :title="actionTooltips.decision">
+              <div class="min-w-0">
+                <span class="metric-label">Decision</span>
+                <strong :class="actionCenter.textClass">{{ actionCenter.decision }}</strong>
+              </div>
+              <small>{{ actionCenter.reason }}</small>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 mt-2">
+              <div class="metric-tile" :title="actionTooltips.nextBuy">
+                <span class="metric-label">Next Buy</span>
+                <strong :class="recommendedBuyAmount > 0 ? 'text-text-primary' : 'text-brand-red'">
+                  {{ actionCenter.nextBuyLabel }}
+                </strong>
+                <small>{{ actionCenter.nextBuyDetail }}</small>
+              </div>
+              <div class="metric-tile" :title="actionTooltips.gridStep">
+                <span class="metric-label">Grid Step</span>
+                <strong>{{ actionCenter.gridStepLabel }}</strong>
+                <small>{{ actionCenter.gridStepDetail }}</small>
+              </div>
+              <div class="metric-tile" :title="actionTooltips.sellPlan">
+                <span class="metric-label">Sell Plan</span>
+                <strong>{{ actionCenter.sellPlanLabel }}</strong>
+                <small>{{ actionCenter.sellPlanDetail }}</small>
+              </div>
+              <div class="metric-tile" :title="actionTooltips.riskRoom">
+                <span class="metric-label">Risk Room</span>
+                <strong :class="riskRoomAmount > 0 ? 'text-brand-green' : 'text-brand-red'">
+                  {{ formatCurrency(riskRoomAmount) }}
+                </strong>
+                <small>{{ openExposurePct.toFixed(1) }}% / {{ maxOpenExposurePct.toFixed(0) }}%</small>
+              </div>
+            </div>
+
+            <div class="action-evidence" :title="actionTooltips.evidence">
+              <span
+                v-for="item in actionCenter.evidence"
+                :key="item.label"
+                :class="item.class">
+                {{ item.label }} {{ item.value }}
+              </span>
+            </div>
+          </UICard>
+
           <UICard title="Strategy Backtest">
             <template #icon>
               <LucideGitCompare class="w-3.5 h-3.5 text-brand-blue" />
@@ -748,6 +804,15 @@ const governorTooltips = {
   action: 'Подсказка по дисциплине: продолжать сетку, уменьшить размер buy или ждать разгрузки старых buckets.'
 };
 
+const actionTooltips = {
+  decision: 'Сводное действие на основе sell delay, risk governor, open load, bucket age, BE distance и backtest delta.',
+  nextBuy: 'Рекомендованный размер следующей покупки: средний buy amount умножается на risk factor и ограничивается свободной risk room.',
+  gridStep: 'Шаг сетки от текущей цены. При высокой нагрузке, старых bucket или большой дистанции до BE шаг расширяется.',
+  sellPlan: 'TP/trail/split, который стоит использовать в Virtual Sell Plan для этой пары.',
+  riskRoom: 'Сколько USDT еще можно добавить до выбранного Max Open Load, если следовать текущему лимиту.',
+  evidence: 'Короткие причины решения: темп, нагрузка, дистанция до BE и качество split/trailing выхода.'
+};
+
 const formatCurrency = (value: number) => {
   return `${value.toFixed(value >= 1000 ? 0 : 2)} USDT`;
 };
@@ -950,6 +1015,192 @@ const sellDelayModeClass = computed(() => {
   if (sellDelayPlan.value.mode === 'Sell Signal') return 'text-brand-red';
   if (sellDelayPlan.value.mode === 'Delay') return 'text-brand-green';
   return 'text-text-primary';
+});
+
+const averageBuyAmount = computed(() => {
+  if (basket.value.buyCount <= 0) return market.activePairRules?.minOrderAmt ?? 5;
+  return basket.value.buyAmount / basket.value.buyCount;
+});
+
+const riskRoomAmount = computed(() => {
+  if (basket.value.buyAmount <= 0) return Math.max(0, market.activePairRules?.minOrderAmt ?? 5);
+  const targetOpenCost = basket.value.buyAmount * maxOpenExposurePct.value / 100;
+  return Math.max(0, targetOpenCost - basket.value.remainingCostBasis);
+});
+
+const recentRangePct = computed(() => {
+  const candles = marketCandles.value.slice(-96);
+  if (candles.length > 0) {
+    const total = candles.reduce((sum, candle) => {
+      const mid = candle.close > 0 ? candle.close : (candle.high + candle.low) / 2;
+      if (mid <= 0) return sum;
+      return sum + (candle.high - candle.low) / mid * 100;
+    }, 0);
+    return total / candles.length;
+  }
+
+  if (market.currentTicker.price > 0 && market.currentTicker.high24h > market.currentTicker.low24h) {
+    return (market.currentTicker.high24h - market.currentTicker.low24h) / market.currentTicker.price * 100;
+  }
+
+  return 2;
+});
+
+const buyRiskFactor = computed(() => {
+  if (riskGovernor.value.state === 'Freeze') return 0;
+  if (riskGovernor.value.state === 'Caution') return 0.35;
+  if (goalGapPct.value > 0 && splitBacktest.value.deltaVsFixed >= 0 && openExposurePct.value < maxOpenExposurePct.value * 0.75) {
+    return 1.1;
+  }
+  return 0.8;
+});
+
+const recommendedBuyAmount = computed(() => {
+  const minOrderAmount = Math.max(1, market.activePairRules?.minOrderAmt ?? 5);
+  if (buyRiskFactor.value <= 0 || riskRoomAmount.value < minOrderAmount) return 0;
+
+  const base = Math.max(minOrderAmount, averageBuyAmount.value);
+  const amount = Math.min(base * buyRiskFactor.value, riskRoomAmount.value);
+  return amount >= minOrderAmount ? amount : 0;
+});
+
+const recommendedGridStepPct = computed(() => {
+  const volatilityStep = Math.min(8, Math.max(1, recentRangePct.value * 1.25));
+  const riskAdd = riskGovernor.value.state === 'Freeze'
+    ? 2
+    : riskGovernor.value.state === 'Caution'
+      ? 1
+      : 0;
+  const beAdd = basket.value.distanceToBreakEvenPct < -8 ? 0.75 : 0;
+  const ageAdd = basket.value.oldestOpenAgeDays >= 60 ? 0.5 : 0;
+  return Math.min(10, Math.max(1, volatilityStep + riskAdd + beAdd + ageAdd));
+});
+
+const recommendedBuyPrice = computed(() => {
+  if (effectiveCurrentPrice.value <= 0) return 0;
+  return effectiveCurrentPrice.value * (1 - recommendedGridStepPct.value / 100);
+});
+
+const actionSellSettings = computed(() => {
+  const best = bestSplitBacktest.value;
+  const useBest = best.totalPnl > splitBacktest.value.totalPnl && best.totalPnl > 0;
+  const fixedSellPct = useBest ? best.fixedSellPct : splitFixedSellPct.value;
+  const profitPct = useBest ? best.profitPct : backtestProfitPct.value;
+  const trailPct = useBest ? best.trailPct : backtestTrailPct.value;
+  const fixedBias = splitBacktest.value.deltaVsFixed < 0;
+
+  return {
+    fixedSellPct: fixedBias ? Math.max(75, fixedSellPct) : fixedSellPct,
+    profitPct,
+    trailPct,
+    label: fixedBias ? 'TP-first' : 'Split trail',
+    detail: `${fixedBias ? Math.max(75, fixedSellPct) : fixedSellPct}% TP / +${profitPct}% / -${trailPct}%`
+  };
+});
+
+const actionCenter = computed(() => {
+  const evidence = [
+    {
+      label: 'Pace',
+      value: signedPercent(monthlyRealizedPacePct.value),
+      class: monthlyRealizedPacePct.value >= targetMonthlyPct.value ? 'text-brand-green' : 'text-amber-300'
+    },
+    {
+      label: 'Load',
+      value: `${openExposurePct.value.toFixed(1)}%`,
+      class: openExposurePct.value > maxOpenExposurePct.value ? 'text-brand-red' : 'text-text-dim'
+    },
+    {
+      label: 'BE',
+      value: signedPercent(basket.value.distanceToBreakEvenPct),
+      class: toneClass(basket.value.distanceToBreakEvenPct)
+    },
+    {
+      label: 'Delta',
+      value: signedCurrency(splitBacktest.value.deltaVsFixed),
+      class: toneClass(splitBacktest.value.deltaVsFixed)
+    }
+  ];
+
+  const nextBuyLabel = recommendedBuyAmount.value > 0 ? formatCurrency(recommendedBuyAmount.value) : 'Skip buys';
+  const nextBuyDetail = recommendedBuyAmount.value > 0
+    ? `target ${formatPrice(recommendedBuyPrice.value)}`
+    : riskGovernor.value.state === 'Freeze'
+      ? 'wait for exposure relief'
+      : 'risk room too small';
+
+  const base = {
+    nextBuyLabel,
+    nextBuyDetail,
+    gridStepLabel: `${recommendedGridStepPct.value.toFixed(1)}%`,
+    gridStepDetail: `next level ${formatPrice(recommendedBuyPrice.value)}`,
+    sellPlanLabel: actionSellSettings.value.label,
+    sellPlanDetail: actionSellSettings.value.detail,
+    evidence
+  };
+
+  if (sellDelayPlan.value.mode === 'Sell Signal') {
+    return {
+      ...base,
+      badge: 'SELL',
+      badgeClass: 'bg-brand-red/15 text-brand-red border-brand-red/30',
+      cardClass: 'ring-1 ring-brand-red/25',
+      iconClass: 'text-brand-red',
+      textClass: 'text-brand-red',
+      decision: 'Review sell signal',
+      reason: `price near trail stop ${formatPrice(sellDelayPlan.value.stopPrice)}`
+    };
+  }
+
+  if (riskGovernor.value.state === 'Freeze') {
+    return {
+      ...base,
+      badge: 'FREEZE',
+      badgeClass: 'bg-brand-red/15 text-brand-red border-brand-red/30',
+      cardClass: 'ring-1 ring-brand-red/25',
+      iconClass: 'text-brand-red',
+      textClass: 'text-brand-red',
+      decision: 'Pause new buys',
+      reason: riskGovernor.value.detail
+    };
+  }
+
+  if (riskGovernor.value.state === 'Caution') {
+    return {
+      ...base,
+      badge: 'CAUTION',
+      badgeClass: 'bg-amber-300/10 text-amber-300 border-amber-300/25',
+      cardClass: 'ring-1 ring-amber-300/15',
+      iconClass: 'text-amber-300',
+      textClass: 'text-amber-300',
+      decision: 'Buy smaller only',
+      reason: riskGovernor.value.detail
+    };
+  }
+
+  if (goalGapPct.value <= 0 && sellDelayPlan.value.readyBucketCount > 0) {
+    return {
+      ...base,
+      badge: 'HARVEST',
+      badgeClass: 'bg-brand-green/10 text-brand-green border-brand-green/25',
+      cardClass: 'ring-1 ring-brand-green/15',
+      iconClass: 'text-brand-green',
+      textClass: 'text-brand-green',
+      decision: 'Protect gains',
+      reason: 'monthly pace ahead, prioritize clean exits'
+    };
+  }
+
+  return {
+    ...base,
+    badge: 'BUY OK',
+    badgeClass: 'bg-brand-green/10 text-brand-green border-brand-green/25',
+    cardClass: '',
+    iconClass: 'text-brand-green',
+    textClass: 'text-brand-green',
+    decision: 'Follow grid plan',
+    reason: 'risk in range and sell plan is defined'
+  };
 });
 
 const resetSellDelayHigh = () => {
@@ -1339,5 +1590,75 @@ onMounted(() => {
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 700;
+}
+
+.action-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.action-primary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  cursor: help;
+}
+
+.action-primary strong {
+  display: block;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action-primary small {
+  flex-shrink: 0;
+  max-width: 46%;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 9px;
+  line-height: 1.25;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action-evidence {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 8px;
+  cursor: help;
+}
+
+.action-evidence span {
+  overflow: hidden;
+  padding: 5px 6px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
