@@ -277,6 +277,90 @@ label="Open Cost" :value="formatCurrency(basket.remainingCostBasis)"
             </div>
           </UICard>
 
+          <UICard title="Decision Journal">
+            <template #icon>
+              <LucideBookMarked class="w-3.5 h-3.5 text-brand-blue" />
+            </template>
+
+            <template #extra>
+              <div class="flex items-center gap-1">
+                <span class="text-[9px] text-text-muted font-bold">{{ pairDecisionJournal.length }}</span>
+                <UIButton
+v-if="pairDecisionJournal.length > 0"
+                  :variant="UI_VARIANT.GHOST" :size="UI_SIZE.XS" title="Clear pair journal"
+                  @click="clearPairJournal">
+                  <template #icon>
+                    <LucideTrash2 class="w-3 h-3" />
+                  </template>
+                </UIButton>
+              </div>
+            </template>
+
+            <div class="journal-input-row">
+              <input
+                v-model="journalNote"
+                maxlength="160"
+                placeholder="Note"
+                class="journal-note-input"
+                @keyup.enter="logDecision('hold')" >
+              <UIButton :variant="UI_VARIANT.SUCCESS" :size="UI_SIZE.XS" @click="logDecision('buy')">
+                <template #icon>
+                  <LucidePlus class="w-3 h-3" />
+                </template>
+                Buy
+              </UIButton>
+              <UIButton :variant="UI_VARIANT.DANGER" :size="UI_SIZE.XS" @click="logDecision('sell')">
+                <template #icon>
+                  <LucideArrowUpRight class="w-3 h-3" />
+                </template>
+                Sell
+              </UIButton>
+              <UIButton :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS" @click="logDecision('hold')">
+                <template #icon>
+                  <LucidePause class="w-3 h-3" />
+                </template>
+                Hold
+              </UIButton>
+            </div>
+
+            <div v-if="recentDecisionJournal.length > 0" class="journal-list">
+              <div
+v-for="entry in recentDecisionJournal"
+                :key="entry.id" class="journal-entry" :title="journalEntryTooltip(entry)">
+                <div class="journal-entry-main">
+                  <div class="journal-entry-head">
+                    <span class="journal-kind" :class="journalKindClass(entry.kind)">
+                      {{ entry.kind }}
+                    </span>
+                    <strong :class="journalDecisionClass(entry)">{{ entry.decision }}</strong>
+                  </div>
+                  <small>
+                    {{ formatJournalTime(entry.createdAt) }} · {{ entry.badge }} · {{ entry.reason }}
+                  </small>
+                  <p v-if="entry.note">{{ entry.note }}</p>
+                  <div class="journal-entry-metrics">
+                    <span>Buy {{ formatCurrency(entry.nextBuyAmount) }}</span>
+                    <span>Step {{ entry.gridStepPct.toFixed(1) }}%</span>
+                    <span>Load {{ entry.openLoadPct.toFixed(1) }}%</span>
+                    <span>BE {{ signedPercent(entry.distanceToBreakEvenPct) }}</span>
+                  </div>
+                </div>
+
+                <UIButton
+                  :variant="UI_VARIANT.GHOST" :size="UI_SIZE.XS" title="Delete entry"
+                  @click="removeJournalEntry(entry.id)">
+                  <template #icon>
+                    <LucideX class="w-3 h-3" />
+                  </template>
+                </UIButton>
+              </div>
+            </div>
+
+            <div v-else class="journal-empty">
+              No decisions logged for {{ activePair }}
+            </div>
+          </UICard>
+
           <UICard title="Strategy Backtest">
             <template #icon>
               <LucideGitCompare class="w-3.5 h-3.5 text-brand-blue" />
@@ -557,6 +641,40 @@ interface AIHistoryResponse {
   analysis?: AIHistoryAnalysis;
 }
 
+type DecisionJournalKind = 'buy' | 'sell' | 'hold';
+
+interface DecisionJournalEntry {
+  id: string;
+  createdAt: number;
+  kind: DecisionJournalKind;
+  pair: string;
+  timeFilter: string;
+  note: string;
+  badge: string;
+  decision: string;
+  reason: string;
+  currentPrice: number;
+  breakEvenPrice: number;
+  distanceToBreakEvenPct: number;
+  basketPnl: number;
+  openCost: number;
+  openLoadPct: number;
+  monthlyPacePct: number;
+  targetMonthlyPct: number;
+  nextBuyAmount: number;
+  nextBuyPrice: number;
+  gridStepPct: number;
+  sellPlanLabel: string;
+  sellPlanDetail: string;
+  riskState: string;
+  riskReason: string;
+  sellDelayMode: string;
+  sellDelayStop: number;
+  splitDelta: number;
+  stuckCost: number;
+  oldestOpenAgeDays: number;
+}
+
 const SELL_DELAY_TRAIL_PCT = 2;
 
 const getStatusMessage = (error: unknown, fallback: string) => {
@@ -596,6 +714,8 @@ const riskGovernorSettings = useLocalStorage<Record<string, { targetMonthlyPct: 
   'grid_risk_governor_settings',
   {}
 );
+const decisionJournal = useLocalStorage<DecisionJournalEntry[]>('grid_decision_journal', []);
+const journalNote = ref('');
 
 const activeTimeFilter = computed({
   get: () => market.activeTimeFilter,
@@ -1203,6 +1323,97 @@ const actionCenter = computed(() => {
   };
 });
 
+const pairDecisionJournal = computed(() => {
+  return decisionJournal.value
+    .filter(entry => entry.pair === activePair.value)
+    .sort((a, b) => b.createdAt - a.createdAt);
+});
+
+const recentDecisionJournal = computed(() => pairDecisionJournal.value.slice(0, 6));
+
+const createDecisionJournalEntry = (kind: DecisionJournalKind): DecisionJournalEntry => {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: Date.now(),
+    kind,
+    pair: activePair.value,
+    timeFilter: activeTimeFilter.value,
+    note: journalNote.value.trim(),
+    badge: actionCenter.value.badge,
+    decision: actionCenter.value.decision,
+    reason: actionCenter.value.reason,
+    currentPrice: effectiveCurrentPrice.value,
+    breakEvenPrice: basket.value.cashBreakEvenPrice,
+    distanceToBreakEvenPct: basket.value.distanceToBreakEvenPct,
+    basketPnl: basket.value.totalPnl,
+    openCost: basket.value.remainingCostBasis,
+    openLoadPct: openExposurePct.value,
+    monthlyPacePct: monthlyRealizedPacePct.value,
+    targetMonthlyPct: targetMonthlyPct.value,
+    nextBuyAmount: recommendedBuyAmount.value,
+    nextBuyPrice: recommendedBuyPrice.value,
+    gridStepPct: recommendedGridStepPct.value,
+    sellPlanLabel: actionCenter.value.sellPlanLabel,
+    sellPlanDetail: actionCenter.value.sellPlanDetail,
+    riskState: riskGovernor.value.state,
+    riskReason: riskGovernor.value.reason,
+    sellDelayMode: sellDelayPlan.value.mode,
+    sellDelayStop: sellDelayPlan.value.stopPrice,
+    splitDelta: splitBacktest.value.deltaVsFixed,
+    stuckCost: ledgerStuckCost.value,
+    oldestOpenAgeDays: basket.value.oldestOpenAgeDays
+  };
+};
+
+const logDecision = (kind: DecisionJournalKind) => {
+  const entry = createDecisionJournalEntry(kind);
+  decisionJournal.value = [entry, ...decisionJournal.value].slice(0, 250);
+  journalNote.value = '';
+};
+
+const removeJournalEntry = (id: string) => {
+  decisionJournal.value = decisionJournal.value.filter(entry => entry.id !== id);
+};
+
+const clearPairJournal = () => {
+  if (import.meta.client && !window.confirm(`Clear ${activePair.value} decision journal?`)) return;
+  decisionJournal.value = decisionJournal.value.filter(entry => entry.pair !== activePair.value);
+};
+
+const formatJournalTime = (timestamp: number) => {
+  return new Date(timestamp).toLocaleString([], {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+};
+
+const journalKindClass = (kind: DecisionJournalKind) => {
+  if (kind === 'buy') return 'bg-brand-green/10 text-brand-green border-brand-green/25';
+  if (kind === 'sell') return 'bg-brand-red/10 text-brand-red border-brand-red/25';
+  return 'bg-bg-surface-hover text-text-dim border-border-subtle';
+};
+
+const journalDecisionClass = (entry: DecisionJournalEntry) => {
+  if (entry.badge === 'FREEZE' || entry.badge === 'SELL') return 'text-brand-red';
+  if (entry.badge === 'CAUTION') return 'text-amber-300';
+  return 'text-brand-green';
+};
+
+const journalEntryTooltip = (entry: DecisionJournalEntry) => {
+  return [
+    `${entry.pair} ${entry.timeFilter}`,
+    `Price ${formatPrice(entry.currentPrice)}`,
+    `BE ${formatPrice(entry.breakEvenPrice)} (${signedPercent(entry.distanceToBreakEvenPct)})`,
+    `Basket ${signedCurrency(entry.basketPnl)}`,
+    `Risk ${entry.riskState}: ${entry.riskReason}`,
+    `Sell delay ${entry.sellDelayMode} @ ${formatPrice(entry.sellDelayStop)}`,
+    `Plan ${entry.sellPlanDetail}`,
+    `Stuck ${formatCurrency(entry.stuckCost)}`
+  ].join(' · ');
+};
+
 const resetSellDelayHigh = () => {
   sellDelayHighs.value = {
     ...sellDelayHighs.value,
@@ -1660,5 +1871,136 @@ onMounted(() => {
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.journal-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.journal-input-row :deep(button) {
+  white-space: nowrap;
+}
+
+.journal-note-input {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  color: var(--color-text-primary);
+  font-size: 10px;
+  font-weight: 700;
+  outline: none;
+}
+
+.journal-note-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.journal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  margin-top: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.journal-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: start;
+  min-width: 0;
+  padding: 8px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  cursor: help;
+}
+
+.journal-entry-main {
+  min-width: 0;
+}
+
+.journal-entry-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.journal-entry-head strong {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.journal-entry small,
+.journal-entry p {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--color-text-muted);
+  font-size: 9px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.journal-entry p {
+  color: var(--color-text-primary);
+}
+
+.journal-kind {
+  flex-shrink: 0;
+  padding: 2px 5px;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.journal-entry-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.journal-entry-metrics span {
+  overflow: hidden;
+  padding: 4px;
+  background: var(--color-bg-surface);
+  border-radius: 5px;
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.journal-empty {
+  margin-top: 8px;
+  padding: 14px 8px;
+  background: var(--color-bg-base);
+  border: 1px dashed var(--color-border-subtle);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-style: italic;
+  text-align: center;
 }
 </style>
