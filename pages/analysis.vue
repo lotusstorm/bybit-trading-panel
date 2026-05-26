@@ -361,6 +361,74 @@ v-for="entry in recentDecisionJournal"
             </div>
           </UICard>
 
+          <UICard title="Decision Review">
+            <template #icon>
+              <LucideHistory class="w-3.5 h-3.5 text-brand-green" />
+            </template>
+
+            <template #extra>
+              <div class="review-horizon-control">
+                <button
+                  v-for="days in reviewHorizons"
+                  :key="days"
+                  :class="{ active: decisionReviewHorizonDays === days }"
+                  @click="decisionReviewHorizonDays = days">
+                  {{ days }}d
+                </button>
+              </div>
+            </template>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div class="metric-tile" :title="reviewTooltips.reviewed">
+                <span class="metric-label">Reviewed</span>
+                <strong>{{ reviewSummary.reviewed }}/{{ reviewSummary.total }}</strong>
+                <small>{{ reviewSummary.pending }} pending</small>
+              </div>
+              <div class="metric-tile" :title="reviewTooltips.quality">
+                <span class="metric-label">Quality</span>
+                <strong :class="toneClass(reviewSummary.goodRate - 50)">
+                  {{ reviewSummary.goodRate.toFixed(0) }}%
+                </strong>
+                <small>{{ reviewSummary.good }} good / {{ reviewSummary.errors }} errors</small>
+              </div>
+              <div class="metric-tile" :title="reviewTooltips.leak">
+                <span class="metric-label">Main Leak</span>
+                <strong :class="reviewSummary.mainLeakClass">{{ reviewSummary.mainLeak }}</strong>
+                <small>{{ reviewSummary.mainLeakDetail }}</small>
+              </div>
+              <div class="metric-tile" :title="reviewTooltips.window">
+                <span class="metric-label">Window</span>
+                <strong>{{ decisionReviewHorizonDays }}d</strong>
+                <small>{{ isCandleBacktest ? `${marketCandles.length} candles` : 'waiting candles' }}</small>
+              </div>
+            </div>
+
+            <div v-if="recentDecisionReviews.length > 0" class="review-list">
+              <div
+                v-for="review in recentDecisionReviews"
+                :key="review.entry.id" class="review-entry" :title="review.tooltip">
+                <div class="review-entry-head">
+                  <span class="journal-kind" :class="journalKindClass(review.entry.kind)">
+                    {{ review.entry.kind }}
+                  </span>
+                  <strong :class="review.verdictClass">{{ review.verdict }}</strong>
+                  <small>{{ formatJournalTime(review.entry.createdAt) }}</small>
+                </div>
+                <p>{{ review.detail }}</p>
+                <div class="review-entry-metrics">
+                  <span>Move {{ signedPercent(review.movePct) }}</span>
+                  <span>Up {{ signedPercent(review.maxUpPct) }}</span>
+                  <span>Down {{ signedPercent(review.maxDownPct) }}</span>
+                  <span>{{ review.complete ? 'Closed' : 'Live' }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div v-else class="journal-empty">
+              Log decisions first; reviews appear after candles move past the entry time.
+            </div>
+          </UICard>
+
           <UICard title="Strategy Backtest">
             <template #icon>
               <LucideGitCompare class="w-3.5 h-3.5 text-brand-blue" />
@@ -642,6 +710,7 @@ interface AIHistoryResponse {
 }
 
 type DecisionJournalKind = 'buy' | 'sell' | 'hold';
+type DecisionReviewVerdict = 'Good' | 'Early' | 'Late' | 'Risky' | 'Mixed' | 'Pending';
 
 interface DecisionJournalEntry {
   id: string;
@@ -666,6 +735,9 @@ interface DecisionJournalEntry {
   gridStepPct: number;
   sellPlanLabel: string;
   sellPlanDetail: string;
+  sellProfitPct?: number;
+  sellTrailPct?: number;
+  sellFixedPct?: number;
   riskState: string;
   riskReason: string;
   sellDelayMode: string;
@@ -675,7 +747,20 @@ interface DecisionJournalEntry {
   oldestOpenAgeDays: number;
 }
 
+interface DecisionReview {
+  entry: DecisionJournalEntry;
+  verdict: DecisionReviewVerdict;
+  verdictClass: string;
+  detail: string;
+  tooltip: string;
+  movePct: number;
+  maxUpPct: number;
+  maxDownPct: number;
+  complete: boolean;
+}
+
 const SELL_DELAY_TRAIL_PCT = 2;
+const reviewHorizons = [1, 3, 7, 14];
 
 const getStatusMessage = (error: unknown, fallback: string) => {
   if (
@@ -715,6 +800,7 @@ const riskGovernorSettings = useLocalStorage<Record<string, { targetMonthlyPct: 
   {}
 );
 const decisionJournal = useLocalStorage<DecisionJournalEntry[]>('grid_decision_journal', []);
+const decisionReviewHorizonDays = useLocalStorage<number>('grid_decision_review_horizon_days', 7);
 const journalNote = ref('');
 
 const activeTimeFilter = computed({
@@ -931,6 +1017,13 @@ const actionTooltips = {
   sellPlan: 'TP/trail/split, который стоит использовать в Virtual Sell Plan для этой пары.',
   riskRoom: 'Сколько USDT еще можно добавить до выбранного Max Open Load, если следовать текущему лимиту.',
   evidence: 'Короткие причины решения: темп, нагрузка, дистанция до BE и качество split/trailing выхода.'
+};
+
+const reviewTooltips = {
+  reviewed: 'Сколько решений уже можно оценить на выбранном горизонте. Новые записи остаются Pending до появления будущих свечей.',
+  quality: 'Доля решений с вердиктом Good среди уже проверенных решений.',
+  leak: 'Самая частая ошибка на выбранном горизонте: ранняя продажа, ранняя покупка или рискованное ожидание.',
+  window: 'Горизонт ревью после времени записи решения. Расчет идет по свечам active pair.'
 };
 
 const formatCurrency = (value: number) => {
@@ -1331,6 +1424,153 @@ const pairDecisionJournal = computed(() => {
 
 const recentDecisionJournal = computed(() => pairDecisionJournal.value.slice(0, 6));
 
+const getEntryProfitPct = (entry: DecisionJournalEntry) => {
+  if (Number.isFinite(entry.sellProfitPct)) return entry.sellProfitPct ?? 3;
+  const match = entry.sellPlanDetail.match(/\+([0-9.]+)%/);
+  const parsed = match ? Number(match[1]) : NaN;
+  return Number.isFinite(parsed) ? parsed : 3;
+};
+
+const getReviewVerdictClass = (verdict: DecisionReviewVerdict) => {
+  if (verdict === 'Good') return 'text-brand-green';
+  if (verdict === 'Early' || verdict === 'Late' || verdict === 'Risky') return 'text-brand-red';
+  if (verdict === 'Pending') return 'text-text-muted';
+  return 'text-amber-300';
+};
+
+const getDecisionReview = (entry: DecisionJournalEntry): DecisionReview => {
+  const horizonMs = decisionReviewHorizonDays.value * 86_400_000;
+  const cutoff = entry.createdAt + horizonMs;
+  const now = Date.now();
+  const futureCandles = marketCandles.value.filter((candle) => {
+    return candle.timestamp >= entry.createdAt && candle.timestamp <= Math.min(cutoff, now);
+  });
+  const complete = now >= cutoff;
+  const lastPrice = futureCandles.at(-1)?.close ?? effectiveCurrentPrice.value;
+  const high = futureCandles.length > 0
+    ? Math.max(...futureCandles.map(candle => candle.high))
+    : Math.max(entry.currentPrice, lastPrice);
+  const low = futureCandles.length > 0
+    ? Math.min(...futureCandles.map(candle => candle.low))
+    : Math.min(entry.currentPrice, lastPrice);
+  const movePct = entry.currentPrice > 0 ? (lastPrice - entry.currentPrice) / entry.currentPrice * 100 : 0;
+  const maxUpPct = entry.currentPrice > 0 ? (high - entry.currentPrice) / entry.currentPrice * 100 : 0;
+  const maxDownPct = entry.currentPrice > 0 ? (low - entry.currentPrice) / entry.currentPrice * 100 : 0;
+  const targetPct = getEntryProfitPct(entry);
+  const gridPct = Math.max(0.5, entry.gridStepPct || 1);
+  const targetHit = maxUpPct >= targetPct;
+  const gridHit = maxDownPct <= -gridPct;
+  const deepDrawdown = maxDownPct <= -gridPct * 2;
+  const noFuture = futureCandles.length === 0;
+
+  let verdict: DecisionReviewVerdict = 'Pending';
+  let detail = `waiting for ${decisionReviewHorizonDays.value}d outcome`;
+
+  if (!noFuture) {
+    if (entry.kind === 'buy') {
+      if (targetHit && !deepDrawdown) {
+        verdict = 'Good';
+        detail = `target area reached before heavy drawdown`;
+      } else if (gridHit && !targetHit) {
+        verdict = 'Early';
+        detail = `price reached next grid first`;
+      } else if (deepDrawdown) {
+        verdict = 'Risky';
+        detail = `drawdown exceeded planned grid`;
+      } else if (complete) {
+        verdict = movePct >= 0 ? 'Mixed' : 'Late';
+        detail = movePct >= 0 ? 'positive but no target hit' : 'buy did not recover';
+      }
+    } else if (entry.kind === 'sell') {
+      if (maxUpPct >= targetPct) {
+        verdict = 'Early';
+        detail = `missed upside after sell`;
+      } else if (gridHit || movePct < 0) {
+        verdict = 'Good';
+        detail = `sell protected against downside`;
+      } else if (complete) {
+        verdict = 'Mixed';
+        detail = `flat outcome after sell`;
+      }
+    } else {
+      if (targetHit || movePct >= targetPct * 0.5) {
+        verdict = 'Good';
+        detail = `waiting captured upside`;
+      } else if (deepDrawdown) {
+        verdict = 'Risky';
+        detail = `hold sat through drawdown`;
+      } else if (gridHit && !targetHit) {
+        verdict = 'Late';
+        detail = `hold missed lower re-entry`;
+      } else if (complete) {
+        verdict = 'Mixed';
+        detail = `no clear edge from waiting`;
+      }
+    }
+  }
+
+  if (!complete && verdict !== 'Good' && verdict !== 'Early' && verdict !== 'Risky') {
+    verdict = 'Pending';
+  }
+
+  return {
+    entry,
+    verdict,
+    verdictClass: getReviewVerdictClass(verdict),
+    detail,
+    movePct,
+    maxUpPct,
+    maxDownPct,
+    complete,
+    tooltip: [
+      `${entry.pair} ${entry.timeFilter}`,
+      `${decisionReviewHorizonDays.value}d review`,
+      `Move ${signedPercent(movePct)}`,
+      `Max up ${signedPercent(maxUpPct)}`,
+      `Max down ${signedPercent(maxDownPct)}`,
+      `Target ${targetPct.toFixed(1)}%`,
+      `Grid ${gridPct.toFixed(1)}%`
+    ].join(' · ')
+  };
+};
+
+const decisionReviews = computed(() => {
+  return pairDecisionJournal.value.map(entry => getDecisionReview(entry));
+});
+
+const recentDecisionReviews = computed(() => decisionReviews.value.slice(0, 5));
+
+const reviewSummary = computed(() => {
+  const total = decisionReviews.value.length;
+  const reviewed = decisionReviews.value.filter(review => review.verdict !== 'Pending');
+  const good = reviewed.filter(review => review.verdict === 'Good').length;
+  const errors = reviewed.filter(review => ['Early', 'Late', 'Risky'].includes(review.verdict)).length;
+  const pending = total - reviewed.length;
+  const leakCounts = {
+    earlySell: decisionReviews.value.filter(review => review.entry.kind === 'sell' && review.verdict === 'Early').length,
+    earlyBuy: decisionReviews.value.filter(review => review.entry.kind === 'buy' && ['Early', 'Risky'].includes(review.verdict)).length,
+    riskyHold: decisionReviews.value.filter(review => review.entry.kind === 'hold' && ['Risky', 'Late'].includes(review.verdict)).length
+  };
+  const leaks = [
+    { label: 'Early sells', count: leakCounts.earlySell, detail: 'missed upside', class: 'text-brand-red' },
+    { label: 'Early buys', count: leakCounts.earlyBuy, detail: 'grid hit first', class: 'text-brand-red' },
+    { label: 'Risky holds', count: leakCounts.riskyHold, detail: 'waited too long', class: 'text-brand-red' }
+  ].sort((a, b) => b.count - a.count);
+  const mainLeak = leaks[0];
+
+  return {
+    total,
+    reviewed: reviewed.length,
+    pending,
+    good,
+    errors,
+    goodRate: reviewed.length > 0 ? good / reviewed.length * 100 : 0,
+    mainLeak: mainLeak && mainLeak.count > 0 ? mainLeak.label : 'None yet',
+    mainLeakDetail: mainLeak && mainLeak.count > 0 ? `${mainLeak.count}x ${mainLeak.detail}` : 'need more reviewed decisions',
+    mainLeakClass: mainLeak && mainLeak.count > 0 ? mainLeak.class : 'text-brand-green'
+  };
+});
+
 const createDecisionJournalEntry = (kind: DecisionJournalKind): DecisionJournalEntry => {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1355,6 +1595,9 @@ const createDecisionJournalEntry = (kind: DecisionJournalKind): DecisionJournalE
     gridStepPct: recommendedGridStepPct.value,
     sellPlanLabel: actionCenter.value.sellPlanLabel,
     sellPlanDetail: actionCenter.value.sellPlanDetail,
+    sellProfitPct: actionSellSettings.value.profitPct,
+    sellTrailPct: actionSellSettings.value.trailPct,
+    sellFixedPct: actionSellSettings.value.fixedSellPct,
     riskState: riskGovernor.value.state,
     riskReason: riskGovernor.value.reason,
     sellDelayMode: sellDelayPlan.value.mode,
@@ -2002,5 +2245,103 @@ onMounted(() => {
   font-size: 10px;
   font-style: italic;
   text-align: center;
+}
+
+.review-horizon-control {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+}
+
+.review-horizon-control button {
+  min-width: 28px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  transition: all 0.15s ease;
+}
+
+.review-horizon-control button.active {
+  background: var(--color-brand-blue);
+  color: #fff;
+}
+
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  margin-top: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.review-entry {
+  min-width: 0;
+  padding: 8px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  cursor: help;
+}
+
+.review-entry-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.review-entry-head strong {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-entry-head small,
+.review-entry p {
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 9px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-entry p {
+  margin-top: 5px;
+}
+
+.review-entry-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.review-entry-metrics span {
+  overflow: hidden;
+  padding: 4px;
+  background: var(--color-bg-surface);
+  border-radius: 5px;
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>
