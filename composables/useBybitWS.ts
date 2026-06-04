@@ -117,6 +117,13 @@ export const useBybitWS = () => {
         }))
     }
 
+    const getPairFromSymbol = (symbol: string) => {
+        const knownPair = market.availablePairs.find(pair => pair.replace('/', '') === symbol)
+        if (knownPair) return knownPair
+        if (symbol.endsWith('USDT')) return `${symbol.slice(0, -4)}/USDT`
+        return symbol
+    }
+
     const unsubscribeTicker = (ws: WebSocket | { send: (data: string) => void }, pair: string, interval: string) => {
         const symbol = pair.replace('/', '')
         ws.send(JSON.stringify({
@@ -181,20 +188,22 @@ export const useBybitWS = () => {
             if (msg.topic === 'order') {
                 const orderDataList = Array.isArray(msg.data) ? msg.data as OrderPayload[] : []
                 orderDataList.forEach((o) => {
-                    // Only care about current active pair
                     const currentSymbol = market.activePair.replace('/', '')
-                    if (o.symbol === currentSymbol) {
-                        if (o.side === 'Buy' && o.orderStatus === 'Filled') {
-                            const entryPrice = parseFloat(o.avgPrice || o.price)
-                            const qty = parseFloat(o.cumExecQty || o.qty)
-                            virtualOrders.createTrailingSellFromBuy(market.activePair, {
-                                sourceOrderId: o.orderId,
-                                entryPrice,
-                                qty,
-                                currentPrice: market.currentTicker.price,
-                            })
-                        }
+                    const orderPair = getPairFromSymbol(o.symbol)
 
+                    if (o.side === 'Buy' && o.orderStatus === 'Filled') {
+                        const entryPrice = parseFloat(o.avgPrice || o.price)
+                        const qty = parseFloat(o.cumExecQty || o.qty)
+                        virtualOrders.createTrailingSellFromBuy(orderPair, {
+                            sourceOrderId: o.orderId,
+                            entryPrice,
+                            qty,
+                            currentPrice: o.symbol === currentSymbol ? market.currentTicker.price : entryPrice,
+                        })
+                    }
+
+                    // Keep the active orders table scoped to the currently selected pair.
+                    if (o.symbol === currentSymbol) {
                         if (['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)) {
                             orders.upsertOrder({
                                 id: o.orderId,

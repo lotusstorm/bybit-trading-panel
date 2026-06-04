@@ -10,6 +10,66 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
     </AppHeader>
 
     <main class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 custom-scrollbar pr-1">
+      <UICard v-if="!loadingHistory && !error" title="AI Copilot" :class="{ 'ring-1 ring-brand-blue/30': copilotMessages.length > 0 }">
+        <template #icon>
+          <LucideBot class="w-3.5 h-3.5 text-brand-blue" />
+        </template>
+
+        <template #extra>
+          <button class="ai-health-pill" :class="aiHealthClass" :title="aiHealthTooltip" @click="fetchAIHealth">
+            <span />
+            {{ aiHealthLabel }}
+          </button>
+        </template>
+
+        <div class="copilot-panel">
+          <div class="copilot-quick-row">
+            <button
+              v-for="prompt in copilotQuickPrompts"
+              :key="prompt.label"
+              @click="useCopilotQuickPrompt(prompt.text)">
+              {{ prompt.label }}
+            </button>
+          </div>
+
+          <div v-if="copilotMessages.length > 0" class="copilot-messages custom-scrollbar">
+            <div
+              v-for="message in copilotMessages"
+              :key="message.id"
+              class="copilot-message"
+              :class="message.role">
+              <strong>{{ message.role === 'user' ? 'You' : 'Copilot' }}</strong>
+              <p>{{ message.text }}</p>
+              <div v-if="message.risk || message.actions.length > 0" class="copilot-actions">
+                <span v-if="message.risk">{{ message.risk }}</span>
+                <span v-for="action in message.actions" :key="action">{{ action }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="copilot-empty">
+            Ask about grid risk, missing virtual sell plans, sell delay, or what to do with the current basket.
+          </div>
+
+          <div class="copilot-input-row">
+            <textarea
+              v-model="copilotPrompt"
+              rows="2"
+              placeholder="Ask about current pair, grid, sell delay, risk..."
+              @keydown.meta.enter.prevent="askCopilot"
+              @keydown.ctrl.enter.prevent="askCopilot" />
+            <UIButton
+              :variant="UI_VARIANT.PRIMARY"
+              :size="UI_SIZE.SM"
+              :loading="loadingCopilot"
+              :disabled="!copilotPrompt.trim() || loadingCopilot"
+              @click="askCopilot">
+              Ask
+            </UIButton>
+          </div>
+        </div>
+      </UICard>
+
       <div v-if="loadingHistory" class="min-h-[160px] flex items-center justify-center">
         <UICard class="w-full flex flex-col items-center justify-center p-8">
           <LucideLoader2 class="w-6 h-6 animate-spin text-brand-blue mb-2" />
@@ -677,6 +737,7 @@ import { useLocalStorage } from '@vueuse/core';
 import { useTradingProvider } from '~/services/api';
 import { useAuthStore } from '~/stores/auth';
 import { useMarketStore } from '~/stores/market';
+import { useVirtualOrdersStore } from '~/stores/virtualOrders';
 import { useBybitWS } from '~/composables/useBybitWS';
 import { calculateStats } from '~/utils/statsCalculator';
 import {
@@ -707,6 +768,36 @@ interface AIHistoryAnalysis {
 interface AIHistoryResponse {
   success?: boolean;
   analysis?: AIHistoryAnalysis;
+}
+
+interface AIHealthResponse {
+  success?: boolean;
+  provider?: string;
+  model?: string;
+  host?: string;
+  ready?: boolean;
+  reason?: string;
+}
+
+interface CopilotAnswer {
+  answer: string;
+  actions: string[];
+  risk: string;
+}
+
+interface CopilotApiResponse {
+  success?: boolean;
+  response?: CopilotAnswer;
+  provider?: string;
+  model?: string;
+}
+
+interface CopilotMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  actions: string[];
+  risk?: string;
 }
 
 type DecisionJournalKind = 'buy' | 'sell' | 'hold';
@@ -777,18 +868,24 @@ const getStatusMessage = (error: unknown, fallback: string) => {
 
 const auth = useAuthStore();
 const market = useMarketStore();
+const virtualOrdersStore = useVirtualOrdersStore();
 const provider = useTradingProvider();
 const { publicStatus } = useBybitWS();
 
 const globalLoading = ref(false);
 const loadingHistory = ref(false);
 const loadingAI = ref(false);
+const loadingAIHealth = ref(false);
+const loadingCopilot = ref(false);
 const error = ref('');
 
 const trades = ref<TradeData[]>([]);
 const marketCandles = ref<MarketCandle[]>([]);
 const stats = ref<StatData[]>([]);
 const aiAnalysis = ref<AIHistoryAnalysis | null>(null);
+const aiHealth = ref<AIHealthResponse | null>(null);
+const copilotPrompt = ref('');
+const copilotMessages = ref<CopilotMessage[]>([]);
 const analysisTab = ref<'performance' | 'basket'>('performance');
 const sellDelayHighs = useLocalStorage<Record<string, number>>('grid_sell_delay_highs', {});
 const trailingBacktestSettings = useLocalStorage<Record<string, { profitPct: number; trailPct: number; splitFixedSellPct?: number }>>(
@@ -803,6 +900,13 @@ const decisionJournal = useLocalStorage<DecisionJournalEntry[]>('grid_decision_j
 const decisionReviewHorizonDays = useLocalStorage<number>('grid_decision_review_horizon_days', 7);
 const journalNote = ref('');
 
+const copilotQuickPrompts = [
+  { label: 'Now', text: 'Что мне делать сейчас по этой паре с учетом сетки, BE, риска и sell delay?' },
+  { label: 'Sell Plan', text: 'Почему после сработавших buy может не появиться virtual sell plan и что проверить?' },
+  { label: 'Risk', text: 'Оцени риск продолжать покупки по сетке сейчас и где лучше заморозить новые buy.' },
+  { label: 'Delay', text: 'Как настроить sell delay/trailing, чтобы не продавать слишком рано пока цена растет?' }
+];
+
 const activeTimeFilter = computed({
   get: () => market.activeTimeFilter,
   set: (val) => market.setActiveTimeFilter(val)
@@ -816,6 +920,30 @@ const activePair = computed({
 const effectiveCurrentPrice = computed(() => {
   if (market.currentTicker.price > 0) return market.currentTicker.price;
   return [...trades.value].sort((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0;
+});
+
+const aiHealthLabel = computed(() => {
+  if (loadingAIHealth.value) return 'checking';
+  if (!aiHealth.value) return 'AI unknown';
+  return aiHealth.value.ready
+    ? `${aiHealth.value.provider ?? 'ai'}:${aiHealth.value.model ?? 'model'}`
+    : 'AI not ready';
+});
+
+const aiHealthClass = computed(() => {
+  if (loadingAIHealth.value) return 'checking';
+  if (aiHealth.value?.ready) return 'ready';
+  return 'error';
+});
+
+const aiHealthTooltip = computed(() => {
+  if (!aiHealth.value) return 'Click to check configured AI provider.';
+  return [
+    `Provider: ${aiHealth.value.provider ?? 'unknown'}`,
+    `Model: ${aiHealth.value.model ?? 'unknown'}`,
+    `Host: ${aiHealth.value.host ?? 'unknown'}`,
+    aiHealth.value.reason ? `Reason: ${aiHealth.value.reason}` : ''
+  ].filter(Boolean).join(' · ');
 });
 
 const basket = computed(() => calculateGridBasket(trades.value, effectiveCurrentPrice.value));
@@ -1827,6 +1955,7 @@ const fetchHistory = async () => {
     const rawTrades = await provider.getTradeHistory(activePair.value, activeTimeFilter.value);
     trades.value = rawTrades;
     stats.value = calculateStats(rawTrades);
+    virtualOrdersStore.syncSellPlansFromTrades(activePair.value, rawTrades, effectiveCurrentPrice.value);
 
     try {
       marketCandles.value = await provider.getMarketCandles(activePair.value, activeTimeFilter.value, '15');
@@ -1839,6 +1968,27 @@ const fetchHistory = async () => {
     error.value = getStatusMessage(err, 'Failed to load history data');
   } finally {
     loadingHistory.value = false;
+  }
+};
+
+const fetchAIHealth = async () => {
+  if (!auth.isAuthenticated) return;
+  loadingAIHealth.value = true;
+  try {
+    aiHealth.value = await useApiFetch<AIHealthResponse>('/api/bot/health', {
+      headers: { Authorization: `Bearer ${auth.token}` }
+    });
+  } catch (err) {
+    console.error('Failed to check AI health:', err);
+    aiHealth.value = {
+      success: false,
+      ready: false,
+      provider: 'unknown',
+      model: 'not configured',
+      reason: getStatusMessage(err, 'AI health check failed')
+    };
+  } finally {
+    loadingAIHealth.value = false;
   }
 };
 
@@ -1876,6 +2026,141 @@ const askAI = async () => {
   }
 };
 
+const buildCopilotContext = () => ({
+  pair: activePair.value,
+  timeFilter: activeTimeFilter.value,
+  livePrice: effectiveCurrentPrice.value,
+  publicWs: publicStatus.value,
+  basket: {
+    pnl: basket.value.totalPnl,
+    roiPct: basket.value.totalRoi,
+    breakEvenPrice: basket.value.cashBreakEvenPrice,
+    distanceToBreakEvenPct: basket.value.distanceToBreakEvenPct,
+    avgOpenPrice: basket.value.avgOpenPrice,
+    openCost: basket.value.remainingCostBasis,
+    openQty: basket.value.openQty,
+    oldestOpenAgeDays: basket.value.oldestOpenAgeDays,
+    returnedCapitalPct: basket.value.returnedCapitalPct,
+  },
+  actionCenter: {
+    decision: actionCenter.value.decision,
+    reason: actionCenter.value.reason,
+    nextBuyAmount: recommendedBuyAmount.value,
+    nextBuyPrice: recommendedBuyPrice.value,
+    gridStepPct: recommendedGridStepPct.value,
+    sellPlan: actionCenter.value.sellPlanLabel,
+    sellPlanDetail: actionCenter.value.sellPlanDetail,
+    evidence: actionCenter.value.evidence,
+  },
+  risk: {
+    state: riskGovernor.value.state,
+    reason: riskGovernor.value.reason,
+    openLoadPct: openExposurePct.value,
+    monthlyPacePct: monthlyRealizedPacePct.value,
+    riskRoomAmount: riskRoomAmount.value,
+  },
+  sellDelay: {
+    mode: sellDelayPlan.value.mode,
+    stopPrice: sellDelayPlan.value.stopPrice,
+    readyCost: sellDelayPlan.value.readyOpenCost,
+    readyQty: sellDelayPlan.value.readyQty,
+    readyBucketCount: sellDelayPlan.value.readyBucketCount,
+  },
+  backtest: {
+    profitPct: backtestProfitPct.value,
+    trailPct: backtestTrailPct.value,
+    splitFixedSellPct: splitFixedSellPct.value,
+    splitPnl: splitBacktest.value.totalPnl,
+    fixedPnl: trailingBacktest.value.fixedTotalPnl,
+    trailingPnl: trailingBacktest.value.trailingTotalPnl,
+    bestSplit: bestSplitBacktest.value
+      ? {
+          fixedSellPct: bestSplitBacktest.value.fixedSellPct,
+          totalPnl: bestSplitBacktest.value.totalPnl,
+          openQty: bestSplitBacktest.value.openQty,
+        }
+      : null,
+  },
+  decisionReview: {
+    horizonDays: decisionReviewHorizonDays.value,
+    reviewed: reviewSummary.value.reviewed,
+    qualityPct: reviewSummary.value.goodRate,
+    mainLeak: reviewSummary.value.mainLeak,
+    mainLeakDetail: reviewSummary.value.mainLeakDetail,
+  },
+  recentDecisions: recentDecisionJournal.value.slice(0, 3).map(entry => ({
+    kind: entry.kind,
+    decision: entry.decision,
+    note: entry.note,
+    price: entry.currentPrice,
+    createdAt: entry.createdAt,
+  })),
+  recentTrades: trades.value.slice(0, 12).map(trade => ({
+    type: trade.type,
+    price: trade.price,
+    qty: trade.qty,
+    amount: trade.amount,
+    timestamp: trade.timestamp,
+  })),
+});
+
+const askCopilot = async () => {
+  const prompt = copilotPrompt.value.trim();
+  if (!prompt || loadingCopilot.value) return;
+
+  const userMessage: CopilotMessage = {
+    id: `user-${Date.now()}`,
+    role: 'user',
+    text: prompt,
+    actions: [],
+  };
+  copilotMessages.value = [userMessage, ...copilotMessages.value].slice(0, 8);
+  copilotPrompt.value = '';
+  loadingCopilot.value = true;
+
+  try {
+    const res = await useApiFetch<CopilotApiResponse>('/api/bot/copilot', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.token}` },
+      body: {
+        question: prompt,
+        context: buildCopilotContext(),
+      }
+    });
+
+    const answer = res.response;
+    if (!res.success || !answer) {
+      throw new Error('AI copilot returned an empty response');
+    }
+
+    const assistantMessage: CopilotMessage = {
+      id: `assistant-${Date.now()}`,
+      role: 'assistant',
+      text: answer.answer,
+      actions: answer.actions,
+      risk: answer.risk,
+    };
+    copilotMessages.value = [assistantMessage, ...copilotMessages.value].slice(0, 8);
+  } catch (err) {
+    console.error('Failed to ask copilot:', err);
+    const errorMessage: CopilotMessage = {
+      id: `assistant-error-${Date.now()}`,
+      role: 'assistant',
+      text: getStatusMessage(err, 'AI copilot failed. Check provider settings and try again.'),
+      actions: ['Check AI Health', 'Verify OPENAI_API_KEY or Ollama server'],
+      risk: 'Unknown',
+    };
+    copilotMessages.value = [errorMessage, ...copilotMessages.value].slice(0, 8);
+  } finally {
+    loadingCopilot.value = false;
+  }
+};
+
+const useCopilotQuickPrompt = (prompt: string) => {
+  copilotPrompt.value = prompt;
+  askCopilot();
+};
+
 watch([() => market.activePair, activeTimeFilter], fetchHistory);
 
 watch([effectiveCurrentPrice, activePair], ([price, pair]) => {
@@ -1891,6 +2176,7 @@ watch([effectiveCurrentPrice, activePair], ([price, pair]) => {
 
 onMounted(() => {
   market.fetchAvailablePairs();
+  fetchAIHealth();
   if (auth.isAuthenticated) fetchHistory();
 });
 </script>
@@ -1907,6 +2193,189 @@ onMounted(() => {
 .custom-scrollbar::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.1);
   border-radius: 4px;
+}
+
+.ai-health-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 150px;
+  gap: 5px;
+  padding: 4px 7px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 999px;
+  color: var(--color-text-muted);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.ai-health-pill span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.ai-health-pill.ready {
+  color: var(--color-brand-green);
+  border-color: color-mix(in srgb, var(--color-brand-green) 35%, transparent);
+}
+
+.ai-health-pill.ready span {
+  background: var(--color-brand-green);
+}
+
+.ai-health-pill.checking {
+  color: var(--color-brand-blue);
+  border-color: color-mix(in srgb, var(--color-brand-blue) 35%, transparent);
+}
+
+.ai-health-pill.checking span {
+  background: var(--color-brand-blue);
+}
+
+.ai-health-pill.error {
+  color: var(--color-brand-red);
+  border-color: color-mix(in srgb, var(--color-brand-red) 35%, transparent);
+}
+
+.ai-health-pill.error span {
+  background: var(--color-brand-red);
+}
+
+.copilot-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.copilot-quick-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.copilot-quick-row button {
+  overflow: hidden;
+  height: 24px;
+  padding: 0 6px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 7px;
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.copilot-quick-row button:hover {
+  color: var(--color-text-primary);
+  border-color: var(--color-brand-blue);
+}
+
+.copilot-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.copilot-message {
+  min-width: 0;
+  padding: 8px;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+}
+
+.copilot-message.assistant {
+  border-color: color-mix(in srgb, var(--color-brand-blue) 28%, var(--color-border-subtle));
+}
+
+.copilot-message strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-text-dim);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.copilot-message p {
+  color: var(--color-text-primary);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.copilot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.copilot-actions span {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 5px;
+  background: var(--color-bg-surface);
+  border-radius: 999px;
+  color: var(--color-text-muted);
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copilot-empty {
+  padding: 12px 8px;
+  background: var(--color-bg-base);
+  border: 1px dashed var(--color-border-subtle);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.copilot-input-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.copilot-input-row textarea {
+  min-width: 0;
+  max-height: 74px;
+  padding: 7px 8px;
+  resize: vertical;
+  background: var(--color-bg-base);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  color: var(--color-text-primary);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  outline: none;
+}
+
+.copilot-input-row textarea::placeholder {
+  color: var(--color-text-muted);
 }
 
 .metric-tile {

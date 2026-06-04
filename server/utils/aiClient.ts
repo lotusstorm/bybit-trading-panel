@@ -39,7 +39,7 @@ const hasValue = (value: unknown) => typeof value === 'string' && value.trim().l
 
 const normalizeBaseUrl = (value: string) => value.replace(/\/+$/, '');
 
-const getAISettings = (): AISettings => {
+export const getAISettings = (): AISettings => {
     const config = useRuntimeConfig();
     const configuredProvider = String(config.aiProvider || '').trim().toLowerCase();
     const openaiApiKey = String(config.openaiApiKey || '').trim();
@@ -69,6 +69,25 @@ const getAISettings = (): AISettings => {
         provider,
         baseUrl: normalizeBaseUrl(String(config.ollamaBaseUrl || 'http://127.0.0.1:11434')),
         model: String(config.ollamaModel || 'qwen3.5:9b').trim(),
+    };
+};
+
+export const getAIStatus = () => {
+    const settings = getAISettings();
+    let host = settings.baseUrl;
+
+    try {
+        const url = new URL(settings.baseUrl);
+        host = url.host;
+    } catch {
+        // Keep the configured value if it is not a standard URL.
+    }
+
+    return {
+        provider: settings.provider,
+        model: settings.model,
+        host,
+        ready: settings.provider === 'openai' ? hasValue(settings.apiKey) : hasValue(settings.baseUrl),
     };
 };
 

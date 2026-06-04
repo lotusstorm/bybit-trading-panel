@@ -62,6 +62,7 @@ import type { StatData } from '~/types'
 import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
+import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import { useBybitWS } from '~/composables/useBybitWS'
 import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
 import { UI_VARIANT, UI_SIZE } from '~/types/ui'
@@ -69,6 +70,7 @@ import { UI_VARIANT, UI_SIZE } from '~/types/ui'
 const auth = useAuthStore()
 const market = useMarketStore()
 const ordersStore = useOrdersStore()
+const virtualOrdersStore = useVirtualOrdersStore()
 const provider = useTradingProvider()
 // Websockets
 const { balanceUpdate, orderUpdate } = useBybitWS()
@@ -154,16 +156,18 @@ const refreshData = async () => {
   try {
     const pair = activePair.value
     // Initial fetch for non-ws data or first sync
-    const [s, o, b, cb] = await Promise.all([
+    const [s, o, b, cb, trades] = await Promise.all([
       provider.getStats(pair, activeTimeFilter.value),
       provider.getOrders(pair),
       provider.getBalance('USDT'),
-      provider.getBalance(coinSymbol.value)
+      provider.getBalance(coinSymbol.value),
+      provider.getTradeHistory(pair, activeTimeFilter.value)
     ])
     stats.value = s
     ordersStore.setOrders(o)
     balance.value = b
     coinBalance.value = cb
+    virtualOrdersStore.syncSellPlansFromTrades(pair, trades, market.currentTicker.price)
   } catch (err) {
     console.error('Failed to load API data:', err)
     if (hasStatusCode(err, 401)) auth.logout()

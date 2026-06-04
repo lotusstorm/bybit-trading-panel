@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { useLocalStorage } from '@vueuse/core'
-import type { OrderData } from '~/types'
+import type { OrderData, TradeData } from '~/types'
 import { OrderSide } from '~/utils/constants'
 
 const DEFAULT_PROFIT_PCT = 3
@@ -13,9 +13,50 @@ interface SellStrategySettings {
     splitFixedSellPct?: number
 }
 
+interface OpenBuyLot {
+    sourceOrderId: string
+    entryPrice: number
+    qty: number
+    timestamp: number
+}
+
 const clampPct = (value: number, min: number, max: number, fallback: number) => {
     if (!Number.isFinite(value)) return fallback
     return Math.min(max, Math.max(min, value))
+}
+
+const getOpenBuyLots = (trades: TradeData[]): OpenBuyLot[] => {
+    const lots: OpenBuyLot[] = []
+    const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp)
+
+    for (const trade of sortedTrades) {
+        if (!Number.isFinite(trade.qty) || trade.qty <= 0 || trade.price <= 0) continue
+
+        if (trade.type === OrderSide.BUY) {
+            lots.push({
+                sourceOrderId: `exec-${trade.id}`,
+                entryPrice: trade.price,
+                qty: trade.qty,
+                timestamp: trade.timestamp,
+            })
+            continue
+        }
+
+        let remainingSellQty = trade.qty
+        while (remainingSellQty > 0 && lots.length > 0) {
+            const lot = lots[0]
+            if (!lot) break
+            const consumedQty = Math.min(lot.qty, remainingSellQty)
+            lot.qty -= consumedQty
+            remainingSellQty -= consumedQty
+
+            if (lot.qty <= 1e-12) {
+                lots.shift()
+            }
+        }
+    }
+
+    return lots.filter(lot => lot.qty > 1e-12)
 }
 
 export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
@@ -215,6 +256,30 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         }
     }
 
+    const syncSellPlansFromTrades = (pair: string, trades: TradeData[], currentPrice?: number) => {
+        if (!pair || trades.length === 0) return 0
+
+        const openBuyLots = getOpenBuyLots(trades)
+        let createdCount = 0
+
+        for (const lot of openBuyLots) {
+            const created = createTrailingSellFromBuy(pair, {
+                sourceOrderId: lot.sourceOrderId,
+                entryPrice: lot.entryPrice,
+                qty: lot.qty,
+                currentPrice,
+            })
+
+            if (created) createdCount += 1
+        }
+
+        if (currentPrice && currentPrice > 0) {
+            syncTrailingSellOrders(pair, currentPrice)
+        }
+
+        return createdCount
+    }
+
     return {
         orders,
         getOrdersForPair,
@@ -226,6 +291,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         updateOrderQty,
         createTrailingSellFromBuy,
         syncTrailingSellOrders,
+        syncSellPlansFromTrades,
         defaultOrder
     }
 })
