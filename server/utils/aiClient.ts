@@ -35,9 +35,44 @@ interface AISettings {
     apiKey?: string;
 }
 
+interface AIConnectionStatus {
+    ok: boolean;
+    reason?: string;
+}
+
 const hasValue = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
 
 const normalizeBaseUrl = (value: string) => value.replace(/\/+$/, '');
+
+const isAbortError = (error: unknown) => (
+    error instanceof Error && error.name === 'AbortError'
+);
+
+const fetchWithTimeout = async (url: string, init: RequestInit = {}, timeoutMs = 15_000) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        return await fetch(url, {
+            ...init,
+            signal: controller.signal,
+        });
+    } finally {
+        clearTimeout(timeout);
+    }
+};
+
+const getConnectionErrorMessage = (settings: AISettings, error: unknown) => {
+    if (isAbortError(error)) {
+        return `${settings.provider} timed out at ${settings.baseUrl}`;
+    }
+
+    if (settings.provider === 'ollama') {
+        return `Ollama is not reachable at ${settings.baseUrl}. Start Ollama or set AI_PROVIDER=openai with OPENAI_API_KEY.`;
+    }
+
+    return `OpenAI API is not reachable at ${settings.baseUrl}. Check OPENAI_API_KEY, OPENAI_BASE_URL and network access.`;
+};
 
 export const getAISettings = (): AISettings => {
     const config = useRuntimeConfig();
@@ -91,6 +126,42 @@ export const getAIStatus = () => {
     };
 };
 
+export const checkAIConnection = async (): Promise<ReturnType<typeof getAIStatus> & AIConnectionStatus> => {
+    const settings = getAISettings();
+    const status = getAIStatus();
+
+    try {
+        const response = settings.provider === 'openai'
+            ? await fetchWithTimeout(`${settings.baseUrl}/models`, {
+                headers: { Authorization: `Bearer ${settings.apiKey}` },
+            }, 5_000)
+            : await fetchWithTimeout(`${settings.baseUrl}/api/tags`, {}, 3_000);
+
+        if (!response.ok) {
+            const errorBody = await readErrorBody(response);
+            return {
+                ...status,
+                ready: false,
+                ok: false,
+                reason: `${settings.provider} health check failed (${response.status})${errorBody ? `: ${errorBody}` : ''}`,
+            };
+        }
+
+        return {
+            ...status,
+            ready: true,
+            ok: true,
+        };
+    } catch (error) {
+        return {
+            ...status,
+            ready: false,
+            ok: false,
+            reason: getConnectionErrorMessage(settings, error),
+        };
+    }
+};
+
 const readErrorBody = async (response: Response) => {
     try {
         return await response.text();
@@ -115,14 +186,19 @@ const requestOpenAI = async (settings: AISettings, options: StructuredAIOptions)
         body.temperature = options.temperature;
     }
 
-    const response = await fetch(`${settings.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${settings.apiKey}`,
-        },
-        body: JSON.stringify(body),
-    });
+    let response: Response;
+    try {
+        response = await fetchWithTimeout(`${settings.baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${settings.apiKey}`,
+            },
+            body: JSON.stringify(body),
+        });
+    } catch (error) {
+        throw createError({ statusCode: 502, statusMessage: getConnectionErrorMessage(settings, error) });
+    }
 
     if (!response.ok) {
         const errorBody = await readErrorBody(response);
@@ -140,16 +216,21 @@ const requestOpenAI = async (settings: AISettings, options: StructuredAIOptions)
 };
 
 const requestOllama = async (settings: AISettings, options: StructuredAIOptions) => {
-    const response = await fetch(`${settings.baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            model: settings.model,
-            messages: options.messages,
-            stream: false,
-            format: 'json',
-        }),
-    });
+    let response: Response;
+    try {
+        response = await fetchWithTimeout(`${settings.baseUrl}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                model: settings.model,
+                messages: options.messages,
+                stream: false,
+                format: 'json',
+            }),
+        });
+    } catch (error) {
+        throw createError({ statusCode: 502, statusMessage: getConnectionErrorMessage(settings, error) });
+    }
 
     if (!response.ok) {
         const errorBody = await readErrorBody(response);

@@ -1,14 +1,14 @@
 import { checkAuth } from '~/server/utils/jwt';
-import { getAIStatus } from '~/server/utils/aiClient';
+import { checkAIConnection } from '~/server/utils/aiClient';
 import { getErrorMessage } from '~/server/utils/error';
 
-export default defineEventHandler((event) => {
+export default defineEventHandler(async (event) => {
     checkAuth(event);
 
     try {
         return {
             success: true,
-            ...getAIStatus(),
+            ...await checkAIConnection(),
         };
     } catch (error) {
         return {
