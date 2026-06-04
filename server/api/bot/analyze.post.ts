@@ -2,16 +2,11 @@ import { RSI, EMA, ATR } from 'technicalindicators';
 import type { KlineIntervalV3 } from 'bybit-api';
 import { getErrorMessage } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
+import { requestStructuredAI } from '~/server/utils/aiClient';
 
 interface AnalyzeBody {
     symbol?: string;
     interval?: string;
-}
-
-interface OllamaResponse {
-    message?: {
-        content?: string;
-    };
 }
 
 interface ParsedOrderSignal {
@@ -129,31 +124,13 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
 }
 `;
 
-        console.log(prompt, 'prompt');
-
-        const ollamaResponse = await fetch('http://127.0.0.1:11434/api/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                model: 'qwen3.5:9b',
-                messages: [
-                    { role: 'system', content: 'You are a structured data generator. Return strictly valid JSON.' },
-                    { role: 'user', content: prompt }
-                ],
-                stream: false,
-                format: 'json'
-            })
+        const aiResponse = await requestStructuredAI({
+            messages: [
+                { role: 'system', content: 'You are a structured data generator. Return strictly valid JSON.' },
+                { role: 'user', content: prompt }
+            ],
         });
-
-        if (!ollamaResponse.ok) {
-            console.error('Ollama HTTP error:', ollamaResponse.status, await ollamaResponse.text());
-            throw createError({ statusCode: 502, statusMessage: 'Ollama API error' });
-        }
-
-        const ollamaData = await ollamaResponse.json() as OllamaResponse;
-        const contentMessage = ollamaData.message?.content || '{}';
-
-        console.log(contentMessage, 'contentMessage');
+        const contentMessage = aiResponse.content;
         
         let parsedData: ParsedOrderResponse;
         try {
@@ -186,7 +163,7 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
                 }
             }
         } catch {
-            console.error('Failed to parse JSON from Ollama:', contentMessage);
+            console.error(`Failed to parse JSON from ${aiResponse.provider}:`, contentMessage);
             throw createError({ statusCode: 500, statusMessage: 'Invalid JSON from AI model' });
         }
 
@@ -194,6 +171,8 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
             success: true,
             reason: parsedData.reason,
             signals: parsedData.orders,
+            provider: aiResponse.provider,
+            model: aiResponse.model,
         };
 
     } catch (e) {

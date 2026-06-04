@@ -122,7 +122,7 @@ const headerHint = computed(() => {
 
 const emptyText = computed(() => {
     if (props.sideFilter === OrderSide.SELL) return 'No virtual sell plan yet'
-    return 'Waiting for bot signals...'
+    return 'Waiting for AI signals...'
 })
 
 const headerClass = computed(() => props.sideFilter === OrderSide.SELL ? 'text-brand-red' : 'text-brand-green')
@@ -204,7 +204,7 @@ const askAI = async () => {
         }
     } catch (e) {
         console.error('AI Analysis Error:', e)
-        aiReason.value = '❌ AI Analysis failed. Make sure Ollama is running locally.'
+        aiReason.value = 'AI analysis failed. Check AI_PROVIDER and API key/server settings.'
     } finally {
         isAnalyzing.value = false
     }

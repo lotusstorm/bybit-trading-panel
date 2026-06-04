@@ -17,6 +17,8 @@ export default defineNitroPlugin(() => {
     const config = useRuntimeConfig();
     const origins = splitOrigins(config.corsOrigins);
     const apiBase = config.public.apiBase;
+    const aiProvider = String(config.aiProvider || '').trim().toLowerCase();
+    const openaiApiKey = config.openaiApiKey;
 
     if (!hasValue(config.bybitApiKey) || !hasValue(config.bybitApiSecret)) {
         warnConfig('BYBIT_API_KEY or BYBIT_API_SECRET is missing. Bybit API routes will fail.');
@@ -48,5 +50,17 @@ export default defineNitroPlugin(() => {
 
     if (origins.some(origin => origin.startsWith('chrome-extension://')) && !hasValue(apiBase)) {
         warnConfig('API_BASE is empty. Chrome extension builds need an absolute API base URL such as http://localhost:3000.');
+    }
+
+    if (aiProvider && !['openai', 'ollama'].includes(aiProvider)) {
+        warnConfig('AI_PROVIDER must be either openai or ollama.');
+    }
+
+    if (aiProvider === 'openai' && !hasValue(openaiApiKey)) {
+        warnConfig('AI_PROVIDER=openai requires OPENAI_API_KEY.');
+    }
+
+    if (!aiProvider && hasValue(openaiApiKey)) {
+        warnConfig('OPENAI_API_KEY is set, so AI routes will use OpenAI unless AI_PROVIDER=ollama is configured.');
     }
 });

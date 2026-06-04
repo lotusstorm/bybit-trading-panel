@@ -98,7 +98,7 @@ v-else-if="loadingAI"
 v-if="!aiAnalysis && !loadingAI"
               class="mt-1 text-xs text-text-muted leading-relaxed bg-bg-base rounded-[8px] p-3 border border-border-subtle border-dashed w-full text-center flex flex-col items-center gap-2">
               <LucideBrain class="w-4 h-4 opacity-40" />
-              Ask the local AI behavior models to review your trades and provide strategic adjustments.
+              Ask the configured AI advisor to review your trades and provide strategic adjustments.
             </div>
 
             <div v-if="aiAnalysis" class="flex flex-col gap-3">

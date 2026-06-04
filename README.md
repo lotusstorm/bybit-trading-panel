@@ -26,6 +26,19 @@ Copy the env example and fill local secrets:
 cp .env.example .env
 ```
 
+## AI Advisor
+
+By default the AI routes use local Ollama. To use OpenAI API instead, set these server-only values in `.env`:
+
+```env
+AI_PROVIDER=openai
+OPENAI_API_KEY=sk-your-key
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4o-mini
+```
+
+The key is read only by Nuxt server routes and is not exposed to the browser or Chrome extension bundle. You can also point `OPENAI_BASE_URL` at an OpenAI-compatible gateway if needed.
+
 ## Development Server
 
 Start the development server on `http://localhost:3000`:
