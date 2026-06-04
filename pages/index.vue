@@ -36,6 +36,14 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
 :buy-stats="buyStat" :sell-stats="sellStat" :realized-profit="totalProfit"
         :potential-profit="potentialProfit" />
 
+      <TradeDecisionStrip
+        :active-pair="activePair"
+        :current-price="market.currentTicker.price"
+        :be-price="bePrice"
+        :avg-buy-price="avgBuyPrice"
+        :net-coins="netCoins"
+        :orders="ordersStore.activeOrders" />
+
       <BuyPanel
 v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
         :orders="ordersStore.activeOrders" :active-pair="activePair" :net-coins="netCoins" :avg-buy-price="avgBuyPrice"
@@ -53,6 +61,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import BuyPanel from '~/components/BuyPanel.vue'
 import SellPanel from '~/components/SellPanel.vue'
 import TradeStats from '~/components/TradeStats.vue'
+import TradeDecisionStrip from '~/components/TradeDecisionStrip.vue'
 import MarketTickerStats from '~/components/MarketTickerStats.vue'
 // import WalletStats from '~/components/WalletStats.vue'
 import MarketAnalysis from '~/components/MarketAnalysis.vue'
