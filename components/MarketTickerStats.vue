@@ -3,11 +3,11 @@
         <UIStatItem align="left" class="min-w-[80px]">
             <div class="flex flex-col">
                 <span
-class="font-sans text-[15px] font-bold tracking-tight"
+class="font-sans text-[14px] font-bold tracking-tight leading-tight"
                     :class="priceIsUp ? 'text-brand-green' : 'text-brand-red'">
                     {{ ticker.price }}
                 </span>
-                <span class="text-[10px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
+                <span class="text-[9px] text-text-dim font-medium leading-none">≈ {{ ticker.price }} USD</span>
             </div>
         </UIStatItem>
         <UIStatItem

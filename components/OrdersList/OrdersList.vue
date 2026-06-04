@@ -1,16 +1,38 @@
 <template>
   <div
     class="flex min-h-0 flex-col gap-1"
-    :class="[props.compact ? 'mt-1' : 'mt-2', props.fillHeight ? 'flex-1 overflow-hidden' : '']"
+    :class="[props.headerTitle ? '' : props.compact ? 'mt-1' : 'mt-2', props.fillHeight ? 'flex-1 overflow-hidden' : '']"
     data-testid="orders-list">
     <!-- Actions Header -->
-    <div class="flex justify-between items-center mb-2.5 gap-2">
-      <UIButton :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS" @click="showAll = !showAll">
-        {{ showAll ? 'Show Matching' : 'Show All' }}
-      </UIButton>
-      <UIButton :variant="UI_VARIANT.DANGER" :size="UI_SIZE.XS" @click="cancelAll">
-        Cancel All
-      </UIButton>
+    <div class="flex items-center justify-between gap-2 px-1 mb-1">
+      <div v-if="props.headerTitle" class="flex min-w-0 items-center gap-2">
+        <div class="h-1.5 w-1.5 shrink-0 rounded-full" :class="headerDotClass" />
+        <div class="min-w-0 truncate text-[10px] font-bold uppercase tracking-wider text-text-dim">
+          {{ props.headerTitle }}
+        </div>
+        <div class="shrink-0 font-sans text-[9px] font-semibold text-text-muted">
+          {{ orderCountLabel }}
+        </div>
+      </div>
+      <div v-else class="min-w-0" />
+      <div class="flex shrink-0 items-center gap-1.5">
+        <UIButton
+          :variant="UI_VARIANT.SECONDARY"
+          :size="UI_SIZE.XS"
+          :title="showAll ? 'Show matching orders' : 'Show all orders'"
+          class="h-6 px-2"
+          @click="showAll = !showAll">
+          {{ showAll ? 'Match' : 'All' }}
+        </UIButton>
+        <UIButton
+          :variant="UI_VARIANT.DANGER"
+          :size="UI_SIZE.XS"
+          title="Cancel all orders"
+          class="h-6 px-2"
+          @click="cancelAll">
+          Cancel All
+        </UIButton>
+      </div>
     </div>
 
     <!-- Order Rows -->
@@ -82,6 +104,7 @@ const props = withDefaults(defineProps<{
   price?: number,
   compact?: boolean,
   fillHeight?: boolean,
+  headerTitle?: string,
   side?: OrderSide,
   instrumentRules?: InstrumentRules
 }>(), {
@@ -93,6 +116,7 @@ const props = withDefaults(defineProps<{
   price: 0,
   compact: false,
   fillHeight: false,
+  headerTitle: '',
   side: undefined,
   instrumentRules: undefined
 })
@@ -107,14 +131,18 @@ const orderListClass = computed(() => (
     : 'max-h-[min(420px,48dvh)]'
 ))
 
-const filteredOrders = computed(() => {
-  // 1. Filter by side if provided, otherwise by activeTab
-  const targetSide = props.side || props.activeTab
-  const bySide = (props.orders || []).filter(o => o.type === targetSide)
+const targetSide = computed(() => props.side || props.activeTab)
 
+const headerDotClass = computed(() => (
+  targetSide.value === OrderSide.SELL ? 'bg-brand-red' : 'bg-brand-green'
+))
+
+const sideOrders = computed(() => (props.orders || []).filter(o => o.type === targetSide.value))
+
+const filteredOrders = computed(() => {
   // 2. Apply "Matching" logic if showAll is false
   if (showAll.value) {
-    return bySide
+    return sideOrders.value
   }
 
   let accumulatedCoins = 0
@@ -123,7 +151,7 @@ const filteredOrders = computed(() => {
   // "Matching" means:
   // For SELL: price >= avgBuyPrice AND we still have coins to sell
   // For BUY: price <= avgSellPrice (or some other logic if desired, but primarily applied to SELL)
-  for (const order of bySide) {
+  for (const order of sideOrders.value) {
     if (order.type === OrderSide.SELL) {
       if (order.price >= props.avgBuyPrice && accumulatedCoins < props.netCoins) {
         result.push(order)
@@ -136,6 +164,14 @@ const filteredOrders = computed(() => {
   }
 
   return result
+})
+
+const orderCountLabel = computed(() => {
+  if (filteredOrders.value.length === sideOrders.value.length) {
+    return String(sideOrders.value.length)
+  }
+
+  return `${filteredOrders.value.length}/${sideOrders.value.length}`
 })
 
 const selectOrder = (order: OrderData) => {

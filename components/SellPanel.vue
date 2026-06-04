@@ -7,14 +7,12 @@
         </UICard>
 
         <!-- Bottom Section: Real Active Sell Orders -->
-        <UICard title="Active Sell Orders" class="order-panel-card">
-            <template #icon>
-                <div class="w-1.5 h-1.5 rounded-full bg-brand-red"/>
-            </template>
+        <UICard class="order-panel-card">
             <OrdersList
 :orders="orders" :avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice"
                 :active-tab="OrderSide.SELL" :net-coins="netCoins" :active-pair="activePair" :price="ticker.price"
-                :compact="false" :side="OrderSide.SELL" :instrument-rules="instrumentRules" fill-height />
+                :compact="false" :side="OrderSide.SELL" header-title="Active Sell Orders"
+                :instrument-rules="instrumentRules" fill-height />
         </UICard>
     </div>
 </template>

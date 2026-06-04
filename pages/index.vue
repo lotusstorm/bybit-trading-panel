@@ -1,16 +1,16 @@
 <template>
-  <div class="flex flex-col gap-2 relative h-full">
+  <div class="flex flex-col gap-1.5 relative h-full">
     <UICard :padding="false">
-      <div class="flex bg-bg-surface p-1 rounded-[12px]">
+      <div class="flex bg-bg-surface p-0.5 rounded-[10px]">
         <UIButton
 :variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
-          :size="UI_SIZE.SM" class="flex-1"
+          :size="UI_SIZE.XS" class="h-6 flex-1"
           @click="activeTab = OrderSide.BUY">
           Buy
         </UIButton>
         <UIButton
 :variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST"
-          :size="UI_SIZE.SM" class="flex-1"
+          :size="UI_SIZE.XS" class="h-6 flex-1"
           @click="activeTab = OrderSide.SELL">
           Sell
         </UIButton>
@@ -22,7 +22,7 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
       @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" />
 
     <!-- Dynamic Panels -->
-    <main class="flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
+    <main class="flex flex-1 min-h-0 flex-col gap-1.5 overflow-hidden">
       <!-- <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" /> -->
 

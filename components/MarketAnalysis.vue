@@ -1,10 +1,10 @@
 <template>
-    <UIStatBar class="flex justify-between gap-1.5 p-1.5!">
+    <UIStatBar class="flex justify-between gap-1 p-1!">
         <!-- Interval Selector -->
         <div class="flex shrink-0 self-stretch items-center">
             <select
 :value="market.klineInterval"
-                class="bg-bg-base border border-border-subtle text-text-primary text-[10px] font-bold rounded-[6px] px-0.5 py-1.5 outline-none cursor-pointer focus:border-brand-green transition-colors w-[50px]"
+                class="bg-bg-base border border-border-subtle text-text-primary text-[9px] font-bold rounded-[6px] h-7 px-1 outline-none cursor-pointer focus:border-brand-green transition-colors w-[46px]"
                 title="Выберите таймфрейм для анализа"
                 @change="e => market.setKlineInterval((e.target as HTMLSelectElement).value)">
                 <option value="15">15M</option>

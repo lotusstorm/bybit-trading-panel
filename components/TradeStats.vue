@@ -1,9 +1,9 @@
 <template>
-    <div class="flex gap-2 font-sans select-none">
+    <div class="flex gap-1.5 font-sans select-none">
         <!-- Main Stats Card (Buy & Sell Rows) -->
         <UICard class="flex-grow" :padding="false">
             <!-- BUY ROW -->
-            <div class="flex items-center p-1.5">
+            <div class="flex items-center p-1">
                 <UIStatItem
 label="Buy" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="buyPrice.toFixed(3)"
                     suffix="U" />
@@ -19,7 +19,7 @@ label="Spent" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="buyAmount.toFixed(2
             <div class="h-[1px] w-full bg-border-subtle"/>
 
             <!-- SELL ROW -->
-            <div class="flex items-center p-1.5">
+            <div class="flex items-center p-1">
                 <UIStatItem
 label="Sell" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="sellPrice.toFixed(3)"
                     suffix="U">
@@ -45,8 +45,8 @@ label="Received" :align="UI_ALIGN.LEFT" class="w-[35%]" :value="sellAmount.toFix
         </UICard>
 
         <!-- Profit Vertical Card (Realized & Potential) -->
-        <UICard class="w-[100px] flex flex-col items-center justify-between" :padding="false">
-            <div class="py-1.5 flex flex-col items-center">
+        <UICard class="w-[92px] flex flex-col items-center justify-between" :padding="false">
+            <div class="py-1 flex flex-col items-center">
                 <UIStatItem
 label="Realized" :value="realizedProfit.toFixed(1)" suffix="U"
                     :value-class="realizedProfitClass" />
@@ -54,7 +54,7 @@ label="Realized" :value="realizedProfit.toFixed(1)" suffix="U"
 
             <div class="h-[1px] w-12 bg-border-subtle"/>
 
-            <div class="py-1.5 flex flex-col items-center">
+            <div class="py-1 flex flex-col items-center">
                 <UIStatItem
 label="Potential" :value="potentialProfit.toFixed(1)" suffix="U"
                     :value-class="potentialProfitClass" />

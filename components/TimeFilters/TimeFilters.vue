@@ -1,20 +1,20 @@
 <template>
   <div
-    class="flex bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[10px] font-bold text-text-dim h-[30px]">
+    class="flex h-7 bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[9px] font-bold text-text-dim">
     <button
-v-for="tf in TIME_FILTERS" :key="tf" class="px-2.5 py-1.5 transition-all text-center min-w-[42px]"
+v-for="tf in TIME_FILTERS" :key="tf" class="px-2 transition-all text-center min-w-[36px]"
       :class="activeFilter === tf ? 'bg-bg-base text-text-primary' : 'hover:bg-bg-surface hover:text-text-dim'"
       @click="emit('update:activeFilter', tf)">
       {{ tf }}
     </button>
     <div
-      class="flex items-center min-w-[40px] border-l border-border-subtle transition-all focus-within:bg-bg-base focus-within:text-text-primary"
+      class="flex items-center min-w-[36px] border-l border-border-subtle transition-all focus-within:bg-bg-base focus-within:text-text-primary"
       :class="!isStandardFilter ? 'bg-bg-base text-text-primary' : 'hover:bg-bg-surface hover:text-text-dim'">
       <input
 v-model="customDaysInput" type="number"
-        class="w-full bg-transparent text-center outline-none px-2 py-1.5 hide-arrows placeholder:text-text-dim/50"
+        class="w-full bg-transparent text-center outline-none px-1.5 hide-arrows placeholder:text-text-dim/50"
         placeholder="Days" @keyup.enter="applyCustom" @blur="applyCustom" >
-      <span v-if="customDaysInput" class="pr-2 text-text-dim">d</span>
+      <span v-if="customDaysInput" class="pr-1.5 text-text-dim">d</span>
     </div>
   </div>
 </template>

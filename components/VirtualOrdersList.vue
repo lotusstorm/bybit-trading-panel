@@ -1,7 +1,7 @@
 <template>
-    <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden p-1.5">
-        <div class="flex items-center justify-between px-1 mb-2">
-            <div class="flex items-center gap-2">
+    <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden p-1">
+        <div class="flex items-center justify-between px-1 mb-1">
+            <div class="flex items-center gap-1.5">
                 <span class="text-[10px] uppercase font-bold" :class="headerClass">{{ headerTitle }}</span>
                 <UIButton
 v-if="showAiButton" :loading="isAnalyzing" :variant="UI_VARIANT.SUCCESS" :size="UI_SIZE.XS"
@@ -14,7 +14,7 @@ v-if="showAiButton" :loading="isAnalyzing" :variant="UI_VARIANT.SUCCESS" :size="
 
         <div
 v-if="aiReason"
-            class="text-[10px] text-text-dim bg-bg-surface p-2.5 rounded-[8px] mb-2 border border-border-subtle">
+            class="text-[10px] text-text-dim bg-bg-surface p-1.5 rounded-[8px] mb-1 border border-border-subtle">
             {{ aiReason }}
         </div>
 
@@ -68,7 +68,7 @@ v-if="order.virtual"
         <!-- Empty State / Placeholder if no suggestions -->
         <div
 v-if="virtualOrders.length === 0"
-            class="py-4 border border-dashed border-border-subtle rounded flex items-center justify-center text-[10px] text-text-dim italic">
+            class="py-2 border border-dashed border-border-subtle rounded flex items-center justify-center text-[10px] text-text-dim italic">
             {{ emptyText }}
         </div>
     </div>
@@ -366,10 +366,10 @@ onMounted(() => {
     justify-content: space-between;
     gap: 4px;
     min-width: 0;
-    padding: 4px 6px;
+    padding: 3px 5px;
     background: var(--color-bg-base);
     border: 1px solid var(--color-border-subtle);
-    border-radius: 6px;
+    border-radius: 5px;
 }
 
 .sell-plan-control span {
@@ -381,7 +381,7 @@ onMounted(() => {
 }
 
 .sell-plan-control input {
-    width: 38px;
+    width: 34px;
     background: transparent;
     color: var(--color-text-primary);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

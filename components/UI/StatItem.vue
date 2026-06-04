@@ -1,6 +1,6 @@
 <template>
   <div class="flex flex-col" :class="[alignClass, { 'border-l border-border-subtle pl-1': divider }]">
-    <div class="flex items-center justify-between w-full mb-1">
+    <div class="flex items-center justify-between w-full mb-0.5">
       <span v-if="label" class="text-[8px] uppercase font-bold text-text-dim tracking-widest">{{ label }}</span>
       <slot name="extra"/>
     </div>

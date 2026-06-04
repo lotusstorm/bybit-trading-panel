@@ -8,14 +8,12 @@
         </UICard>
 
         <!-- Bottom Section: Real Active Buy Orders -->
-        <UICard title="Active Buy Orders" class="order-panel-card">
-            <template #icon>
-                <div class="w-1.5 h-1.5 rounded-full bg-brand-green"/>
-            </template>
+        <UICard class="order-panel-card">
             <OrdersList
 :orders="orders" :avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice"
                 :active-tab="OrderSide.BUY" :net-coins="netCoins" :active-pair="activePair" :price="ticker.price"
-                :compact="true" :side="OrderSide.BUY" :instrument-rules="instrumentRules" fill-height />
+                :compact="true" :side="OrderSide.BUY" header-title="Active Buy Orders"
+                :instrument-rules="instrumentRules" fill-height />
         </UICard>
     </div>
 </template>

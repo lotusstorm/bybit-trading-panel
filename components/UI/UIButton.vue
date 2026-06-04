@@ -53,14 +53,14 @@ const variantClasses = computed(() => {
 const sizeClasses = computed(() => {
   switch (props.size) {
     case UI_SIZE.XS:
-      return 'px-2 py-1 text-[9px]';
+      return 'h-6 px-2 text-[9px]';
     case UI_SIZE.SM:
-      return 'px-2.5 py-1.5 text-[10px]';
+      return 'h-7 px-2.5 text-[10px]';
     case UI_SIZE.LG:
-      return 'px-4 py-2.5 text-[12px]';
+      return 'h-9 px-4 text-[12px]';
     case UI_SIZE.MD:
     default:
-      return 'px-3 py-2 text-[11px]';
+      return 'h-8 px-3 text-[11px]';
   }
 });
 </script>
