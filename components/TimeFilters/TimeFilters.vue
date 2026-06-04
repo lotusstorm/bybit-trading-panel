@@ -1,6 +1,6 @@
 <template>
   <div
-    class="flex h-7 bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[9px] font-bold text-text-dim">
+    class="ui-control-sm flex bg-bg-surface border border-border-subtle rounded-[6px] overflow-hidden text-[9px] font-bold text-text-dim">
     <button
 v-for="tf in TIME_FILTERS" :key="tf" class="px-2 transition-all text-center min-w-[36px]"
       :class="activeFilter === tf ? 'bg-bg-base text-text-primary' : 'hover:bg-bg-surface hover:text-text-dim'"

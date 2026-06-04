@@ -1,8 +1,8 @@
 <template>
-  <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-hide no-scrollbar">
+  <div class="ui-chip-row scrollbar-hide no-scrollbar">
     <div
 v-for="pair in pinned" :key="pair"
-      class="flex h-6 items-center border border-border-subtle rounded-full px-2 text-[9px] font-medium whitespace-nowrap group transition-all"
+      class="ui-pair-chip group"
       :class="pair === activePair ? 'bg-bg-base' : 'bg-bg-surface'">
       <span
 class="cursor-pointer mr-1.5 transition-colors"

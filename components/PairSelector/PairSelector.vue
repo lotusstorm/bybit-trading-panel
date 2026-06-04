@@ -2,7 +2,7 @@
   <div class="relative w-[132px]">
     <!-- Trigger -->
     <button
-class="w-full h-7 flex justify-between items-center bg-bg-surface border border-border-subtle px-2 rounded-[6px] hover:bg-bg-surface transition-all text-[13px] font-medium group"
+class="ui-control-sm w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-2 rounded-[6px] hover:bg-bg-surface transition-all text-[13px] font-medium group"
       type="button"
       @click="isOpen = !isOpen">
       <span class="text-text-primary group-hover:text-white transition-colors">{{ activePair }}</span>

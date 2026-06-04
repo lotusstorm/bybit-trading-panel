@@ -1,12 +1,12 @@
 <template>
   <!-- Order Row -->
   <li
-    class="relative flex items-stretch border h-[26px] bg-bg-surface group"
+    class="ui-order-row border group"
     :class="order.type === OrderSide.SELL ? 'border-brand-red' : 'border-brand-green'">
 
     <!-- Instant Execution Button -->
     <button
-      class="flex items-center justify-between w-[92px] text-[10px] font-bold uppercase px-2 transition-all active:scale-95 cursor-pointer"
+      class="ui-order-action active:scale-95"
       :class="order.type === OrderSide.SELL ? 'bg-brand-red text-text-primary' : 'bg-brand-green text-text-primary'"
       title="Instant market execution"
       :disabled="disableFastAction" @click="emit('fast-action', order)">
@@ -14,7 +14,7 @@
     </button>
 
     <!-- Price Input -->
-    <div class="flex items-center justify-center w-[80px] border-l border-border-subtle relative group/price">
+    <div class="ui-order-cell relative group/price">
       <input
 type="number" :value="order.price" :step="priceStep || 'any'" :min="priceMin" :title="priceInputTitle"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans z-10" @focus="selectOrder(order)"
@@ -30,7 +30,7 @@ v-if="order.takeProfit || order.stopLoss"
     </div>
 
     <!-- Quantity Input -->
-    <div class="flex items-center justify-center w-[80px] border-l border-border-subtle">
+    <div class="ui-order-cell">
       <input
 type="number" :value="order.qty" :step="qtyStep || 'any'" :min="minQty" :title="qtyInputTitle"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans" @focus="selectOrder(order)"
@@ -38,7 +38,7 @@ type="number" :value="order.qty" :step="qtyStep || 'any'" :min="minQty" :title="
     </div>
 
     <!-- Profit & Actions -->
-    <div class="flex-1 flex items-center justify-between px-2 min-w-0 border-l border-border-subtle">
+    <div class="ui-order-profit">
       <slot name="profit" :value="order.estProfit"/>
 
       <div class="flex items-center gap-1.5">
@@ -48,7 +48,7 @@ type="number" :value="order.qty" :step="qtyStep || 'any'" :min="minQty" :title="
     </div>
 
     <button
-      class="absolute right-1 top-1/2 z-20 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded bg-bg-surface/90 text-text-dim opacity-0 shadow-sm transition-all hover:text-brand-red focus:opacity-100 group-hover:opacity-100 cursor-pointer"
+      class="ui-order-cancel"
       type="button"
       title="Cancel order"
       @click="cancelOrder(order.id)">

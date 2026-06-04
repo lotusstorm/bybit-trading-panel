@@ -1,21 +1,21 @@
 <template>
   <header class="flex flex-col gap-1 z-50">
-    <div class="flex justify-between items-center gap-1.5 h-7">
-      <div class="flex items-center gap-1.5">
+    <div class="ui-topbar">
+      <div class="ui-topbar-group">
         <UIButton
 v-if="showBack" :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="Back to Trade"
-          class="h-7 w-8 px-0"
+          class="ui-icon-control"
           @click="router.push('/')">
           <template #icon>
-            <LucideArrowLeft class="w-3.5 h-3.5" />
+            <LucideArrowLeft />
           </template>
         </UIButton>
         <UIButton
 v-else :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="History Analysis"
-          class="h-7 w-8 px-0"
+          class="ui-icon-control"
           @click="router.push('/analysis')">
           <template #icon>
-            <LucideLineChart class="w-3.5 h-3.5" />
+            <LucideLineChart />
           </template>
         </UIButton>
       </div>
