@@ -1,5 +1,5 @@
 <template>
-    <div class="flex flex-col gap-1.5 p-1.5">
+    <div class="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden p-1.5">
         <div class="flex items-center justify-between px-1 mb-2">
             <div class="flex items-center gap-2">
                 <span class="text-[10px] uppercase font-bold" :class="headerClass">{{ headerTitle }}</span>
@@ -34,7 +34,7 @@ v-if="aiReason"
         </div>
 
         <!-- Order Rows -->
-        <ul class="flex flex-col gap-[1px]">
+        <ul class="flex min-h-0 flex-1 flex-col gap-[1px] overflow-y-auto custom-scrollbar pr-1 pb-1">
             <OrderItem
 v-for="order in virtualOrders" :key="order.id" :order="order"
                 :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"

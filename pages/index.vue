@@ -22,7 +22,7 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
       @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" />
 
     <!-- Dynamic Panels -->
-    <main class="flex flex-col gap-2">
+    <main class="flex flex-1 min-h-0 flex-col gap-2 overflow-hidden">
       <!-- <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
         :coinSymbol="coinSymbol" /> -->
 

@@ -1,5 +1,8 @@
 <template>
-  <div class="flex min-h-0 flex-col gap-1" :class="props.compact ? 'mt-1' : 'mt-2'" data-testid="orders-list">
+  <div
+    class="flex min-h-0 flex-col gap-1"
+    :class="[props.compact ? 'mt-1' : 'mt-2', props.fillHeight ? 'flex-1 overflow-hidden' : '']"
+    data-testid="orders-list">
     <!-- Actions Header -->
     <div class="flex justify-between items-center mb-2.5 gap-2">
       <UIButton :variant="UI_VARIANT.SECONDARY" :size="UI_SIZE.XS" @click="showAll = !showAll">
@@ -13,7 +16,7 @@
     <!-- Order Rows -->
     <ul
       class="flex min-h-0 flex-col gap-[1px] overflow-y-auto custom-scrollbar pr-1 pb-2"
-      :class="orderListClass"
+      :class="props.fillHeight ? 'flex-1' : orderListClass"
       data-testid="orders-scroll-list"
     >
       <OrderItem
@@ -78,6 +81,7 @@ const props = withDefaults(defineProps<{
   activePair?: string,
   price?: number,
   compact?: boolean,
+  fillHeight?: boolean,
   side?: OrderSide,
   instrumentRules?: InstrumentRules
 }>(), {
@@ -88,6 +92,7 @@ const props = withDefaults(defineProps<{
   activePair: '',
   price: 0,
   compact: false,
+  fillHeight: false,
   side: undefined,
   instrumentRules: undefined
 })

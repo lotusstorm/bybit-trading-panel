@@ -56,6 +56,22 @@
   }
 }
 
+.order-panel-stack {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.order-panel-card {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  flex-shrink: 1 !important;
+}
+
 html,
 body,
 #__nuxt {
