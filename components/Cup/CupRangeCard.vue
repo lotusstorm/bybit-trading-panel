@@ -14,7 +14,7 @@
         <div class="cup-range-pnl" :class="toneClass(range.totalPnl)">
           {{ signedCurrency(range.totalPnl) }}
         </div>
-        <div v-if="uniqueRangeOrders.length > 0" class="cup-range-actions">
+        <div v-if="actionableRangeOrderCount > 0" class="cup-range-actions">
           <button
             type="button"
             title="Переставить реальные sell orders и создать реальные orders из virtual по текущей цене."
@@ -34,9 +34,13 @@
     </header>
 
     <div class="cup-range-metrics">
-      <div title="Сколько USDT куплено в этом стакане и какая часть капитала уже возвращена продажами.">
+      <div title="Сколько куплено в этом стакане и какая часть капитала уже возвращена продажами.">
         <span>Buy / Returned</span>
-        <strong>{{ currency(range.buyCost) }} / {{ range.returnedCapitalPct.toFixed(0) }}%</strong>
+        <strong>{{ compactAmount(range.buyCost) }} / {{ range.returnedCapitalPct.toFixed(0) }}%</strong>
+      </div>
+      <div title="Количество монет, купленных в стакане, и сколько монет уже продано из него. Помогает увидеть, не перекрывают ли продажи объем покупок.">
+        <span>Qty B/S</span>
+        <strong>{{ qty(range.buyQty) }} / {{ qty(range.sellQty) }}</strong>
       </div>
       <div title="Открытый остаток стакана: количество монет и себестоимость открытой части.">
         <span>Open</span>
@@ -200,29 +204,32 @@ const progressClass = computed(() => {
   return 'cup-progress-blue'
 })
 
-const currency = (value: number) => `${compactNumberFormatter.format(value)} USDT`
+const compactAmount = (value: number) => compactNumberFormatter.format(value)
 const price = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
 const qty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
 const signedCurrency = formatSignedCurrency
 const toneClass = (value: number) => value >= 0 ? 'text-brand-green' : 'text-brand-red'
 
 const isOrderRow = (row: CupOrderRow): row is CupOrderRow & { order: OrderData } => Boolean(row.order)
+const rowOrderQty = (row: CupOrderRow & { order: OrderData }) => row.order.virtual ? row.qty : row.order.qty
 
-const uniqueRangeOrders = computed(() => {
+const rangeOrderRows = computed(() => props.range.rows.filter(isOrderRow))
+const virtualRangeRows = computed(() => rangeOrderRows.value.filter(row => row.order.virtual))
+
+const uniqueRealRangeOrders = computed(() => {
   const ordersById = new Map<string, OrderData>()
 
-  for (const row of props.range.rows) {
-    if (!isOrderRow(row)) continue
+  for (const row of rangeOrderRows.value) {
+    if (row.order.virtual) continue
     ordersById.set(row.order.id, row.order)
   }
 
   return [...ordersById.values()]
 })
 
-const uniqueRealRangeOrders = computed(() => uniqueRangeOrders.value.filter(order => !order.virtual))
-const uniqueVirtualRangeOrders = computed(() => uniqueRangeOrders.value.filter(order => order.virtual))
+const actionableRangeOrderCount = computed(() => uniqueRealRangeOrders.value.length + virtualRangeRows.value.length)
 const canExecuteRangeNow = computed(() => {
-  return props.currentPrice > 0 && uniqueRangeOrders.value.length > 0 && !busyRangeAction.value
+  return props.currentPrice > 0 && actionableRangeOrderCount.value > 0 && !busyRangeAction.value
 })
 
 const rowClass = (kind: CupOrderRowKind) => {
@@ -296,6 +303,7 @@ const updateRowQty = (row: CupOrderRow & { order: OrderData }, event: Event) => 
 const getOrderValidationMessage = (row: CupOrderRow & { order: OrderData }) => {
   const order = row.order
   const rules = props.instrumentRules
+  const effectiveQty = rowOrderQty(row)
 
   if (order.virtual?.strategy === 'trailing-sell' && order.virtual.signal !== 'sell-signal') {
     return order.virtual.signal === 'waiting'
@@ -303,17 +311,17 @@ const getOrderValidationMessage = (row: CupOrderRow & { order: OrderData }) => {
       : `Трейлинг-стоп ${price(order.virtual.triggerPrice)}`
   }
 
-  if (!rules || !order.qty || !order.price) return ''
+  if (!rules || !effectiveQty || !order.price) return ''
 
-  if (rules.minOrderQty > 0 && order.qty < rules.minOrderQty) {
+  if (rules.minOrderQty > 0 && effectiveQty < rules.minOrderQty) {
     return `Минимальное количество ${rules.minOrderQty}`
   }
 
-  if (rules.maxOrderQty > 0 && order.qty > rules.maxOrderQty) {
+  if (rules.maxOrderQty > 0 && effectiveQty > rules.maxOrderQty) {
     return `Максимальное количество ${rules.maxOrderQty}`
   }
 
-  const amount = order.qty * order.price
+  const amount = effectiveQty * order.price
   if (rules.minOrderAmt > 0 && amount < rules.minOrderAmt) {
     return `Минимальная сумма ордера ${rules.minOrderAmt} ${rules.quoteCoin}`
   }
@@ -328,7 +336,7 @@ const getOrderValidationMessage = (row: CupOrderRow & { order: OrderData }) => {
 const isFastActionDisabled = (row: CupOrderRow & { order: OrderData }) => {
   if (busyRangeAction.value) return true
   if (busyOrderId.value === row.order.id) return true
-  if (!row.order.price || !row.order.qty) return true
+  if (!row.order.price || !rowOrderQty(row)) return true
   if (row.order.virtual?.strategy === 'trailing-sell' && row.order.virtual.signal !== 'sell-signal') return true
   if (row.order.virtual?.strategy === 'fixed-tp-sell' && row.order.virtual.signal !== 'ready') return true
   return Boolean(getOrderValidationMessage(row))
@@ -351,7 +359,7 @@ const saveRealOrder = async (order: OrderData) => {
 
 const cancelRowOrder = async (row: CupOrderRow & { order: OrderData }) => {
   if (row.order.virtual) {
-    virtualOrdersStore.removeOrder(props.activePair, row.order.id)
+    virtualOrdersStore.suppressVirtualOrderQty(props.activePair, row.order.id, row.qty, row.bucketId)
     return
   }
 
@@ -361,7 +369,10 @@ const cancelRowOrder = async (row: CupOrderRow & { order: OrderData }) => {
   const success = await provider.cancelOrder(props.activePair, row.order.id)
   busyOrderId.value = ''
 
-  if (success) emit('refresh')
+  if (success) {
+    ordersStore.removeOrder(row.order.id)
+    emit('refresh')
+  }
 }
 
 const getExecutablePrice = (order: OrderData) => {
@@ -377,13 +388,13 @@ const executeRowFastAction = async (row: CupOrderRow & { order: OrderData }) => 
     const success = await provider.createOrder(
       props.activePair,
       row.order.type,
-      row.order.qty,
+      row.qty,
       getExecutablePrice(row.order),
       row.order.takeProfit,
       row.order.stopLoss
     )
     if (success) {
-      virtualOrdersStore.removeOrder(props.activePair, row.order.id)
+      virtualOrdersStore.suppressVirtualOrderQty(props.activePair, row.order.id, row.qty, row.bucketId)
       emit('refresh')
     }
     busyOrderId.value = ''
@@ -403,6 +414,7 @@ const executeRowFastAction = async (row: CupOrderRow & { order: OrderData }) => 
 const createMissingPlan = (row: CupOrderRow) => {
   if (!row.sourceOrderId || !row.entryPrice || row.qty <= 0) return
 
+  virtualOrdersStore.clearSuppressedSellPlanSource(props.activePair, row.sourceOrderId)
   virtualOrdersStore.createTrailingSellFromBuy(props.activePair, {
     sourceOrderId: row.sourceOrderId,
     entryPrice: row.entryPrice,
@@ -414,10 +426,10 @@ const createMissingPlan = (row: CupOrderRow) => {
 const executeRangeNow = async () => {
   if (!canExecuteRangeNow.value) return
 
-  const totalCount = uniqueRangeOrders.value.length
+  const totalCount = actionableRangeOrderCount.value
   const message = [
     `Переставить/создать ${totalCount} sell orders стакана ${props.range.label} по текущей цене ${price(props.currentPrice)}?`,
-    `Real: ${uniqueRealRangeOrders.value.length}, virtual: ${uniqueVirtualRangeOrders.value.length}.`,
+    `Real: ${uniqueRealRangeOrders.value.length}, virtual: ${virtualRangeRows.value.length}.`,
     'Это действие отправит запросы к бирже.'
   ].join('\n')
 
@@ -426,20 +438,19 @@ const executeRangeNow = async () => {
   busyRangeAction.value = 'execute'
 
   try {
-    for (const order of uniqueRangeOrders.value) {
-      if (order.virtual) {
-        const success = await provider.createOrder(
-          props.activePair,
-          order.type,
-          order.qty,
-          props.currentPrice,
-          order.takeProfit,
-          order.stopLoss
-        )
-        if (success) virtualOrdersStore.removeOrder(props.activePair, order.id)
-        continue
-      }
+    for (const row of virtualRangeRows.value) {
+      const success = await provider.createOrder(
+        props.activePair,
+        row.order.type,
+        row.qty,
+        props.currentPrice,
+        row.order.takeProfit,
+        row.order.stopLoss
+      )
+      if (success) virtualOrdersStore.suppressVirtualOrderQty(props.activePair, row.order.id, row.qty, row.bucketId)
+    }
 
+    for (const order of uniqueRealRangeOrders.value) {
       const success = await provider.editOrder(props.activePair, order.id, props.currentPrice, order.qty, order.type)
       if (success) order.price = props.currentPrice
     }
@@ -449,12 +460,12 @@ const executeRangeNow = async () => {
 }
 
 const cancelRangeOrders = async () => {
-  if (uniqueRangeOrders.value.length === 0 || busyRangeAction.value) return
+  if (actionableRangeOrderCount.value === 0 || busyRangeAction.value) return
 
-  const totalCount = uniqueRangeOrders.value.length
+  const totalCount = actionableRangeOrderCount.value
   const message = [
     `Отменить ${totalCount} sell orders стакана ${props.range.label}?`,
-    `Real: ${uniqueRealRangeOrders.value.length}, virtual: ${uniqueVirtualRangeOrders.value.length}.`
+    `Real: ${uniqueRealRangeOrders.value.length}, virtual: ${virtualRangeRows.value.length}.`
   ].join('\n')
 
   if (!confirm(message)) return
@@ -462,12 +473,11 @@ const cancelRangeOrders = async () => {
   busyRangeAction.value = 'cancel'
 
   try {
-    for (const order of uniqueRangeOrders.value) {
-      if (order.virtual) {
-        virtualOrdersStore.removeOrder(props.activePair, order.id)
-        continue
-      }
+    for (const row of virtualRangeRows.value) {
+      virtualOrdersStore.suppressVirtualOrderQty(props.activePair, row.order.id, row.qty, row.bucketId)
+    }
 
+    for (const order of uniqueRealRangeOrders.value) {
       const success = await provider.cancelOrder(props.activePair, order.id)
       if (success) ordersStore.removeOrder(order.id)
     }
@@ -594,14 +604,17 @@ const cancelRangeOrders = async () => {
 }
 
 .cup-range-metrics {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
+  align-items: stretch;
   gap: 4px;
+  overflow: hidden;
 }
 
 .cup-range-metrics div {
-  min-width: 0;
-  padding: 4px 5px;
+  flex: 0 1 max-content;
+  min-width: 46px;
+  max-width: 108px;
+  padding: 4px;
   border: 1px solid var(--color-border-subtle);
   border-radius: 6px;
   background: var(--color-bg-base);

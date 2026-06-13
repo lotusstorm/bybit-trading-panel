@@ -413,7 +413,7 @@ const askAI = async () => {
 }
 
 const cancelOrder = (id: string) => {
-    virtualOrdersStore.removeOrder(props.activePair, id)
+    virtualOrdersStore.suppressVirtualOrderQty(props.activePair, id)
 }
 
 const updatePrice = (order: OrderData, event: Event) => {
@@ -484,7 +484,7 @@ const createRealOrder = async (order: OrderData) => {
         const success = await provider.createOrder(props.activePair, order.type, order.qty, price, order.takeProfit, order.stopLoss)
         if (success) {
             // Remove from virtual list after successful creation
-            virtualOrdersStore.removeOrder(props.activePair, order.id)
+            virtualOrdersStore.suppressVirtualOrderQty(props.activePair, order.id)
             // If list is empty, add a fresh empty one for manual entry
             if (virtualOrders.value.length === 0) {
                 virtualOrdersStore.addOrder(props.activePair, { ...virtualOrdersStore.defaultOrder, id: Math.random().toString() })

@@ -6,9 +6,9 @@ import type { OrderData, TradeData } from '~/types'
 const EPSILON = VIRTUAL_SELL_PLAN_QTY_EPSILON
 const ORPHAN_BUCKET_ID = 'orphan'
 const ROW_KIND_RANK = {
-    real: 0,
-    virtual: 1,
-    missing: 2,
+    missing: 0,
+    real: 1,
+    virtual: 2,
     orphan: 3,
     filled: 4,
 } satisfies Record<CupOrderRowKind, number>
@@ -30,6 +30,7 @@ export interface CupOrderRow {
     kind: CupOrderRowKind
     action: 'SELL'
     label: string
+    bucketId?: string
     sourceOrderId?: string
     entryPrice?: number
     order?: OrderData
@@ -93,6 +94,7 @@ interface BuildCupRangesOptions {
     currentPrice: number
     settingsByPair?: Record<string, { profitPct: number; trailPct: number; splitFixedSellPct?: number }>
     bucketSizeDays?: number
+    suppressedVirtualOrderRows?: Record<string, number>
     now?: number
 }
 
@@ -271,6 +273,7 @@ export const buildCupRanges = ({
     currentPrice,
     settingsByPair = {},
     bucketSizeDays,
+    suppressedVirtualOrderRows = {},
     now = Date.now()
 }: BuildCupRangesOptions): CupRangeBucket[] => {
     const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp)
@@ -323,6 +326,7 @@ export const buildCupRanges = ({
                 kind: 'filled',
                 action: 'SELL',
                 label: 'FILLED',
+                bucketId: lot.bucketId,
                 sourceOrderId: lot.sourceOrderId,
                 entryPrice: lot.entryPrice,
                 price: trade.price,
@@ -351,6 +355,7 @@ export const buildCupRanges = ({
                 kind: 'real',
                 action: 'SELL',
                 label: 'REAL',
+                bucketId: lot.bucketId,
                 sourceOrderId: lot.sourceOrderId,
                 entryPrice: lot.entryPrice,
                 order,
@@ -387,16 +392,18 @@ export const buildCupRanges = ({
         for (const lot of sourceLots) {
             if (remainingQty <= EPSILON) break
 
-            const availableQty = Math.max(0, lot.openQty - lot.coverageQty)
+            const rowSuppressedQty = suppressedVirtualOrderRows[`${order.id}:${lot.bucketId}`] ?? 0
+            const availableQty = Math.max(0, lot.openQty - lot.coverageQty - rowSuppressedQty)
             if (availableQty <= EPSILON) continue
 
             const assignedQty = Math.min(availableQty, remainingQty)
 
             addRowToLot(lot, {
-                id: `virtual-${order.id}-${lot.sourceOrderId}`,
+                id: `virtual-${order.id}-${lot.bucketId}-${lot.sourceOrderId}`,
                 kind: 'virtual',
                 action: 'SELL',
                 label: getVirtualLabel(order),
+                bucketId: lot.bucketId,
                 sourceOrderId,
                 entryPrice: lot.entryPrice,
                 order,
@@ -437,6 +444,7 @@ export const buildCupRanges = ({
             kind: 'missing',
             action: 'SELL',
             label: 'MISSING',
+            bucketId: lot.bucketId,
             sourceOrderId: lot.sourceOrderId,
             entryPrice: lot.entryPrice,
             price: targetPrice,

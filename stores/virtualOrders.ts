@@ -5,6 +5,7 @@ import type { OrderData, TradeData } from '~/types'
 import { PERCENT_BASE } from '~/utils/analysisConfig'
 import { OrderSide } from '~/utils/constants'
 import {
+    applyVirtualSellPlanSuppression,
     diagnoseVirtualSellPlans,
     getOpenBuyLots,
     getOrphanedVirtualSellPlanOrderIds,
@@ -15,6 +16,7 @@ import {
     restoreVirtualSellPlanOrders,
     VIRTUAL_SELL_PLAN_DEFAULTS,
     VIRTUAL_SELL_PLAN_QTY_EPSILON,
+    VIRTUAL_SELL_PLAN_SUPPRESSION_STORAGE_KEY,
     VIRTUAL_SELL_PLAN_STORAGE_KEY,
     VIRTUAL_SELL_ORDER_STATUS,
     type SellStrategySettings,
@@ -29,6 +31,14 @@ type SellPlanCleanupSnapshot = {
 export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
     const orders = useLocalStorage<Record<string, OrderData[]>>('trading_virtual_orders', {})
     const sellStrategySettings = useLocalStorage<Record<string, SellStrategySettings>>(VIRTUAL_SELL_PLAN_STORAGE_KEY, {})
+    const sellPlanSuppressedQty = useLocalStorage<Record<string, Record<string, number>>>(
+        VIRTUAL_SELL_PLAN_SUPPRESSION_STORAGE_KEY,
+        {}
+    )
+    const sellPlanSuppressedRows = useLocalStorage<Record<string, Record<string, number>>>(
+        'trading_virtual_sell_plan_suppressed_rows',
+        {}
+    )
     const sellPlanDiagnostics = ref<Record<string, VirtualSellPlanDiagnostics>>({})
     const sellPlanTradeHistory = ref<Record<string, TradeData[]>>({})
     const sellPlanSyncState = ref<Record<string, {
@@ -91,6 +101,113 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         if (orders.value[pair]) {
             orders.value[pair] = orders.value[pair].filter(o => o.id !== id)
         }
+    }
+
+    const getSuppressedQty = (pair: string, id: string) => {
+        return sellPlanSuppressedQty.value[pair]?.[id] ?? 0
+    }
+
+    const setSuppressedQty = (pair: string, id: string, qty: number) => {
+        const currentPairSuppressed = sellPlanSuppressedQty.value[pair] ?? {}
+        let pairSuppressed: Record<string, number>
+
+        if (qty > VIRTUAL_SELL_PLAN_QTY_EPSILON) {
+            pairSuppressed = {
+                ...currentPairSuppressed,
+                [id]: qty,
+            }
+        } else {
+            const { [id]: _removed, ...rest } = currentPairSuppressed
+            pairSuppressed = rest
+        }
+
+        sellPlanSuppressedQty.value = {
+            ...sellPlanSuppressedQty.value,
+            [pair]: pairSuppressed,
+        }
+    }
+
+    const addSuppressedQty = (pair: string, id: string, qty: number) => {
+        if (!Number.isFinite(qty) || qty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return 0
+
+        const nextQty = getSuppressedQty(pair, id) + qty
+        setSuppressedQty(pair, id, nextQty)
+        return nextQty
+    }
+
+    const getSuppressedRowKey = (id: string, bucketId?: string) => {
+        return bucketId ? `${id}:${bucketId}` : ''
+    }
+
+    const addSuppressedRowQty = (pair: string, id: string, qty: number, bucketId?: string) => {
+        const key = getSuppressedRowKey(id, bucketId)
+        if (!key || !Number.isFinite(qty) || qty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return 0
+
+        const pairRows = { ...(sellPlanSuppressedRows.value[pair] ?? {}) }
+        const nextQty = (pairRows[key] ?? 0) + qty
+        pairRows[key] = nextQty
+        sellPlanSuppressedRows.value = {
+            ...sellPlanSuppressedRows.value,
+            [pair]: pairRows,
+        }
+
+        return nextQty
+    }
+
+    const clearSuppressedSellPlanSource = (pair: string, sourceOrderId: string) => {
+        if (!pair || !sourceOrderId) return 0
+
+        const ids = [`tp-sell-${sourceOrderId}`, `trail-sell-${sourceOrderId}`]
+        const pairSuppressedEntries = Object.entries(sellPlanSuppressedQty.value[pair] ?? {})
+        const pairSuppressedRowEntries = Object.entries(sellPlanSuppressedRows.value[pair] ?? {})
+        const nextSuppressedEntries = pairSuppressedEntries.filter(([id]) => !ids.includes(id))
+        const nextSuppressedRowEntries = pairSuppressedRowEntries.filter(([key]) => {
+            return !ids.some(id => key.startsWith(`${id}:`))
+        })
+        const clearedCount = pairSuppressedEntries.length
+            - nextSuppressedEntries.length
+            + pairSuppressedRowEntries.length
+            - nextSuppressedRowEntries.length
+
+        if (clearedCount > 0) {
+            sellPlanSuppressedQty.value = {
+                ...sellPlanSuppressedQty.value,
+                [pair]: Object.fromEntries(nextSuppressedEntries),
+            }
+            sellPlanSuppressedRows.value = {
+                ...sellPlanSuppressedRows.value,
+                [pair]: Object.fromEntries(nextSuppressedRowEntries),
+            }
+        }
+
+        return clearedCount
+    }
+
+    const suppressVirtualOrderQty = (pair: string, id: string, qty?: number, bucketId?: string) => {
+        const order = orders.value[pair]?.find(o => o.id === id)
+        if (!order?.virtual) {
+            removeOrder(pair, id)
+            return 0
+        }
+
+        const suppressedQty = Math.min(order.qty, qty ?? order.qty)
+        if (!Number.isFinite(suppressedQty) || suppressedQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return 0
+
+        addSuppressedQty(pair, id, suppressedQty)
+        addSuppressedRowQty(pair, id, suppressedQty, bucketId)
+
+        const remainingQty = order.qty - suppressedQty
+        if (remainingQty > VIRTUAL_SELL_PLAN_QTY_EPSILON) {
+            order.qty = remainingQty
+            order.virtual = {
+                ...order.virtual,
+                updatedAt: Date.now(),
+            }
+        } else {
+            removeOrder(pair, id)
+        }
+
+        return suppressedQty
     }
 
     const updateOrderPrice = (pair: string, id: string, price: number) => {
@@ -211,16 +328,20 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
 
         if (fixedQty > 0) {
             const fixedId = `tp-sell-${input.sourceOrderId}`
+            const activeFixedQty = applyVirtualSellPlanSuppression(fixedQty, getSuppressedQty(pair, fixedId))
             const existingFixed = getExistingOrLegacyVirtualOrder(
                 pair,
                 fixedId,
                 input.sourceOrderId,
                 'fixed-tp-sell'
             )
-            if (existingFixed?.virtual?.sourceOrderId === input.sourceOrderId && existingFixed.virtual.strategy === 'fixed-tp-sell') {
+
+            if (activeFixedQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) {
+                if (existingFixed) removeOrder(pair, fixedId)
+            } else if (existingFixed?.virtual?.sourceOrderId === input.sourceOrderId && existingFixed.virtual.strategy === 'fixed-tp-sell') {
                 patchOrder(pair, fixedId, {
                     price: activationPrice,
-                    qty: fixedQty,
+                    qty: activeFixedQty,
                     status: VIRTUAL_SELL_ORDER_STATUS.READY_TP,
                     virtual: {
                         ...existingFixed.virtual,
@@ -241,7 +362,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
                     id: fixedId,
                     type: OrderSide.SELL,
                     price: activationPrice,
-                    qty: fixedQty,
+                    qty: activeFixedQty,
                     estProfit: 0,
                     status: VIRTUAL_SELL_ORDER_STATUS.READY_TP,
                     virtual: {
@@ -267,12 +388,19 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         if (trailingQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return created
 
         const id = `trail-sell-${input.sourceOrderId}`
+        const activeTrailingQty = applyVirtualSellPlanSuppression(trailingQty, getSuppressedQty(pair, id))
         const existingTrailing = getExistingOrLegacyVirtualOrder(
             pair,
             id,
             input.sourceOrderId,
             'trailing-sell'
         )
+
+        if (activeTrailingQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) {
+            if (existingTrailing) removeOrder(pair, id)
+            return created
+        }
+
         if (existingTrailing?.virtual?.sourceOrderId === input.sourceOrderId && existingTrailing.virtual.strategy === 'trailing-sell') {
             const previousVirtual = existingTrailing.virtual
             const nextArmed = previousVirtual.armed || armed
@@ -288,7 +416,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
 
             patchOrder(pair, id, {
                 price: nextSignal === 'sell-signal' ? currentPrice : nextTriggerPrice,
-                qty: trailingQty,
+                qty: activeTrailingQty,
                 status: nextSignal === 'sell-signal'
                 ? VIRTUAL_SELL_ORDER_STATUS.SELL_SIGNAL
                 : nextSignal === 'tracking'
@@ -317,7 +445,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
             id,
             type: OrderSide.SELL,
             price: triggerPrice,
-            qty: trailingQty,
+            qty: activeTrailingQty,
             estProfit: 0,
             status: armed ? VIRTUAL_SELL_ORDER_STATUS.TRACKING : VIRTUAL_SELL_ORDER_STATUS.WAITING,
             virtual: {
@@ -547,11 +675,15 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         sellPlanSyncState,
         sellPlanTradeHistory,
         orphanCleanupHistory,
+        sellPlanSuppressedQty,
+        sellPlanSuppressedRows,
         getOrdersForPair,
         addOrder,
         upsertOrder,
         patchOrder,
         removeOrder,
+        suppressVirtualOrderQty,
+        clearSuppressedSellPlanSource,
         updateOrderPrice,
         updateOrderQty,
         createTrailingSellFromBuy,

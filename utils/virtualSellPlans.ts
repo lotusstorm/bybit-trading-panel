@@ -5,6 +5,7 @@ import {
 } from '~/utils/analysisConfig'
 
 export const VIRTUAL_SELL_PLAN_STORAGE_KEY = 'grid_trailing_backtest_settings'
+export const VIRTUAL_SELL_PLAN_SUPPRESSION_STORAGE_KEY = 'trading_virtual_sell_plan_suppressed_qty'
 
 export const VIRTUAL_SELL_PLAN_DEFAULTS = DEFAULT_BACKTEST_SETTINGS
 
@@ -213,6 +214,13 @@ export const getVirtualSellPlanLegs = (
     }
 
     return legs
+}
+
+export const applyVirtualSellPlanSuppression = (plannedQty: number, suppressedQty = 0) => {
+    if (!Number.isFinite(plannedQty) || plannedQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return 0
+    if (!Number.isFinite(suppressedQty) || suppressedQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return plannedQty
+
+    return Math.max(0, plannedQty - suppressedQty)
 }
 
 export const getVirtualSellPlanSourcesFromOrders = (orders: VirtualOrderLike[]): VirtualSellPlanSource[] => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+    applyVirtualSellPlanSuppression,
     diagnoseVirtualSellPlans,
     getLegacyVirtualSellPlanOrderSourceId,
     getOrphanedVirtualSellPlanOrderIds,
@@ -103,6 +104,15 @@ describe('virtual sell plan legs', () => {
 
         assert.deepEqual(legs.map(leg => leg.kind), ['trailing'])
         assert.equal(legs[0].qty, 2)
+    })
+})
+
+describe('virtual sell plan suppression', () => {
+    it('keeps only the unsuppressed part of a planned virtual leg', () => {
+        assert.equal(applyVirtualSellPlanSuppression(2, 0.75), 1.25)
+        assert.equal(applyVirtualSellPlanSuppression(2, 2), 0)
+        assert.equal(applyVirtualSellPlanSuppression(2, 5), 0)
+        assert.equal(applyVirtualSellPlanSuppression(2, Number.NaN), 2)
     })
 })
 

@@ -220,6 +220,27 @@ describe('CUP range model', () => {
     approx(februaryRange.rows[0].pnl, 6)
   })
 
+  it('puts missing coverage rows before active orders in a partially covered range', () => {
+    const startedAt = Date.UTC(2026, 0, 1)
+    const ranges = buildCupRanges({
+      pair: 'SOL/USDT',
+      trades: [buy('buy-a', 100, 2, startedAt, 'buy-a')],
+      realOrders: [activeSell('real-a', 103, 1)],
+      virtualOrders: [],
+      currentPrice: 100,
+      settingsByPair: {
+        'SOL/USDT': { profitPct: 3, trailPct: 2, splitFixedSellPct: 50 },
+      },
+      now: startedAt + 2_000,
+    })
+
+    const range = ranges.find(range => range.id === '2026-01')
+
+    assert.ok(range)
+    assert.deepEqual(range.rows.map(row => row.kind), ['missing', 'real'])
+    approx(range.missingQty, 1)
+  })
+
   it('uses day filters as CUP bucket size without dropping older trades', () => {
     const now = Date.UTC(2026, 5, 13, 12)
     const recentBuy = Date.UTC(2026, 5, 12)
@@ -243,6 +264,36 @@ describe('CUP range model', () => {
     assert.equal(ranges[1].label, 'May 24 - May 30')
     approx(ranges[0].openQty, 1)
     approx(ranges[1].openQty, 2)
+  })
+
+  it('keeps row-level virtual suppression scoped to the selected time bucket', () => {
+    const now = Date.UTC(2026, 5, 13, 12)
+    const recentBuy = Date.UTC(2026, 5, 12)
+    const olderBuy = Date.UTC(2026, 4, 25)
+    const sourceOrderId = 'order-shared-buy'
+    const ranges = buildCupRanges({
+      pair: 'SOL/USDT',
+      trades: [
+        buy('buy-older', 80, 1, olderBuy, 'shared-buy'),
+        buy('buy-recent', 100, 1, recentBuy, 'shared-buy'),
+      ],
+      realOrders: [],
+      virtualOrders: [virtualSell('virtual-shared', sourceOrderId, 103, 1)],
+      currentPrice: 90,
+      bucketSizeDays: 7,
+      suppressedVirtualOrderRows: {
+        'virtual-shared:7d-2': 1,
+      },
+      now,
+    })
+
+    const recentRange = ranges.find(range => range.id === '7d-0')
+    const olderRange = ranges.find(range => range.id === '7d-2')
+
+    assert.ok(recentRange)
+    assert.ok(olderRange)
+    assert.deepEqual(recentRange.rows.map(row => row.kind), ['virtual'])
+    assert.deepEqual(olderRange.rows.map(row => row.kind), ['missing'])
   })
 
   it('keeps unassigned real and virtual sell orders in an orphan range', () => {

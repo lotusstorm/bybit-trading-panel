@@ -69,7 +69,7 @@
           :current-price="market.currentTicker.price"
           :avg-buy-price="avgBuyPrice"
           :instrument-rules="market.activePairRules"
-          @refresh="refreshData" />
+          @refresh="refreshDataInBackground" />
       </div>
 
       <div v-else class="cup-empty-state">
@@ -122,6 +122,7 @@ const sellSettings = useLocalStorage<Record<string, SellStrategySettings>>(VIRTU
 const loading = ref(false)
 const trades = ref<TradeData[]>([])
 const stats = ref<StatData[]>([])
+const hasLoadedData = ref(false)
 let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
 const activePair = computed({
@@ -157,6 +158,7 @@ const cupRanges = computed(() => buildCupRanges({
   currentPrice: market.currentTicker.price,
   settingsByPair: sellSettings.value,
   bucketSizeDays: cupBucketSizeDays.value,
+  suppressedVirtualOrderRows: virtualOrdersStore.sellPlanSuppressedRows[activePair.value] ?? {},
 }))
 
 const formatPrice = (value: number) => formatAdaptivePrice(value, market.activePairRules?.tickSize)
@@ -179,19 +181,24 @@ const jumpClass = (status: CupRangeStatus) => {
   return 'cup-jump-blue'
 }
 
-const refreshData = async () => {
+const refreshData = async ({ blocking = !hasLoadedData.value } = {}) => {
   if (!auth.isAuthenticated) return
-  loading.value = true
+  const pair = activePair.value
+  if (blocking) loading.value = true
+
   try {
-    const pair = activePair.value
     const [rawTrades, activeOrders] = await Promise.all([
       provider.getTradeHistory(pair, CUP_HISTORY_FILTER),
       provider.getOrders(pair),
     ])
+
+    if (pair !== activePair.value) return
+
     trades.value = rawTrades
     stats.value = calculateStats(rawTrades)
     ordersStore.setOrders(activeOrders)
     virtualOrdersStore.syncSellPlansFromTrades(pair, rawTrades, market.currentTicker.price)
+    hasLoadedData.value = true
   } catch (error) {
     if (isHttpStatusCode(error, 401)) {
       auth.logout()
@@ -199,9 +206,11 @@ const refreshData = async () => {
     }
     console.error('Failed to load CUP ranges:', error)
   } finally {
-    loading.value = false
+    if (blocking) loading.value = false
   }
 }
+
+const refreshDataInBackground = () => refreshData({ blocking: false })
 
 const schedulePostExecutionRefresh = () => {
   if (!auth.isAuthenticated) return
@@ -209,7 +218,7 @@ const schedulePostExecutionRefresh = () => {
 
   postExecutionRefreshTimer = setTimeout(() => {
     postExecutionRefreshTimer = undefined
-    refreshData()
+    refreshDataInBackground()
   }, POST_EXECUTION_REFRESH_DELAY_MS)
 }
 
@@ -220,12 +229,12 @@ watch(orderUpdate, (update) => {
   }
 })
 
-watch([() => market.activePair], refreshData)
+watch([() => market.activePair], () => refreshData({ blocking: true }))
 
 onMounted(async () => {
   await provider.init()
   market.fetchAvailablePairs()
-  if (auth.isAuthenticated) refreshData()
+  if (auth.isAuthenticated) refreshData({ blocking: true })
 })
 
 onUnmounted(() => {
