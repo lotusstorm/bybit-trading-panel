@@ -1,6 +1,7 @@
 import {
     BACKTEST_SETTINGS_LIMITS,
-    DEFAULT_BACKTEST_SETTINGS
+    DEFAULT_BACKTEST_SETTINGS,
+    PERCENT_BASE
 } from '~/utils/analysisConfig'
 
 export const VIRTUAL_SELL_PLAN_STORAGE_KEY = 'grid_trailing_backtest_settings'
@@ -8,6 +9,13 @@ export const VIRTUAL_SELL_PLAN_STORAGE_KEY = 'grid_trailing_backtest_settings'
 export const VIRTUAL_SELL_PLAN_DEFAULTS = DEFAULT_BACKTEST_SETTINGS
 
 export const VIRTUAL_SELL_PLAN_QTY_EPSILON = 1e-12
+
+export const VIRTUAL_SELL_ORDER_STATUS = {
+    READY_TP: 'Ready TP',
+    SELL_SIGNAL: 'Sell Signal',
+    TRACKING: 'Tracking',
+    WAITING: 'Waiting',
+} as const
 
 export interface SellStrategySettings {
     profitPct: number
@@ -184,7 +192,7 @@ export const getVirtualSellPlanLegs = (
     qty: number,
     splitFixedSellPct: number
 ): VirtualSellPlanLeg[] => {
-    const fixedQty = qty * (splitFixedSellPct / 100)
+    const fixedQty = qty * (splitFixedSellPct / PERCENT_BASE)
     const trailingQty = qty - fixedQty
     const legs: VirtualSellPlanLeg[] = []
 
@@ -349,7 +357,7 @@ export const diagnoseVirtualSellPlans = ({
             entryPrice: lot.entryPrice,
             qty: lot.qty,
             timestamp: lot.timestamp,
-            activationPrice: lot.entryPrice * (1 + activeSettings.profitPct / 100),
+            activationPrice: lot.entryPrice * (1 + activeSettings.profitPct / PERCENT_BASE),
             expectedLegIds,
             existingLegIds,
             missingLegIds,
@@ -360,7 +368,7 @@ export const diagnoseVirtualSellPlans = ({
     const missingLegCount = lots.reduce((sum, lot) => sum + lot.missingLegIds.length, 0)
     const details = [
         `${openLots.length} открытых лотов покупки, ожидаемых частей продажи: ${plannedLegCount}.`,
-        `${activeSettings.splitFixedSellPct ?? 0}% фиксированный TP / ${100 - (activeSettings.splitFixedSellPct ?? 0)}% трейлинг, +${activeSettings.profitPct}% TP, -${activeSettings.trailPct}% трейлинг.`,
+        `${activeSettings.splitFixedSellPct ?? 0}% фиксированный TP / ${PERCENT_BASE - (activeSettings.splitFixedSellPct ?? 0)}% трейлинг, +${activeSettings.profitPct}% TP, -${activeSettings.trailPct}% трейлинг.`,
     ]
 
     if (createdCount > 0) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { OrderSide } from '../utils/constants.ts'
-import { buildCupRanges } from '../utils/cupRangeModel.ts'
+import { buildCupRanges, CUP_RANGE_STATUS } from '../utils/cupRangeModel.ts'
 
 const approx = (actual, expected, epsilon = 0.000001) => {
   assert.ok(
@@ -79,7 +79,7 @@ describe('CUP range model', () => {
     })
 
     assert.equal(ranges.length, 1)
-    assert.equal(ranges[0].status, 'MISSING')
+    assert.equal(ranges[0].status, CUP_RANGE_STATUS.MISSING)
     assert.equal(ranges[0].id, '2026-01')
     approx(ranges[0].openQty, 1.5)
     approx(ranges[0].realizedPnl, 10)
@@ -132,7 +132,7 @@ describe('CUP range model', () => {
 
     const range = ranges[0]
 
-    assert.equal(range.status, 'AVG')
+    assert.equal(range.status, CUP_RANGE_STATUS.AVG)
     assert.equal(range.realOrderCount, 1)
     assert.equal(range.virtualOrderCount, 1)
     assert.equal(range.missingQty, 0)
@@ -257,7 +257,7 @@ describe('CUP range model', () => {
 
     assert.equal(ranges.length, 1)
     assert.equal(ranges[0].id, 'orphan')
-    assert.equal(ranges[0].status, 'ORPHAN')
+    assert.equal(ranges[0].status, CUP_RANGE_STATUS.ORPHAN)
     assert.equal(ranges[0].realOrderCount, 1)
     assert.equal(ranges[0].virtualOrderCount, 1)
     approx(ranges[0].openQty, 1.5)

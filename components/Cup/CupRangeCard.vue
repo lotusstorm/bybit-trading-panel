@@ -152,7 +152,13 @@ import { useTradingProvider } from '~/services/api'
 import { useOrdersStore } from '~/stores/orders'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import type { InstrumentRules, OrderData } from '~/types'
-import type { CupOrderRow, CupOrderRowKind, CupRangeBucket } from '~/utils/cupRangeModel'
+import { CUP_RANGE_STATUS, type CupOrderRow, type CupOrderRowKind, type CupRangeBucket } from '~/utils/cupRangeModel'
+import {
+  compactNumberFormatter,
+  formatAdaptivePrice,
+  formatAdaptiveQty,
+  formatSignedCurrency,
+} from '~/utils/numberFormat'
 
 const props = defineProps<{
   range: CupRangeBucket
@@ -173,49 +179,6 @@ const originalOrder = ref<OrderData | null>(null)
 const busyOrderId = ref('')
 const busyRangeAction = ref<'execute' | 'cancel' | ''>('')
 
-const formatter = new Intl.NumberFormat('en-US', {
-  maximumFractionDigits: 2,
-  minimumFractionDigits: 0,
-})
-
-const getStepDecimals = (step?: string, fallback = 2) => {
-  const normalized = step?.trim()
-  if (!normalized) return fallback
-
-  if (normalized.toLowerCase().includes('e-')) {
-    const exponent = Number(normalized.toLowerCase().split('e-')[1])
-    return Number.isFinite(exponent) ? exponent : fallback
-  }
-
-  const [, decimalPart = ''] = normalized.split('.')
-  return decimalPart.replace(/0+$/, '').length
-}
-
-const trimFixed = (value: number, decimals: number) => {
-  if (!Number.isFinite(value)) return '0'
-
-  return value
-    .toFixed(decimals)
-    .replace(/(\.\d*?)0+$/, '$1')
-    .replace(/\.$/, '')
-}
-
-const priceDecimals = (value: number) => {
-  const tickDecimals = getStepDecimals(props.instrumentRules?.tickSize, value >= 1 ? 2 : 4)
-
-  if (value >= 100) return 2
-  if (value >= 1) return Math.min(4, Math.max(2, tickDecimals))
-  return Math.min(8, Math.max(4, tickDecimals))
-}
-
-const qtyDecimals = (value: number) => {
-  const stepDecimals = getStepDecimals(props.instrumentRules?.qtyStep, value >= 1 ? 4 : 6)
-
-  if (value >= 100) return Math.min(2, stepDecimals)
-  if (value >= 1) return Math.min(4, Math.max(0, stepDecimals))
-  return Math.min(6, Math.max(2, stepDecimals))
-}
-
 const dateRange = computed(() => {
   const from = new Date(props.range.fromTimestamp)
   const to = new Date(props.range.toTimestamp)
@@ -225,9 +188,9 @@ const dateRange = computed(() => {
 })
 
 const statusClass = computed(() => {
-  if (props.range.status === 'READY' || props.range.status === 'PAID') return 'cup-status-green'
-  if (props.range.status === 'MISSING' || props.range.status === 'ORPHAN') return 'cup-status-red'
-  if (props.range.status === 'CLOSED') return 'cup-status-muted'
+  if (props.range.status === CUP_RANGE_STATUS.READY || props.range.status === CUP_RANGE_STATUS.PAID) return 'cup-status-green'
+  if (props.range.status === CUP_RANGE_STATUS.MISSING || props.range.status === CUP_RANGE_STATUS.ORPHAN) return 'cup-status-red'
+  if (props.range.status === CUP_RANGE_STATUS.CLOSED) return 'cup-status-muted'
   return 'cup-status-blue'
 })
 
@@ -237,10 +200,10 @@ const progressClass = computed(() => {
   return 'cup-progress-blue'
 })
 
-const currency = (value: number) => `${formatter.format(value)} USDT`
-const price = (value: number) => value > 0 ? trimFixed(value, priceDecimals(value)) : '0'
-const qty = (value: number) => value > 0 ? trimFixed(value, qtyDecimals(value)) : '0'
-const signedCurrency = (value: number) => `${value >= 0 ? '+' : ''}${formatter.format(value)}`
+const currency = (value: number) => `${compactNumberFormatter.format(value)} USDT`
+const price = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
+const qty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
+const signedCurrency = formatSignedCurrency
 const toneClass = (value: number) => value >= 0 ? 'text-brand-green' : 'text-brand-red'
 
 const isOrderRow = (row: CupOrderRow): row is CupOrderRow & { order: OrderData } => Boolean(row.order)

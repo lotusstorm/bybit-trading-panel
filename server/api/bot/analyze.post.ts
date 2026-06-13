@@ -3,6 +3,8 @@ import type { KlineIntervalV3 } from 'bybit-api';
 import { getErrorMessage } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
 import { requestStructuredAI } from '~/server/utils/aiClient';
+import { MARKET_CANDLE_INTERVAL, PERCENT_BASE } from '~/utils/analysisConfig';
+import { DEFAULT_SYMBOL } from '~/utils/constants';
 
 interface AnalyzeBody {
     symbol?: string;
@@ -27,6 +29,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> => (
     typeof value === 'object' && value !== null
 );
 
+const KLINE_LIMIT = 150;
+const ORDERBOOK_DEPTH = 25;
+const ORDERBOOK_WALL_LIMIT = 5;
+const DEFAULT_RSI = 50;
+const RSI_PERIOD = 14;
+const ATR_PERIOD = 14;
+const FAST_EMA_PERIOD = 20;
+const SLOW_EMA_PERIOD = 50;
+const SWING_LOOKBACK = 12;
+const SWING_LEVEL_LIMIT = 3;
+const ATR_STOP_MULTIPLIER = 2;
+const MAX_AI_ORDERS = 5;
+const MAX_CONFIDENCE = PERCENT_BASE;
+
 // Хелпер для поиска фракталов (уровней)
 function findSwingLevels(highs: number[], lows: number[], window = 10) {
     const resistance: number[] = [];
@@ -43,8 +59,8 @@ function findSwingLevels(highs: number[], lows: number[], window = 10) {
         }
     }
     return {
-        resistance: [...new Set(resistance)].slice(-3),
-        support: [...new Set(support)].slice(-3)
+        resistance: [...new Set(resistance)].slice(-SWING_LEVEL_LIMIT),
+        support: [...new Set(support)].slice(-SWING_LEVEL_LIMIT)
     };
 }
 
@@ -53,14 +69,14 @@ export default defineEventHandler(async (event) => {
 
     try {
         const body = await readBody<AnalyzeBody>(event);
-        const symbol = body.symbol || 'SOLUSDT';
-        const interval = (body.interval || '15') as KlineIntervalV3;
+        const symbol = body.symbol || DEFAULT_SYMBOL;
+        const interval = (body.interval || MARKET_CANDLE_INTERVAL) as KlineIntervalV3;
 
         const client = useBybitClient();
 
         const [klineResponse, orderbookResponse] = await Promise.all([
-            client.getKline({ category: 'spot', symbol, interval, limit: 150 }),
-            client.getOrderbook({ category: 'spot', symbol, limit: 25 })
+            client.getKline({ category: 'spot', symbol, interval, limit: KLINE_LIMIT }),
+            client.getOrderbook({ category: 'spot', symbol, limit: ORDERBOOK_DEPTH })
         ]);
 
         const list = [...klineResponse.result.list].reverse();
@@ -70,32 +86,32 @@ export default defineEventHandler(async (event) => {
         const currentPrice = closes[closes.length - 1] || 0;
 
         // --- Расчет индикаторов (теперь точно пойдут в промпт) ---
-        const currentRSI = RSI.calculate({ values: closes, period: 14 }).pop() || 50;
-        const currentEma20 = EMA.calculate({ values: closes, period: 20 }).pop() || currentPrice;
-        const currentEma50 = EMA.calculate({ values: closes, period: 50 }).pop() || currentPrice;
+        const currentRSI = RSI.calculate({ values: closes, period: RSI_PERIOD }).pop() || DEFAULT_RSI;
+        const currentEma20 = EMA.calculate({ values: closes, period: FAST_EMA_PERIOD }).pop() || currentPrice;
+        const currentEma50 = EMA.calculate({ values: closes, period: SLOW_EMA_PERIOD }).pop() || currentPrice;
         
-        const atrResult = ATR.calculate({ high: highs, low: lows, close: closes, period: 14 });
+        const atrResult = ATR.calculate({ high: highs, low: lows, close: closes, period: ATR_PERIOD });
         const currentATR = atrResult.pop() || 0;
 
-        const { resistance, support } = findSwingLevels(highs, lows, 12);
+        const { resistance, support } = findSwingLevels(highs, lows, SWING_LOOKBACK);
 
-        const topBids = orderbookResponse.result.b.slice(0, 5).map(b => ({ price: b[0], size: b[1] }));
-        const topAsks = orderbookResponse.result.a.slice(0, 5).map(a => ({ price: a[0], size: a[1] }));
+        const topBids = orderbookResponse.result.b.slice(0, ORDERBOOK_WALL_LIMIT).map(b => ({ price: b[0], size: b[1] }));
+        const topAsks = orderbookResponse.result.a.slice(0, ORDERBOOK_WALL_LIMIT).map(a => ({ price: a[0], size: a[1] }));
 
         // --- Промпт с полным набором данных ---
         const prompt = `
-You are an expert crypto trading advisor. Analyze the current market situation and suggest up to 5 potential trades (orders).
+You are an expert crypto trading advisor. Analyze the current market situation and suggest up to ${MAX_AI_ORDERS} potential trades (orders).
 Price: ${currentPrice} | Symbol: ${symbol} | TF: ${interval}m
 
 --- Technical Indicators ---
-RSI(14): ${currentRSI.toFixed(2)} (Overbought > 70, Oversold < 30)
-EMA(20): ${currentEma20.toFixed(4)}
-EMA(50): ${currentEma50.toFixed(4)}
+RSI(${RSI_PERIOD}): ${currentRSI.toFixed(2)} (Overbought > 70, Oversold < 30)
+EMA(${FAST_EMA_PERIOD}): ${currentEma20.toFixed(4)}
+EMA(${SLOW_EMA_PERIOD}): ${currentEma50.toFixed(4)}
 Trend: ${currentPrice > currentEma50 ? 'BULLISH' : 'BEARISH'} (Price vs EMA50)
 
 --- Volatility & Risk ---
 Current ATR: ${currentATR.toFixed(4)}
-Recommended Stop Loss Distance: ${(currentATR * 2).toFixed(4)} (2x ATR)
+Recommended Stop Loss Distance: ${(currentATR * ATR_STOP_MULTIPLIER).toFixed(4)} (${ATR_STOP_MULTIPLIER}x ATR)
 
 --- Levels & Orderbook Walls ---
 Historical Resistance: ${resistance.join(', ')}
@@ -104,7 +120,7 @@ Active Sell Walls (Asks): ${topAsks.map(a => `${a.price} (vol:${a.size})`).join(
 Active Buy Walls (Bids): ${topBids.map(b => `${b.price} (vol:${b.size})`).join('; ')}
 
 --- Strategy ---
-1. Use EMA 20/50 and RSI to confirm momentum.
+1. Use EMA ${FAST_EMA_PERIOD}/${SLOW_EMA_PERIOD} and RSI to confirm momentum.
 2. Enter near historical levels or orderbook walls.
 3. Keep Risk/Reward > 1:2.
 4. If RSI is neutral (40-60) and price is between levels, return HOLD.
@@ -115,7 +131,7 @@ Please respond ONLY with a valid JSON object in the following format, with no fo
   "orders": [
     {
       "action": "BUY" | "SELL" | "HOLD",
-      "confidence": number from 0 to 100,
+      "confidence": number from 0 to ${MAX_CONFIDENCE},
       "price": number (limit price),
       "takeProfit": number,
       "stopLoss": number

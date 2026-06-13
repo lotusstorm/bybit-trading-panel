@@ -12,9 +12,9 @@
             <input
               :value="backtestProfitPct"
               type="number"
-              min="0.5"
-              max="20"
-              step="0.5"
+              :min="BACKTEST_SETTINGS_LIMITS.minPct"
+              :max="BACKTEST_SETTINGS_LIMITS.maxPct"
+              :step="BACKTEST_SETTINGS_INPUT_STEP.pct"
               @input="emitNumber('update:backtest-profit-pct', $event)">
           </label>
           <label class="mini-control" title="Дистанция трейлинга после достижения цели.">
@@ -22,9 +22,9 @@
             <input
               :value="backtestTrailPct"
               type="number"
-              min="0.5"
-              max="20"
-              step="0.5"
+              :min="BACKTEST_SETTINGS_LIMITS.minPct"
+              :max="BACKTEST_SETTINGS_LIMITS.maxPct"
+              :step="BACKTEST_SETTINGS_INPUT_STEP.pct"
               @input="emitNumber('update:backtest-trail-pct', $event)">
           </label>
           <label class="mini-control" title="Процент каждого buy lot, который продается сразу на TP; остаток идет по трейлингу.">
@@ -32,9 +32,9 @@
             <input
               :value="splitFixedSellPct"
               type="number"
-              min="0"
-              max="100"
-              step="5"
+              :min="BACKTEST_SETTINGS_LIMITS.minSplitPct"
+              :max="BACKTEST_SETTINGS_LIMITS.maxSplitPct"
+              :step="BACKTEST_SETTINGS_INPUT_STEP.splitPct"
               @input="emitNumber('update:split-fixed-sell-pct', $event)">
           </label>
         </div>
@@ -46,7 +46,7 @@
           <strong :class="toneClass(splitBacktest.totalPnl)">
             {{ signedCurrency(splitBacktest.totalPnl) }}
           </strong>
-          <small>{{ splitFixedSellPct.toFixed(0) }}% TP / {{ (100 - splitFixedSellPct).toFixed(0) }}% trail</small>
+          <small>{{ splitFixedSellPct.toFixed(0) }}% TP / {{ (PERCENT_BASE - splitFixedSellPct).toFixed(0) }}% trail</small>
         </div>
         <div class="metric-tile" :title="backtestTooltips.trailingPnl">
           <span class="metric-label">Trail PnL</span>
@@ -107,9 +107,9 @@
             <input
               :value="targetMonthlyPct"
               type="number"
-              min="1"
-              max="30"
-              step="0.5"
+              :min="RISK_GOVERNOR_LIMITS.minTargetMonthlyPct"
+              :max="RISK_GOVERNOR_LIMITS.maxTargetMonthlyPct"
+              :step="RISK_GOVERNOR_INPUT_STEP.targetMonthlyPct"
               @input="emitNumber('update:target-monthly-pct', $event)">
           </label>
           <label class="mini-control" title="Максимальная открытая себестоимость как доля загруженного buy volume; выше этого добавлять покупки рискованно.">
@@ -117,9 +117,9 @@
             <input
               :value="maxOpenExposurePct"
               type="number"
-              min="10"
-              max="100"
-              step="5"
+              :min="RISK_GOVERNOR_LIMITS.minOpenExposurePct"
+              :max="RISK_GOVERNOR_LIMITS.maxOpenExposurePct"
+              :step="RISK_GOVERNOR_INPUT_STEP.openExposurePct"
               @input="emitNumber('update:max-open-exposure-pct', $event)">
           </label>
         </div>
@@ -166,6 +166,13 @@
 </template>
 
 <script setup lang="ts">
+import {
+  BACKTEST_SETTINGS_INPUT_STEP,
+  BACKTEST_SETTINGS_LIMITS,
+  PERCENT_BASE,
+  RISK_GOVERNOR_INPUT_STEP,
+  RISK_GOVERNOR_LIMITS
+} from '~/utils/analysisConfig';
 import type { SplitSellBacktestResult, TrailingBacktestResult } from '~/utils/trailingBacktest';
 
 interface BacktestTooltips {

@@ -2,6 +2,19 @@ export const SELL_DELAY_TRAIL_PCT = 2;
 export const RECENT_RANGE_CANDLE_LOOKBACK = 96; // 96 x 15m candles ~= 24h.
 export const MS_PER_DAY = 86_400_000;
 export const DEFAULT_ANALYSIS_WINDOW_DAYS = 30;
+export const PERCENT_BASE = 100;
+export const MARKET_CANDLE_INTERVAL = '15';
+export const DEFAULT_DECISION_REVIEW_HORIZON_DAYS = 7;
+export const COPILOT_MESSAGE_LIMIT = 8;
+export const COPILOT_RECENT_DECISION_LIMIT = 3;
+export const COPILOT_RECENT_TRADE_LIMIT = 12;
+export const CUP_HISTORY_FILTER = '180d';
+export const DEFAULT_CUP_BUCKET_DAYS = 30;
+export const POST_EXECUTION_REFRESH_DELAY_MS = 800;
+export const ANALYSIS_MATERIAL_PNL_EPSILON = 0.01;
+export const CALCULATION_EPSILON = 1e-8;
+export const MIN_ORDER_AMOUNT_FLOOR = 1;
+export const LEDGER_RISK_BUCKET_LIMIT = 3;
 export const reviewHorizons = [1, 3, 7, 14];
 
 export const DEFAULT_BACKTEST_SETTINGS = {
@@ -14,8 +27,25 @@ export const BACKTEST_SETTINGS_LIMITS = {
   minPct: 0.5,
   maxPct: 20,
   minSplitPct: 0,
-  maxSplitPct: 100
+  maxSplitPct: PERCENT_BASE
 } as const;
+
+export const BACKTEST_SETTINGS_INPUT_STEP = {
+  pct: 0.5,
+  splitPct: 5
+} as const;
+
+export const BACKTEST_SWEEP_OPTIONS = {
+  profitPct: [2, 3, 4, 5],
+  trailPct: [1, 1.5, 2, 3],
+  splitFixedSellPct: [25, 50, 75]
+} as const;
+
+const backtestSweepDescription = [
+  `TP ${BACKTEST_SWEEP_OPTIONS.profitPct.join('/')}`,
+  `trail ${BACKTEST_SWEEP_OPTIONS.trailPct.join('/')}`,
+  `split ${BACKTEST_SWEEP_OPTIONS.splitFixedSellPct.join('/')}`
+].join(', ');
 
 export const DEFAULT_RISK_GOVERNOR_SETTINGS = {
   targetMonthlyPct: 10,
@@ -26,7 +56,12 @@ export const RISK_GOVERNOR_LIMITS = {
   minTargetMonthlyPct: 1,
   maxTargetMonthlyPct: 30,
   minOpenExposurePct: 10,
-  maxOpenExposurePct: 100
+  maxOpenExposurePct: PERCENT_BASE
+} as const;
+
+export const RISK_GOVERNOR_INPUT_STEP = {
+  targetMonthlyPct: 0.5,
+  openExposurePct: 5
 } as const;
 
 export const RISK_GOVERNOR_THRESHOLDS = {
@@ -130,7 +165,7 @@ export const backtestTooltips = {
   fixedPnl: 'База сравнения: каждый buy продается по фиксированному TP. На свечах target считается достигнутым, если candle high дошел до TP.',
   delta: 'Разница между гибридом Split TP + Trail и фиксированным TP на той же рыночной траектории.',
   hold: 'Среднее время удержания trailing-части тех лотов, где гибридная стратегия дала sell signal.',
-  best: 'Лучший гибрид из локального перебора TP 2/3/4/5%, trail 1/1.5/2/3% и split 25/50/75%.',
+  best: `Лучший гибрид из локального перебора: ${backtestSweepDescription}.`,
   source: 'Свечи high/low значат, что расчет идет по рыночной траектории: входы реальные, а достижение TP/трейлинга берется из максимумов и минимумов свечей. Если свечи не загрузились, включается запасной расчет по исполнениям.'
 };
 

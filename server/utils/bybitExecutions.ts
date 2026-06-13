@@ -1,9 +1,12 @@
 import type { RestClientV5 } from 'bybit-api';
 import { OrderSide } from '~/utils/constants';
 import type { TradeData } from '~/types';
+import { MS_PER_DAY } from '~/utils/analysisConfig';
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const MAX_BYBIT_RANGE = 7 * MS_PER_DAY;
+const BYBIT_EXECUTION_RANGE_DAYS = 7;
+const MAX_BYBIT_RANGE = BYBIT_EXECUTION_RANGE_DAYS * MS_PER_DAY;
+const EXECUTION_PAGE_LIMIT = 100;
+const BYBIT_PAGE_DELAY_MS = 100;
 
 interface BybitExecution {
     execId: string;
@@ -33,7 +36,7 @@ export async function getAllExecutions(client: RestClientV5, symbol: string, day
                 symbol,
                 startTime: currentStartTime,
                 endTime: currentEndTime,
-                limit: 100,
+                limit: EXECUTION_PAGE_LIMIT,
                 cursor,
             });
 
@@ -55,14 +58,13 @@ export async function getAllExecutions(client: RestClientV5, symbol: string, day
             }
 
             if (cursor) {
-                await new Promise(resolve => setTimeout(resolve, 100));
+                await new Promise(resolve => setTimeout(resolve, BYBIT_PAGE_DELAY_MS));
             }
         } while (cursor);
 
         currentEndTime = currentStartTime;
 
-        // Пауза для обхода Rate Limit
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await new Promise(resolve => setTimeout(resolve, BYBIT_PAGE_DELAY_MS));
     }
 
     return allTrades;

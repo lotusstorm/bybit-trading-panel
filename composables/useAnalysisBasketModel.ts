@@ -4,6 +4,7 @@ import { useAnalysisDecisionJournal } from '~/composables/useAnalysisDecisionJou
 import { useAnalysisFormatters } from '~/composables/useAnalysisFormatters';
 import {
   ACTION_CENTER_BADGE,
+  ANALYSIS_MATERIAL_PNL_EPSILON,
   BACKTEST_SETTINGS_LIMITS,
   BUCKET_UI_SETTINGS,
   BUY_RECOMMENDATION_SETTINGS,
@@ -12,7 +13,10 @@ import {
   DEFAULT_RISK_GOVERNOR_SETTINGS,
   GRID_BUCKET_STATUS,
   GRID_STEP_SETTINGS,
+  LEDGER_RISK_BUCKET_LIMIT,
+  MIN_ORDER_AMOUNT_FLOOR,
   MS_PER_DAY,
+  PERCENT_BASE,
   RECENT_RANGE_CANDLE_LOOKBACK,
   RISK_GOVERNOR_LIMITS,
   RISK_GOVERNOR_STATE,
@@ -222,7 +226,7 @@ export const useAnalysisBasketModel = ({
 
   const visibleBuckets = computed(() => {
     return basket.value.buckets.filter((bucket) => {
-      return bucket.openQty > 0 || Math.abs(bucket.totalPnl) > 0.01;
+      return bucket.openQty > 0 || Math.abs(bucket.totalPnl) > ANALYSIS_MATERIAL_PNL_EPSILON;
     });
   });
 
@@ -239,7 +243,7 @@ export const useAnalysisBasketModel = ({
   const isDustBucket = (bucket: GridBasketBucket) => {
     if (bucket.openQty <= 0 || bucket.openCostBasis <= 0) return false;
     const minOrderAmount = activePairRules.value?.minOrderAmt ?? BUY_RECOMMENDATION_SETTINGS.defaultMinOrderAmount;
-    return bucket.openCostBasis < Math.max(1, minOrderAmount);
+    return bucket.openCostBasis < Math.max(MIN_ORDER_AMOUNT_FLOOR, minOrderAmount);
   };
 
   const bucketStatus = (bucket: GridBasketBucket) => {
@@ -266,14 +270,14 @@ export const useAnalysisBasketModel = ({
 
     const pct = Math.min(
       BUCKET_UI_SETTINGS.maxPnlBarPct,
-      Math.max(BUCKET_UI_SETTINGS.minPnlBarPct, Math.abs(bucket.totalPnl) / base * 100)
+      Math.max(BUCKET_UI_SETTINGS.minPnlBarPct, Math.abs(bucket.totalPnl) / base * PERCENT_BASE)
     );
     return `${pct.toFixed(0)}%`;
   };
 
   const sourceLedgerBuckets = computed(() => {
     return sourceLedger.value.buckets.filter((bucket) => {
-      return bucket.openQty > 0 || Math.abs(bucket.totalPnl) > 0.01;
+      return bucket.openQty > 0 || Math.abs(bucket.totalPnl) > ANALYSIS_MATERIAL_PNL_EPSILON;
     });
   });
 
@@ -281,7 +285,7 @@ export const useAnalysisBasketModel = ({
     return sourceLedgerBuckets.value
       .filter(bucket => bucket.openQty > 0 && bucket.totalPnl < 0 && !isDustBucket(bucket))
       .sort((a, b) => a.totalPnl - b.totalPnl)
-      .slice(0, 3);
+      .slice(0, LEDGER_RISK_BUCKET_LIMIT);
   });
 
   const ledgerRecoveredCount = computed(() => {
@@ -312,14 +316,14 @@ export const useAnalysisBasketModel = ({
 
   const openExposurePct = computed(() => {
     if (basket.value.buyAmount <= 0) return 0;
-    return basket.value.remainingCostBasis / basket.value.buyAmount * 100;
+    return basket.value.remainingCostBasis / basket.value.buyAmount * PERCENT_BASE;
   });
 
   const goalGapPct = computed(() => targetMonthlyPct.value - monthlyRealizedPacePct.value);
 
   const goalGapAmount = computed(() => {
     if (goalGapPct.value <= 0 || basket.value.closedCostBasis <= 0) return 0;
-    return basket.value.closedCostBasis * goalGapPct.value / 100;
+    return basket.value.closedCostBasis * goalGapPct.value / PERCENT_BASE;
   });
 
   const riskGovernor = computed(() => {
@@ -386,7 +390,7 @@ export const useAnalysisBasketModel = ({
       ? sellDelayBuckets.value.reduce((sum, bucket) => sum + Math.max(0, bucket.breakEvenPrice) * bucket.openQty, 0) / readyQty
       : 0;
     const highWater = Math.max(sellDelayHighWater.value, current);
-    const trailingStop = highWater * (1 - SELL_DELAY_TRAIL_PCT / 100);
+    const trailingStop = highWater * (1 - SELL_DELAY_TRAIL_PCT / PERCENT_BASE);
     const stopPrice = readyBucketCount > 0 ? Math.max(trailingStop, weightedBreakEven) : 0;
     const mode = readyBucketCount === 0
       ? SELL_DELAY_MODE.WAIT
@@ -418,7 +422,7 @@ export const useAnalysisBasketModel = ({
 
   const riskRoomAmount = computed(() => {
     if (basket.value.buyAmount <= 0) return Math.max(0, activePairRules.value?.minOrderAmt ?? BUY_RECOMMENDATION_SETTINGS.defaultMinOrderAmount);
-    const targetOpenCost = basket.value.buyAmount * maxOpenExposurePct.value / 100;
+    const targetOpenCost = basket.value.buyAmount * maxOpenExposurePct.value / PERCENT_BASE;
     return Math.max(0, targetOpenCost - basket.value.remainingCostBasis);
   });
 
@@ -428,13 +432,13 @@ export const useAnalysisBasketModel = ({
       const total = candles.reduce((sum, candle) => {
         const mid = candle.close > 0 ? candle.close : (candle.high + candle.low) / 2;
         if (mid <= 0) return sum;
-        return sum + (candle.high - candle.low) / mid * 100;
+        return sum + (candle.high - candle.low) / mid * PERCENT_BASE;
       }, 0);
       return total / candles.length;
     }
 
     if (currentTicker.value.price > 0 && currentTicker.value.high24h > currentTicker.value.low24h) {
-      return (currentTicker.value.high24h - currentTicker.value.low24h) / currentTicker.value.price * 100;
+      return (currentTicker.value.high24h - currentTicker.value.low24h) / currentTicker.value.price * PERCENT_BASE;
     }
 
     return GRID_STEP_SETTINGS.recentRangeFallbackPct;
@@ -455,7 +459,7 @@ export const useAnalysisBasketModel = ({
 
   const recommendedBuyAmount = computed(() => {
     const minOrderAmount = Math.max(
-      1,
+      MIN_ORDER_AMOUNT_FLOOR,
       activePairRules.value?.minOrderAmt ?? BUY_RECOMMENDATION_SETTINGS.defaultMinOrderAmount
     );
     if (buyRiskFactor.value <= 0 || riskRoomAmount.value < minOrderAmount) return 0;
@@ -489,7 +493,7 @@ export const useAnalysisBasketModel = ({
 
   const recommendedBuyPrice = computed(() => {
     if (effectiveCurrentPrice.value <= 0) return 0;
-    return effectiveCurrentPrice.value * (1 - recommendedGridStepPct.value / 100);
+    return effectiveCurrentPrice.value * (1 - recommendedGridStepPct.value / PERCENT_BASE);
   });
 
   const actionSellSettings = computed(() => {

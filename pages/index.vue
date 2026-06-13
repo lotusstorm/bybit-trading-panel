@@ -102,6 +102,7 @@ import { useBybitWS } from '~/composables/useBybitWS'
 import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
 import { isHttpStatusCode } from '~/utils/httpErrors'
 import { UI_VARIANT, UI_SIZE } from '~/types/ui'
+import { POST_EXECUTION_REFRESH_DELAY_MS } from '~/utils/analysisConfig'
 
 const auth = useAuthStore()
 const market = useMarketStore()
@@ -115,7 +116,6 @@ const { rsi, ema20, ema50, atr, levels, currentPrice } = useMarketAnalysis()
 
 const stats = ref<StatData[]>([])
 const balance = ref(0)
-const POST_EXECUTION_REFRESH_DELAY_MS = 800
 let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
 const activeTimeFilter = computed({

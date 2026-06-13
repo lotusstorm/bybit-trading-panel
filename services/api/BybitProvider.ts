@@ -1,6 +1,7 @@
 import type { AIAnalysisResponse, ITradingProvider, MarketCandle, StatData, OrderData, TradeData } from '~/types';
 import type { OrderSide, TimeFilter } from '~/utils/constants';
 import { useAuthStore } from '~/stores/auth';
+import { MARKET_CANDLE_INTERVAL } from '~/utils/analysisConfig';
 
 export class BybitProvider implements ITradingProvider {
     async init(): Promise<void> {
@@ -67,7 +68,7 @@ export class BybitProvider implements ITradingProvider {
         return await useApiFetch<TradeData[]>(`/api/bybit/history?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
     }
 
-    async getMarketCandles(pair: string, timeFilter: TimeFilter, interval: string = '15'): Promise<MarketCandle[]> {
+    async getMarketCandles(pair: string, timeFilter: TimeFilter, interval: string = MARKET_CANDLE_INTERVAL): Promise<MarketCandle[]> {
         const symbol = pair.replace('/', '');
         return await useApiFetch<MarketCandle[]>(
             `/api/bybit/klines?symbol=${symbol}&timeFilter=${timeFilter}&interval=${interval}`,
@@ -114,7 +115,7 @@ export class BybitProvider implements ITradingProvider {
         }
     }
 
-    async askAI(symbol: string, interval: string = '15'): Promise<AIAnalysisResponse> {
+    async askAI(symbol: string, interval: string = MARKET_CANDLE_INTERVAL): Promise<AIAnalysisResponse> {
         return await useApiFetch('/api/bot/analyze', {
             method: 'POST',
             headers: this.headers,

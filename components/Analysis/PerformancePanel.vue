@@ -12,7 +12,7 @@
         divider />
       <UIStatItem
         label="Prf. Factor"
-        :value="profitFactor.toFixed(2)"
+        :value="formattedProfitFactor"
         value-class="text-text-primary"
         divider />
     </UIStatBar>
@@ -57,11 +57,12 @@ import {
   type ChartData,
   type ChartOptions
 } from 'chart.js';
+import { computed } from 'vue';
 import { Line } from 'vue-chartjs';
 
 import { UI_SIZE, UI_VARIANT } from '~/types/ui';
 
-defineProps<{
+const props = defineProps<{
   winrate: number;
   totalProfit: number;
   profitFactor: number;
@@ -73,6 +74,11 @@ defineProps<{
 const emit = defineEmits<{
   (event: 'review'): void;
 }>();
+
+const formattedProfitFactor = computed(() => {
+  if (Number.isFinite(props.profitFactor)) return props.profitFactor.toFixed(2);
+  return '∞';
+});
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
 </script>

@@ -97,9 +97,15 @@ import { useOrdersStore } from '~/stores/orders'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import type { StatData, TradeData } from '~/types'
 import { UI_SIZE, UI_VARIANT } from '~/types/ui'
+import {
+  CUP_HISTORY_FILTER,
+  DEFAULT_CUP_BUCKET_DAYS,
+  POST_EXECUTION_REFRESH_DELAY_MS,
+} from '~/utils/analysisConfig'
 import { OrderSide } from '~/utils/constants'
-import { buildCupRanges, type CupRangeStatus } from '~/utils/cupRangeModel'
+import { buildCupRanges, CUP_RANGE_STATUS, type CupRangeStatus } from '~/utils/cupRangeModel'
 import { isHttpStatusCode } from '~/utils/httpErrors'
+import { formatAdaptivePrice, formatAdaptiveQty, formatSignedPercent } from '~/utils/numberFormat'
 import { calculateStats } from '~/utils/statsCalculator'
 import { VIRTUAL_SELL_PLAN_STORAGE_KEY, type SellStrategySettings } from '~/utils/virtualSellPlans'
 
@@ -116,8 +122,6 @@ const sellSettings = useLocalStorage<Record<string, SellStrategySettings>>(VIRTU
 const loading = ref(false)
 const trades = ref<TradeData[]>([])
 const stats = ref<StatData[]>([])
-const POST_EXECUTION_REFRESH_DELAY_MS = 800
-const CUP_HISTORY_FILTER = '180d'
 let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
 const activePair = computed({
@@ -140,7 +144,7 @@ const virtualOrdersForPair = computed(() => {
 
 const parseDaysFilter = (filter: string) => {
   const days = Number.parseInt(filter, 10)
-  return Number.isFinite(days) && days > 0 ? days : 30
+  return Number.isFinite(days) && days > 0 ? days : DEFAULT_CUP_BUCKET_DAYS
 }
 
 const cupBucketSizeDays = computed(() => parseDaysFilter(activeTimeFilter.value))
@@ -155,9 +159,9 @@ const cupRanges = computed(() => buildCupRanges({
   bucketSizeDays: cupBucketSizeDays.value,
 }))
 
-const formatPrice = (value: number) => value > 0 ? value.toFixed(value >= 100 ? 2 : 4) : '0'
-const formatQty = (value: number) => value.toFixed(value >= 1 ? 4 : 8).replace(/\.?0+$/, '')
-const signedPercent = (value: number) => `${value >= 0 ? '+' : ''}${value.toFixed(0)}%`
+const formatPrice = (value: number) => formatAdaptivePrice(value, market.activePairRules?.tickSize)
+const formatQty = (value: number) => formatAdaptiveQty(value, market.activePairRules?.qtyStep)
+const signedPercent = (value: number) => formatSignedPercent(value, 0)
 
 const goTrade = (side: OrderSide) => {
   market.setActiveTab(side)
@@ -169,9 +173,9 @@ const scrollToRange = (id: string) => {
 }
 
 const jumpClass = (status: CupRangeStatus) => {
-  if (status === 'READY' || status === 'PAID') return 'cup-jump-green'
-  if (status === 'MISSING' || status === 'ORPHAN') return 'cup-jump-red'
-  if (status === 'CLOSED') return 'cup-jump-muted'
+  if (status === CUP_RANGE_STATUS.READY || status === CUP_RANGE_STATUS.PAID) return 'cup-jump-green'
+  if (status === CUP_RANGE_STATUS.MISSING || status === CUP_RANGE_STATUS.ORPHAN) return 'cup-jump-red'
+  if (status === CUP_RANGE_STATUS.CLOSED) return 'cup-jump-muted'
   return 'cup-jump-blue'
 }
 

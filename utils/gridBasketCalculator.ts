@@ -1,8 +1,8 @@
 import { OrderSide } from '~/utils/constants';
-import { MS_PER_DAY } from '~/utils/analysisConfig';
+import { CALCULATION_EPSILON, MS_PER_DAY, PERCENT_BASE } from '~/utils/analysisConfig';
 import type { TradeData } from '~/types';
 
-const EPSILON = 0.00000001;
+const EPSILON = CALCULATION_EPSILON;
 
 export interface GridBasketBucket {
     id: string;
@@ -148,11 +148,11 @@ const summarizeBasket = ({
     const cashBreakEvenPrice = openQty > EPSILON ? Math.max(0, (buyAmount - sellAmount) / openQty) : 0;
     const unrealizedPnl = openQty > EPSILON ? openQty * markPrice - remainingCostBasis : 0;
     const totalPnl = realizedPnl + unrealizedPnl;
-    const realizedRoi = closedCostBasis > EPSILON ? realizedPnl / closedCostBasis * 100 : 0;
-    const totalRoi = buyAmount > EPSILON ? totalPnl / buyAmount * 100 : 0;
-    const returnedCapitalPct = buyAmount > EPSILON ? sellAmount / buyAmount * 100 : 0;
+    const realizedRoi = closedCostBasis > EPSILON ? realizedPnl / closedCostBasis * PERCENT_BASE : 0;
+    const totalRoi = buyAmount > EPSILON ? totalPnl / buyAmount * PERCENT_BASE : 0;
+    const returnedCapitalPct = buyAmount > EPSILON ? sellAmount / buyAmount * PERCENT_BASE : 0;
     const distanceToBreakEvenPct = cashBreakEvenPrice > EPSILON
-        ? (markPrice - cashBreakEvenPrice) / cashBreakEvenPrice * 100
+        ? (markPrice - cashBreakEvenPrice) / cashBreakEvenPrice * PERCENT_BASE
         : 0;
 
     const bucketRows = [...buckets.values()]
@@ -171,8 +171,8 @@ const summarizeBasket = ({
                 ...bucket,
                 unrealizedPnl: bucketUnrealized,
                 totalPnl: bucketTotalPnl,
-                realizedRoi: bucket.closedCostBasis > EPSILON ? bucket.realizedPnl / bucket.closedCostBasis * 100 : 0,
-                totalRoi: bucket.buyCost > EPSILON ? bucketTotalPnl / bucket.buyCost * 100 : 0,
+                realizedRoi: bucket.closedCostBasis > EPSILON ? bucket.realizedPnl / bucket.closedCostBasis * PERCENT_BASE : 0,
+                totalRoi: bucket.buyCost > EPSILON ? bucketTotalPnl / bucket.buyCost * PERCENT_BASE : 0,
                 avgBuyPrice: bucketAvgBuyPrice,
                 avgOpenPrice: bucketAvgOpenPrice,
                 breakEvenPrice: bucketBreakEvenPrice,

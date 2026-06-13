@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { ref } from 'vue'
 
+import { usePerformanceAnalysis } from '../composables/usePerformanceAnalysis.ts'
 import { OrderSide } from '../utils/constants.ts'
 import { MS_PER_DAY } from '../utils/analysisConfig.ts'
 import { calculateGridBasket, calculateSourceBucketLedger } from '../utils/gridBasketCalculator.ts'
@@ -133,5 +135,34 @@ describe('trailing sell candle backtest', () => {
     assert.equal(result.trailingSignals, 1)
     approx(result.trailingRealizedPnl, 111 * 0.98 - 100)
     assert.equal(result.trackingCount, 0)
+  })
+})
+
+describe('performance analysis', () => {
+  it('calculates realized curve, winrate and profit factor from FIFO closed sells', () => {
+    const startedAt = Date.UTC(2026, 0, 1)
+    const { winrate, totalProfit, profitFactor, chartData } = usePerformanceAnalysis(ref([
+      buy('buy-low', 100, 1, startedAt),
+      buy('buy-high', 200, 1, startedAt + DAY),
+      sell('sell-win', 150, 1, startedAt + 2 * DAY),
+      sell('sell-loss', 180, 1, startedAt + 3 * DAY),
+    ]))
+
+    approx(winrate.value, 50)
+    approx(totalProfit.value, 30)
+    approx(profitFactor.value, 2.5)
+    approx(chartData.value.datasets[0].data.at(-1), 30)
+  })
+
+  it('caps performance oversells to the currently open quantity', () => {
+    const startedAt = Date.UTC(2026, 0, 1)
+    const { winrate, totalProfit, profitFactor } = usePerformanceAnalysis(ref([
+      buy('buy', 100, 1, startedAt),
+      sell('oversell', 110, 2, startedAt + DAY),
+    ]))
+
+    approx(winrate.value, 100)
+    approx(totalProfit.value, 10)
+    assert.equal(profitFactor.value, Number.POSITIVE_INFINITY)
   })
 })

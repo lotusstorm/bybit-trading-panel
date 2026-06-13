@@ -1,17 +1,6 @@
 import { computed, type Ref } from 'vue';
 
-const getStepDecimals = (step?: string) => {
-  const normalized = step?.trim();
-  if (!normalized) return 2;
-
-  if (normalized.toLowerCase().includes('e-')) {
-    const exponent = Number(normalized.toLowerCase().split('e-')[1]);
-    return Number.isFinite(exponent) ? exponent : 2;
-  }
-
-  const [, decimalPart = ''] = normalized.split('.');
-  return decimalPart.replace(/0+$/, '').length;
-};
+import { getStepDecimals } from '~/utils/numberFormat';
 
 export const useAnalysisFormatters = (tickSize: Ref<string | undefined>) => {
   const priceTickDecimals = computed(() => {

@@ -1,12 +1,15 @@
 import { useBybitClient } from '~/server/utils/bybit';
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
-import { OrderSide } from '~/utils/constants';
+import { DEFAULT_SYMBOL, OrderSide } from '~/utils/constants';
+
+const ACTIVE_ORDER_LIMIT = 50;
+const ACTIVE_ORDER_STATUSES = ['New', 'PartiallyFilled', 'Untriggered'] as const;
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
     const query = getQuery(event);
-    const symbol = (query.symbol as string) || 'SOLUSDT';
+    const symbol = (query.symbol as string) || DEFAULT_SYMBOL;
     console.log(`[Nitro] Fetching orders for symbol: ${symbol}`);
     const client = useBybitClient();
 
@@ -15,7 +18,7 @@ export default defineEventHandler(async (event) => {
             category: 'spot',
             symbol: symbol,
             openOnly: 0, // 0 means all statuses, but usually we want open orders
-            limit: 50,
+            limit: ACTIVE_ORDER_LIMIT,
         });
 
         if (response.retCode !== 0) {
@@ -30,8 +33,7 @@ export default defineEventHandler(async (event) => {
 
         // Active spot orders include regular open orders and conditional orders
         // waiting for their trigger.
-        const activeStatuses = ['New', 'PartiallyFilled', 'Untriggered'];
-        const activeOrders = response.result.list.filter(o => activeStatuses.includes(o.orderStatus));
+        const activeOrders = response.result.list.filter(o => ACTIVE_ORDER_STATUSES.includes(o.orderStatus as typeof ACTIVE_ORDER_STATUSES[number]));
 
         return activeOrders.map(o => ({
             id: o.orderId,

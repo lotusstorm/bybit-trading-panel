@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import type { OrderData, TradeData } from '~/types'
+import { PERCENT_BASE } from '~/utils/analysisConfig'
 import { OrderSide } from '~/utils/constants'
 import {
     diagnoseVirtualSellPlans,
@@ -12,8 +13,10 @@ import {
     getVirtualSellPlanLegs,
     getVirtualSellPlanSourcesFromOrders,
     restoreVirtualSellPlanOrders,
+    VIRTUAL_SELL_PLAN_DEFAULTS,
     VIRTUAL_SELL_PLAN_QTY_EPSILON,
     VIRTUAL_SELL_PLAN_STORAGE_KEY,
+    VIRTUAL_SELL_ORDER_STATUS,
     type SellStrategySettings,
     type VirtualSellPlanDiagnostics,
 } from '~/utils/virtualSellPlans'
@@ -194,15 +197,15 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         const {
             profitPct,
             trailPct,
-            splitFixedSellPct = 50,
+            splitFixedSellPct = VIRTUAL_SELL_PLAN_DEFAULTS.splitFixedSellPct,
         } = getSellStrategySettings(pair, sellStrategySettings.value, input)
-        const fixedQty = qty * (splitFixedSellPct / 100)
+        const fixedQty = qty * (splitFixedSellPct / PERCENT_BASE)
         const trailingQty = qty - fixedQty
-        const activationPrice = entryPrice * (1 + profitPct / 100)
+        const activationPrice = entryPrice * (1 + profitPct / PERCENT_BASE)
         const currentPrice = input.currentPrice && input.currentPrice > 0 ? input.currentPrice : entryPrice
         const armed = currentPrice >= activationPrice
         const highWater = armed ? Math.max(currentPrice, activationPrice) : activationPrice
-        const triggerPrice = armed ? highWater * (1 - trailPct / 100) : activationPrice
+        const triggerPrice = armed ? highWater * (1 - trailPct / PERCENT_BASE) : activationPrice
         const now = Date.now()
         let created = false
 
@@ -218,7 +221,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
                 patchOrder(pair, fixedId, {
                     price: activationPrice,
                     qty: fixedQty,
-                    status: 'Ready TP',
+                    status: VIRTUAL_SELL_ORDER_STATUS.READY_TP,
                     virtual: {
                         ...existingFixed.virtual,
                         entryPrice,
@@ -240,7 +243,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
                     price: activationPrice,
                     qty: fixedQty,
                     estProfit: 0,
-                    status: 'Ready TP',
+                    status: VIRTUAL_SELL_ORDER_STATUS.READY_TP,
                     virtual: {
                         strategy: 'fixed-tp-sell',
                         sourceOrderId: input.sourceOrderId,
@@ -276,7 +279,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
             const nextHighWater = nextArmed
                 ? Math.max(previousVirtual.highWater, highWater, currentPrice, activationPrice)
                 : activationPrice
-            const nextTriggerPrice = nextArmed ? nextHighWater * (1 - trailPct / 100) : activationPrice
+            const nextTriggerPrice = nextArmed ? nextHighWater * (1 - trailPct / PERCENT_BASE) : activationPrice
             const nextSignal = !nextArmed
                 ? 'waiting'
                 : currentPrice <= nextTriggerPrice
@@ -287,10 +290,10 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
                 price: nextSignal === 'sell-signal' ? currentPrice : nextTriggerPrice,
                 qty: trailingQty,
                 status: nextSignal === 'sell-signal'
-                    ? 'Sell Signal'
-                    : nextSignal === 'tracking'
-                        ? 'Tracking'
-                        : 'Waiting',
+                ? VIRTUAL_SELL_ORDER_STATUS.SELL_SIGNAL
+                : nextSignal === 'tracking'
+                    ? VIRTUAL_SELL_ORDER_STATUS.TRACKING
+                    : VIRTUAL_SELL_ORDER_STATUS.WAITING,
                 virtual: {
                     ...previousVirtual,
                     entryPrice,
@@ -316,7 +319,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
             price: triggerPrice,
             qty: trailingQty,
             estProfit: 0,
-            status: armed ? 'Tracking' : 'Waiting',
+            status: armed ? VIRTUAL_SELL_ORDER_STATUS.TRACKING : VIRTUAL_SELL_ORDER_STATUS.WAITING,
             virtual: {
                 strategy: 'trailing-sell',
                 sourceOrderId: input.sourceOrderId,
@@ -346,7 +349,7 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
 
             const armed = trailing.armed || currentPrice >= trailing.activationPrice
             const highWater = armed ? Math.max(trailing.highWater, currentPrice, trailing.activationPrice) : trailing.highWater
-            const triggerPrice = armed ? highWater * (1 - trailing.trailPct / 100) : trailing.activationPrice
+            const triggerPrice = armed ? highWater * (1 - trailing.trailPct / PERCENT_BASE) : trailing.activationPrice
             const signal = !armed
                 ? 'waiting'
                 : currentPrice <= triggerPrice
@@ -355,10 +358,10 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
 
             order.price = signal === 'sell-signal' ? currentPrice : triggerPrice
             order.status = signal === 'sell-signal'
-                ? 'Sell Signal'
+                ? VIRTUAL_SELL_ORDER_STATUS.SELL_SIGNAL
                 : signal === 'tracking'
-                    ? 'Tracking'
-                    : 'Waiting'
+                    ? VIRTUAL_SELL_ORDER_STATUS.TRACKING
+                    : VIRTUAL_SELL_ORDER_STATUS.WAITING
             order.virtual = {
                 ...trailing,
                 armed,

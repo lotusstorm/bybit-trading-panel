@@ -2,7 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import type { InstrumentRules, TickerData } from '~/types'
-import { TIME_FILTERS, OrderSide, type TimeFilter } from '~/utils/constants'
+import { MARKET_CANDLE_INTERVAL } from '~/utils/analysisConfig'
+import { DEFAULT_PAIR, DEFAULT_PINNED_PAIRS, TIME_FILTERS, OrderSide, type TimeFilter } from '~/utils/constants'
 
 export const useMarketStore = defineStore('market', () => {
     const currentTicker = ref<TickerData>({
@@ -13,11 +14,11 @@ export const useMarketStore = defineStore('market', () => {
         low24h: 0
     })
 
-    const activePair = useLocalStorage<string>('trading_active_pair', 'SOL/USDT')
+    const activePair = useLocalStorage<string>('trading_active_pair', DEFAULT_PAIR)
     const availablePairs = ref<string[]>([])
     const availablePairRules = ref<Record<string, InstrumentRules>>({})
-    const klineInterval = useLocalStorage<string>('trading_kline_interval', '15')
-    const pinnedPairs = useLocalStorage<string[]>('trading_pinned_pairs', ['SOL/USDT', 'BTC/USDT', 'TON/USDT', 'ETH/USDT'])
+    const klineInterval = useLocalStorage<string>('trading_kline_interval', MARKET_CANDLE_INTERVAL)
+    const pinnedPairs = useLocalStorage<string[]>('trading_pinned_pairs', DEFAULT_PINNED_PAIRS)
     const activeTimeFilter = useLocalStorage<TimeFilter>('trading_active_time_filter', TIME_FILTERS[1])
     const activeTab = useLocalStorage<OrderSide>('trading_active_tab', OrderSide.BUY)
     const activePairRules = computed(() => availablePairRules.value[activePair.value])

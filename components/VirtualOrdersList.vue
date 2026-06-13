@@ -68,15 +68,30 @@ v-if="aiReason"
         <div v-if="props.sideFilter === OrderSide.SELL" class="grid grid-cols-3 gap-1 px-1">
             <label class="sell-plan-control" title="Цель прибыли для фиксированной части тейк-профита (TP) и активации трейлинга.">
                 <span>TP</span>
-                <input v-model.number="sellProfitPct" type="number" min="0.5" max="20" step="0.5">
+                <input
+                  v-model.number="sellProfitPct"
+                  type="number"
+                  :min="BACKTEST_SETTINGS_LIMITS.minPct"
+                  :max="BACKTEST_SETTINGS_LIMITS.maxPct"
+                  :step="BACKTEST_SETTINGS_INPUT_STEP.pct">
             </label>
             <label class="sell-plan-control" title="Дистанция трейлинга после активации TP.">
                 <span>Trail</span>
-                <input v-model.number="sellTrailPct" type="number" min="0.5" max="20" step="0.5">
+                <input
+                  v-model.number="sellTrailPct"
+                  type="number"
+                  :min="BACKTEST_SETTINGS_LIMITS.minPct"
+                  :max="BACKTEST_SETTINGS_LIMITS.maxPct"
+                  :step="BACKTEST_SETTINGS_INPUT_STEP.pct">
             </label>
             <label class="sell-plan-control" title="Процент каждой исполненной покупки, который продается фиксированным TP; остаток идет по трейлингу.">
                 <span>Split</span>
-                <input v-model.number="sellSplitPct" type="number" min="0" max="100" step="5">
+                <input
+                  v-model.number="sellSplitPct"
+                  type="number"
+                  :min="BACKTEST_SETTINGS_LIMITS.minSplitPct"
+                  :max="BACKTEST_SETTINGS_LIMITS.maxSplitPct"
+                  :step="BACKTEST_SETTINGS_INPUT_STEP.splitPct">
             </label>
         </div>
 
@@ -114,7 +129,7 @@ v-if="order.virtual"
         </ul>
         <!-- Empty State / Placeholder if no suggestions -->
         <div
-v-if="virtualOrders.length === 0"
+            v-if="virtualOrders.length === 0"
             class="rounded border border-dashed border-border-subtle bg-bg-base/40 px-2 py-1.5 text-[10px] text-text-dim">
             <div class="flex items-center justify-between gap-2">
                 <span class="font-bold uppercase tracking-[0.04em]" :class="emptyToneClass">{{ emptyText }}</span>
@@ -135,12 +150,21 @@ v-if="virtualOrders.length === 0"
 import { ref, computed, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useTradingProvider } from '~/services/api'
+import { BACKTEST_SETTINGS_INPUT_STEP, BACKTEST_SETTINGS_LIMITS, MARKET_CANDLE_INTERVAL } from '~/utils/analysisConfig'
 import { OrderSide } from '~/utils/constants'
-import { VIRTUAL_SELL_PLAN_STORAGE_KEY } from '~/utils/virtualSellPlans'
+import {
+    clampPercent,
+    getSellStrategySettings,
+    VIRTUAL_SELL_PLAN_STORAGE_KEY,
+    VIRTUAL_SELL_PLAN_DEFAULTS
+} from '~/utils/virtualSellPlans'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import type { InstrumentRules, OrderData } from '~/types';
 import { UI_SIZE, UI_VARIANT } from '~/types/ui'
+
+const AI_DEFAULT_BTC_QTY = 0.001
+const AI_DEFAULT_ALT_QTY = 1
 
 const props = defineProps<{
     activePair: string
@@ -283,39 +307,44 @@ const emptyToneClass = computed(() => {
 const headerClass = computed(() => props.sideFilter === OrderSide.SELL ? 'text-brand-red' : 'text-brand-green')
 const showAiButton = computed(() => props.sideFilter !== OrderSide.SELL)
 
-const clampPercent = (value: number, min: number, max: number, fallback: number) => {
-    if (!Number.isFinite(value)) return fallback
-    return Math.min(max, Math.max(min, value))
-}
-
 const activeSellSettings = computed(() => {
-    return sellStrategySettings.value[props.activePair] ?? { profitPct: 3, trailPct: 2, splitFixedSellPct: 50 }
+    return getSellStrategySettings(props.activePair, sellStrategySettings.value)
 })
 
 const updateSellSettings = (patch: Partial<{ profitPct: number; trailPct: number; splitFixedSellPct: number }>) => {
-    const current = activeSellSettings.value
     sellStrategySettings.value = {
         ...sellStrategySettings.value,
-        [props.activePair]: {
-            profitPct: clampPercent(patch.profitPct ?? current.profitPct, 0.5, 20, 3),
-            trailPct: clampPercent(patch.trailPct ?? current.trailPct, 0.5, 20, 2),
-            splitFixedSellPct: clampPercent(patch.splitFixedSellPct ?? current.splitFixedSellPct ?? 50, 0, 100, 50),
-        }
+        [props.activePair]: getSellStrategySettings(props.activePair, sellStrategySettings.value, patch)
     }
 }
 
 const sellProfitPct = computed({
-    get: () => clampPercent(activeSellSettings.value.profitPct, 0.5, 20, 3),
+    get: () => clampPercent(
+        activeSellSettings.value.profitPct,
+        BACKTEST_SETTINGS_LIMITS.minPct,
+        BACKTEST_SETTINGS_LIMITS.maxPct,
+        VIRTUAL_SELL_PLAN_DEFAULTS.profitPct
+    ),
     set: (value) => updateSellSettings({ profitPct: value })
 })
 
 const sellTrailPct = computed({
-    get: () => clampPercent(activeSellSettings.value.trailPct, 0.5, 20, 2),
+    get: () => clampPercent(
+        activeSellSettings.value.trailPct,
+        BACKTEST_SETTINGS_LIMITS.minPct,
+        BACKTEST_SETTINGS_LIMITS.maxPct,
+        VIRTUAL_SELL_PLAN_DEFAULTS.trailPct
+    ),
     set: (value) => updateSellSettings({ trailPct: value })
 })
 
 const sellSplitPct = computed({
-    get: () => clampPercent(activeSellSettings.value.splitFixedSellPct ?? 50, 0, 100, 50),
+    get: () => clampPercent(
+        activeSellSettings.value.splitFixedSellPct ?? VIRTUAL_SELL_PLAN_DEFAULTS.splitFixedSellPct,
+        BACKTEST_SETTINGS_LIMITS.minSplitPct,
+        BACKTEST_SETTINGS_LIMITS.maxSplitPct,
+        VIRTUAL_SELL_PLAN_DEFAULTS.splitFixedSellPct
+    ),
     set: (value) => updateSellSettings({ splitFixedSellPct: value })
 })
 
@@ -347,7 +376,7 @@ const askAI = async () => {
     isAnalyzing.value = true
     aiReason.value = ''
     try {
-        const response = await provider.askAI(props.activePair, '15')
+        const response = await provider.askAI(props.activePair, MARKET_CANDLE_INTERVAL)
 
         if (response.success && response.signals && Array.isArray(response.signals)) {
             let addedCount = 0;
@@ -355,7 +384,7 @@ const askAI = async () => {
                 const orderType = sig.action === 'BUY' ? OrderSide.BUY : (sig.action === 'SELL' ? OrderSide.SELL : null)
 
                 if (orderType && sig.price) {
-                    const qtyVal = props.activePair.includes('BTC') ? 0.001 : 1;
+                    const qtyVal = props.activePair.includes('BTC') ? AI_DEFAULT_BTC_QTY : AI_DEFAULT_ALT_QTY;
                     virtualOrdersStore.addOrder(props.activePair, {
                         id: Math.random().toString(),
                         type: orderType,

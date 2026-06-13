@@ -89,20 +89,24 @@ import { useAuthStore } from '~/stores/auth';
 import { useMarketStore } from '~/stores/market';
 import { useVirtualOrdersStore } from '~/stores/virtualOrders';
 import { useBybitWS } from '~/composables/useBybitWS';
-import { calculateStats } from '~/utils/statsCalculator';
 import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors';
 import {
   actionTooltips,
   backtestTooltips,
   basketTooltips,
+  COPILOT_MESSAGE_LIMIT,
+  COPILOT_RECENT_DECISION_LIMIT,
+  COPILOT_RECENT_TRADE_LIMIT,
   copilotQuickPrompts,
+  DEFAULT_DECISION_REVIEW_HORIZON_DAYS,
   governorTooltips,
   ledgerTooltips,
+  MARKET_CANDLE_INTERVAL,
   reviewHorizons,
   reviewTooltips,
   sellDelayTooltips
 } from '~/utils/analysisConfig';
-import type { MarketCandle, TradeData, StatData } from '~/types';
+import type { MarketCandle, TradeData } from '~/types';
 import type {
   AIHealthResponse,
   BasketSection,
@@ -140,8 +144,7 @@ const error = ref('');
 
 const trades = ref<TradeData[]>([]);
 const marketCandles = ref<MarketCandle[]>([]);
-const stats = ref<StatData[]>([]);
-const { winrate, totalProfit, profitFactor, chartData, chartOptions } = usePerformanceAnalysis(trades, stats);
+const { winrate, totalProfit, profitFactor, chartData, chartOptions } = usePerformanceAnalysis(trades);
 const aiHealth = ref<AIHealthResponse | null>(null);
 const copilotPrompt = ref('');
 const copilotMessages = ref<CopilotMessage[]>([]);
@@ -156,7 +159,10 @@ const riskGovernorSettings = useLocalStorage<Record<string, { targetMonthlyPct: 
   {}
 );
 const decisionJournal = useLocalStorage<DecisionJournalEntry[]>('grid_decision_journal', []);
-const decisionReviewHorizonDays = useLocalStorage<number>('grid_decision_review_horizon_days', 7);
+const decisionReviewHorizonDays = useLocalStorage<number>(
+  'grid_decision_review_horizon_days',
+  DEFAULT_DECISION_REVIEW_HORIZON_DAYS
+);
 const journalNote = ref('');
 
 const activeTimeFilter = computed({
@@ -308,11 +314,10 @@ const fetchHistory = async () => {
   try {
     const rawTrades = await provider.getTradeHistory(activePair.value, activeTimeFilter.value);
     trades.value = rawTrades;
-    stats.value = calculateStats(rawTrades);
     virtualOrdersStore.syncSellPlansFromTrades(activePair.value, rawTrades, effectiveCurrentPrice.value);
 
     try {
-      marketCandles.value = await provider.getMarketCandles(activePair.value, activeTimeFilter.value, '15');
+      marketCandles.value = await provider.getMarketCandles(activePair.value, activeTimeFilter.value, MARKET_CANDLE_INTERVAL);
     } catch (candleError) {
       console.warn('Failed to load market candles for backtest:', candleError);
       marketCandles.value = [];
@@ -431,14 +436,14 @@ const buildCopilotContext = () => ({
     mainLeak: reviewSummary.value.mainLeak,
     mainLeakDetail: reviewSummary.value.mainLeakDetail,
   },
-  recentDecisions: recentDecisionJournal.value.slice(0, 3).map(entry => ({
+  recentDecisions: recentDecisionJournal.value.slice(0, COPILOT_RECENT_DECISION_LIMIT).map(entry => ({
     kind: entry.kind,
     decision: entry.decision,
     note: entry.note,
     price: entry.currentPrice,
     createdAt: entry.createdAt,
   })),
-  recentTrades: trades.value.slice(0, 12).map(trade => ({
+  recentTrades: trades.value.slice(0, COPILOT_RECENT_TRADE_LIMIT).map(trade => ({
     type: trade.type,
     price: trade.price,
     qty: trade.qty,
@@ -457,7 +462,7 @@ const askCopilot = async () => {
     text: prompt,
     actions: [],
   };
-  copilotMessages.value = [userMessage, ...copilotMessages.value].slice(0, 8);
+  copilotMessages.value = [userMessage, ...copilotMessages.value].slice(0, COPILOT_MESSAGE_LIMIT);
   copilotPrompt.value = '';
   loadingCopilot.value = true;
 
@@ -483,7 +488,7 @@ const askCopilot = async () => {
       actions: answer.actions,
       risk: answer.risk,
     };
-    copilotMessages.value = [assistantMessage, ...copilotMessages.value].slice(0, 8);
+    copilotMessages.value = [assistantMessage, ...copilotMessages.value].slice(0, COPILOT_MESSAGE_LIMIT);
   } catch (err) {
     if (logoutOnUnauthorized(err)) {
       const errorMessage: CopilotMessage = {
@@ -493,7 +498,7 @@ const askCopilot = async () => {
         actions: ['Login again'],
         risk: 'Auth',
       };
-      copilotMessages.value = [errorMessage, ...copilotMessages.value].slice(0, 8);
+      copilotMessages.value = [errorMessage, ...copilotMessages.value].slice(0, COPILOT_MESSAGE_LIMIT);
       return;
     }
 
@@ -505,7 +510,7 @@ const askCopilot = async () => {
       actions: ['Check AI Health', 'Verify OPENAI_API_KEY or Ollama server'],
       risk: 'Unknown',
     };
-    copilotMessages.value = [errorMessage, ...copilotMessages.value].slice(0, 8);
+    copilotMessages.value = [errorMessage, ...copilotMessages.value].slice(0, COPILOT_MESSAGE_LIMIT);
   } finally {
     loadingCopilot.value = false;
   }

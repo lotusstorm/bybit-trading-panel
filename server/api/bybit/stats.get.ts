@@ -3,12 +3,13 @@ import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { checkAuth } from '~/server/utils/jwt';
 import { calculateStats } from '~/utils/statsCalculator';
 import { getAllExecutions, mapExecutionsToTrades } from '~/server/utils/bybitExecutions';
+import { DEFAULT_SYMBOL, TIME_FILTERS } from '~/utils/constants';
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);
     const query = getQuery(event);
-    const symbol = (query.symbol as string) || 'SOLUSDT';
-    const timeFilter = parseInt((query.timeFilter as string) || '7d');
+    const symbol = (query.symbol as string) || DEFAULT_SYMBOL;
+    const timeFilter = parseInt((query.timeFilter as string) || TIME_FILTERS[0]);
 
     const client = useBybitClient();
 

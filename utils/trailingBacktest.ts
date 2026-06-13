@@ -1,8 +1,14 @@
 import { OrderSide } from '~/utils/constants';
-import { MS_PER_DAY } from '~/utils/analysisConfig';
+import {
+    BACKTEST_SWEEP_OPTIONS,
+    CALCULATION_EPSILON,
+    DEFAULT_BACKTEST_SETTINGS,
+    MS_PER_DAY,
+    PERCENT_BASE
+} from '~/utils/analysisConfig';
 import type { MarketCandle, TradeData } from '~/types';
 
-const EPSILON = 0.00000001;
+const EPSILON = CALCULATION_EPSILON;
 
 interface SimLot {
     id: string;
@@ -63,7 +69,7 @@ const amountOf = (trade: TradeData) => trade.amount ?? trade.price * trade.qty;
 const createLot = (trade: TradeData, profitPct: number): SimLot => {
     const cost = amountOf(trade);
     const entryPrice = trade.qty > EPSILON ? cost / trade.qty : trade.price;
-    const activationPrice = entryPrice * (1 + profitPct / 100);
+    const activationPrice = entryPrice * (1 + profitPct / PERCENT_BASE);
 
     return {
         id: trade.id,
@@ -102,7 +108,7 @@ const updateTrailingLot = (lot: SimLot, price: number, timestamp: number, trailP
     if (lot.state !== 'tracking') return;
 
     lot.highWater = Math.max(lot.highWater, price);
-    const triggerPrice = lot.highWater * (1 - trailPct / 100);
+    const triggerPrice = lot.highWater * (1 - trailPct / PERCENT_BASE);
 
     if (price <= triggerPrice) {
         lot.state = 'sold';
@@ -142,7 +148,7 @@ const updateTrailingLotWithCandle = (lot: SimLot, candle: MarketCandle, trailPct
     if (activatedThisCandle) return;
 
     lot.highWater = Math.max(lot.highWater, candle.high);
-    const triggerPrice = lot.highWater * (1 - trailPct / 100);
+    const triggerPrice = lot.highWater * (1 - trailPct / PERCENT_BASE);
 
     if (candle.low <= triggerPrice) {
         lot.state = 'sold';
@@ -214,8 +220,8 @@ const summarizeSplit = (
 export function runTrailingSellBacktest(
     trades: TradeData[],
     currentPrice = 0,
-    profitPct = 3,
-    trailPct = 2
+    profitPct: number = DEFAULT_BACKTEST_SETTINGS.profitPct,
+    trailPct: number = DEFAULT_BACKTEST_SETTINGS.trailPct
 ): TrailingBacktestResult {
     const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp);
     const fallbackPrice = sortedTrades.at(-1)?.price ?? 0;
@@ -273,8 +279,8 @@ export function runTrailingSellBacktestWithCandles(
     trades: TradeData[],
     candles: MarketCandle[],
     currentPrice = 0,
-    profitPct = 3,
-    trailPct = 2
+    profitPct: number = DEFAULT_BACKTEST_SETTINGS.profitPct,
+    trailPct: number = DEFAULT_BACKTEST_SETTINGS.trailPct
 ): TrailingBacktestResult {
     if (candles.length === 0) {
         return runTrailingSellBacktest(trades, currentPrice, profitPct, trailPct);
@@ -348,11 +354,8 @@ export function runTrailingSellBacktestWithCandles(
 }
 
 export function sweepTrailingSellBacktests(trades: TradeData[], currentPrice = 0) {
-    const profitOptions = [2, 3, 4, 5];
-    const trailOptions = [1, 1.5, 2, 3];
-
-    return profitOptions
-        .flatMap(profitPct => trailOptions.map(trailPct => (
+    return BACKTEST_SWEEP_OPTIONS.profitPct
+        .flatMap(profitPct => BACKTEST_SWEEP_OPTIONS.trailPct.map(trailPct => (
             runTrailingSellBacktest(trades, currentPrice, profitPct, trailPct)
         )))
         .sort((a, b) => b.trailingTotalPnl - a.trailingTotalPnl);
@@ -363,11 +366,8 @@ export function sweepTrailingSellBacktestsWithCandles(
     candles: MarketCandle[],
     currentPrice = 0
 ) {
-    const profitOptions = [2, 3, 4, 5];
-    const trailOptions = [1, 1.5, 2, 3];
-
-    return profitOptions
-        .flatMap(profitPct => trailOptions.map(trailPct => (
+    return BACKTEST_SWEEP_OPTIONS.profitPct
+        .flatMap(profitPct => BACKTEST_SWEEP_OPTIONS.trailPct.map(trailPct => (
             runTrailingSellBacktestWithCandles(trades, candles, currentPrice, profitPct, trailPct)
         )))
         .sort((a, b) => b.trailingTotalPnl - a.trailingTotalPnl);
@@ -376,12 +376,12 @@ export function sweepTrailingSellBacktestsWithCandles(
 export function runSplitSellBacktest(
     trades: TradeData[],
     currentPrice = 0,
-    profitPct = 3,
-    trailPct = 2,
-    fixedSellPct = 50
+    profitPct: number = DEFAULT_BACKTEST_SETTINGS.profitPct,
+    trailPct: number = DEFAULT_BACKTEST_SETTINGS.trailPct,
+    fixedSellPct: number = DEFAULT_BACKTEST_SETTINGS.splitFixedSellPct
 ): SplitSellBacktestResult {
     const baseline = runTrailingSellBacktest(trades, currentPrice, profitPct, trailPct);
-    const fixedRatio = Math.min(1, Math.max(0, fixedSellPct / 100));
+    const fixedRatio = Math.min(1, Math.max(0, fixedSellPct / PERCENT_BASE));
     const trailingRatio = 1 - fixedRatio;
     const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp);
     const fallbackPrice = sortedTrades.at(-1)?.price ?? 0;
@@ -417,16 +417,16 @@ export function runSplitSellBacktestWithCandles(
     trades: TradeData[],
     candles: MarketCandle[],
     currentPrice = 0,
-    profitPct = 3,
-    trailPct = 2,
-    fixedSellPct = 50
+    profitPct: number = DEFAULT_BACKTEST_SETTINGS.profitPct,
+    trailPct: number = DEFAULT_BACKTEST_SETTINGS.trailPct,
+    fixedSellPct: number = DEFAULT_BACKTEST_SETTINGS.splitFixedSellPct
 ): SplitSellBacktestResult {
     if (candles.length === 0) {
         return runSplitSellBacktest(trades, currentPrice, profitPct, trailPct, fixedSellPct);
     }
 
     const baseline = runTrailingSellBacktestWithCandles(trades, candles, currentPrice, profitPct, trailPct);
-    const fixedRatio = Math.min(1, Math.max(0, fixedSellPct / 100));
+    const fixedRatio = Math.min(1, Math.max(0, fixedSellPct / PERCENT_BASE));
     const trailingRatio = 1 - fixedRatio;
     const buyTrades = [...trades]
         .filter(trade => trade.type === OrderSide.BUY && trade.qty > EPSILON)
@@ -477,12 +477,8 @@ export function sweepSplitSellBacktests(
     trades: TradeData[],
     currentPrice = 0
 ) {
-    const profitOptions = [2, 3, 4, 5];
-    const trailOptions = [1, 1.5, 2, 3];
-    const splitOptions = [25, 50, 75];
-
-    return profitOptions
-        .flatMap(profitPct => trailOptions.flatMap(trailPct => splitOptions.map(fixedSellPct => (
+    return BACKTEST_SWEEP_OPTIONS.profitPct
+        .flatMap(profitPct => BACKTEST_SWEEP_OPTIONS.trailPct.flatMap(trailPct => BACKTEST_SWEEP_OPTIONS.splitFixedSellPct.map(fixedSellPct => (
             runSplitSellBacktest(trades, currentPrice, profitPct, trailPct, fixedSellPct)
         ))))
         .sort((a, b) => b.totalPnl - a.totalPnl);
@@ -493,12 +489,8 @@ export function sweepSplitSellBacktestsWithCandles(
     candles: MarketCandle[],
     currentPrice = 0
 ) {
-    const profitOptions = [2, 3, 4, 5];
-    const trailOptions = [1, 1.5, 2, 3];
-    const splitOptions = [25, 50, 75];
-
-    return profitOptions
-        .flatMap(profitPct => trailOptions.flatMap(trailPct => splitOptions.map(fixedSellPct => (
+    return BACKTEST_SWEEP_OPTIONS.profitPct
+        .flatMap(profitPct => BACKTEST_SWEEP_OPTIONS.trailPct.flatMap(trailPct => BACKTEST_SWEEP_OPTIONS.splitFixedSellPct.map(fixedSellPct => (
             runSplitSellBacktestWithCandles(trades, candles, currentPrice, profitPct, trailPct, fixedSellPct)
         ))))
         .sort((a, b) => b.totalPnl - a.totalPnl);

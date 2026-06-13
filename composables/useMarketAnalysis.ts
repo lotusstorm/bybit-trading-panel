@@ -5,6 +5,16 @@ import { RSI, EMA, ATR } from 'technicalindicators'
 
 type RestKline = [string, string, string, string, string, string, string]
 
+const DEFAULT_RSI = 50
+const RSI_PERIOD = 14
+const ATR_PERIOD = 14
+const FAST_EMA_PERIOD = 20
+const SLOW_EMA_PERIOD = 50
+const SWING_LOOKBACK = 12
+const SWING_LEVEL_LIMIT = 3
+const INITIAL_KLINE_LIMIT = 150
+const MAX_KLINE_HISTORY = 200
+
 interface BybitKlineResponse {
     result?: {
         list?: RestKline[]
@@ -15,7 +25,7 @@ export const useMarketAnalysis = () => {
     const market = useMarketStore()
     const { klineUpdate } = useBybitWS()
 
-    const rsi = ref(50)
+    const rsi = ref(DEFAULT_RSI)
     const ema20 = ref(0)
     const ema50 = ref(0)
     const atr = ref(0)
@@ -42,13 +52,13 @@ export const useMarketAnalysis = () => {
             }
         }
         return {
-            resistance: [...new Set(resistance)].slice(-3),
-            support: [...new Set(support)].slice(-3)
+            resistance: [...new Set(resistance)].slice(-SWING_LEVEL_LIMIT),
+            support: [...new Set(support)].slice(-SWING_LEVEL_LIMIT)
         };
     }
 
     const calculateIndicators = () => {
-        if (klines.value.length < 50) return; // Not enough data
+        if (klines.value.length < SLOW_EMA_PERIOD) return;
         
         const closes = klines.value.map(c => parseFloat(c[4]));
         const highs = klines.value.map(c => parseFloat(c[2]));
@@ -56,14 +66,14 @@ export const useMarketAnalysis = () => {
         
         currentPrice.value = closes[closes.length - 1] || 0;
 
-        rsi.value = RSI.calculate({ values: closes, period: 14 }).pop() || 50;
-        ema20.value = EMA.calculate({ values: closes, period: 20 }).pop() || currentPrice.value;
-        ema50.value = EMA.calculate({ values: closes, period: 50 }).pop() || currentPrice.value;
+        rsi.value = RSI.calculate({ values: closes, period: RSI_PERIOD }).pop() || DEFAULT_RSI;
+        ema20.value = EMA.calculate({ values: closes, period: FAST_EMA_PERIOD }).pop() || currentPrice.value;
+        ema50.value = EMA.calculate({ values: closes, period: SLOW_EMA_PERIOD }).pop() || currentPrice.value;
         
-        const atrResult = ATR.calculate({ high: highs, low: lows, close: closes, period: 14 });
+        const atrResult = ATR.calculate({ high: highs, low: lows, close: closes, period: ATR_PERIOD });
         atr.value = atrResult.pop() || 0;
 
-        levels.value = findSwingLevels(highs, lows, 12);
+        levels.value = findSwingLevels(highs, lows, SWING_LOOKBACK);
     }
 
     const fetchInitialKlines = async (pair: string) => {
@@ -71,7 +81,7 @@ export const useMarketAnalysis = () => {
         const symbol = pair.replace('/', '');
         try {
             const data = await $fetch<BybitKlineResponse>('https://api.bybit.com/v5/market/kline', {
-                query: { category: 'spot', symbol, interval: market.klineInterval, limit: 150 }
+                query: { category: 'spot', symbol, interval: market.klineInterval, limit: INITIAL_KLINE_LIMIT }
             });
             if (data?.result?.list) {
                 // Bybit returns newest first, so we reverse to get oldest first
@@ -115,7 +125,7 @@ export const useMarketAnalysis = () => {
                     // New candle started
                     klines.value.push(formatted);
                     // Keep memory bounded
-                    if (klines.value.length > 200) {
+                    if (klines.value.length > MAX_KLINE_HISTORY) {
                         klines.value.shift();
                     }
                 }

@@ -1,10 +1,10 @@
 import { OrderSide } from '~/utils/constants'
+import { MS_PER_DAY, PERCENT_BASE } from '~/utils/analysisConfig'
 import { getSellStrategySettings, getTradeSourceOrderId, VIRTUAL_SELL_PLAN_QTY_EPSILON } from '~/utils/virtualSellPlans'
 import type { OrderData, TradeData } from '~/types'
 
 const EPSILON = VIRTUAL_SELL_PLAN_QTY_EPSILON
 const ORPHAN_BUCKET_ID = 'orphan'
-const DAY_MS = 86_400_000
 const ROW_KIND_RANK = {
     real: 0,
     virtual: 1,
@@ -13,7 +13,16 @@ const ROW_KIND_RANK = {
     filled: 4,
 } satisfies Record<CupOrderRowKind, number>
 
-export type CupRangeStatus = 'AVG' | 'READY' | 'PAID' | 'CLOSED' | 'MISSING' | 'ORPHAN'
+export const CUP_RANGE_STATUS = {
+    AVG: 'AVG',
+    READY: 'READY',
+    PAID: 'PAID',
+    CLOSED: 'CLOSED',
+    MISSING: 'MISSING',
+    ORPHAN: 'ORPHAN',
+} as const
+
+export type CupRangeStatus = typeof CUP_RANGE_STATUS[keyof typeof CUP_RANGE_STATUS]
 export type CupOrderRowKind = 'real' | 'virtual' | 'filled' | 'missing' | 'orphan'
 
 export interface CupOrderRow {
@@ -125,8 +134,8 @@ const normalizeBucketSizeDays = (bucketSizeDays?: number) => {
 }
 
 const intervalBucketMeta = (timestamp: number, now: number, bucketSizeDays: number): BucketMeta => {
-    const bucketSizeMs = bucketSizeDays * DAY_MS
-    const anchorEnd = Math.floor(Math.max(now, timestamp) / DAY_MS) * DAY_MS + DAY_MS - 1
+    const bucketSizeMs = bucketSizeDays * MS_PER_DAY
+    const anchorEnd = Math.floor(Math.max(now, timestamp) / MS_PER_DAY) * MS_PER_DAY + MS_PER_DAY - 1
     const bucketIndex = Math.floor(Math.max(0, anchorEnd - timestamp) / bucketSizeMs)
     const toTimestamp = anchorEnd - bucketIndex * bucketSizeMs
     const fromTimestamp = toTimestamp - bucketSizeMs + 1
@@ -227,7 +236,7 @@ const getRealOrderLotCandidates = (
     bucketAverageEntryPrices: Map<string, number>,
     profitPct: number
 ) => {
-    const profitMultiplier = 1 + Math.max(0, profitPct) / 100
+    const profitMultiplier = 1 + Math.max(0, profitPct) / PERCENT_BASE
 
     return openLots
         .filter(lot => lot.openQty - lot.coverageQty > EPSILON)
@@ -422,7 +431,7 @@ export const buildCupRanges = ({
         const missingQty = Math.max(0, lot.openQty - lot.coverageQty)
         if (missingQty <= EPSILON) continue
 
-        const targetPrice = lot.entryPrice * (1 + settings.profitPct / 100)
+        const targetPrice = lot.entryPrice * (1 + settings.profitPct / PERCENT_BASE)
         lot.rows.push({
             id: `missing-${lot.sourceOrderId}`,
             kind: 'missing',
@@ -462,24 +471,24 @@ export const buildCupRanges = ({
                     ? buyCost / buyQty
                     : 0
             const breakEvenPrice = openQty > EPSILON ? Math.max(0, (buyCost - sellProceeds) / openQty) : 0
-            const distanceToBreakEvenPct = breakEvenPrice > EPSILON ? (markPrice - breakEvenPrice) / breakEvenPrice * 100 : 0
-            const returnedCapitalPct = buyCost > EPSILON ? sellProceeds / buyCost * 100 : 0
+            const distanceToBreakEvenPct = breakEvenPrice > EPSILON ? (markPrice - breakEvenPrice) / breakEvenPrice * PERCENT_BASE : 0
+            const returnedCapitalPct = buyCost > EPSILON ? sellProceeds / buyCost * PERCENT_BASE : 0
             const rows = sortCupRows(bucketLots.flatMap(lot => lot.rows))
             const coverageQty = bucketLots.reduce((sum, lot) => sum + lot.coverageQty, 0)
             const missingQty = rows.filter(row => row.kind === 'missing').reduce((sum, row) => sum + row.qty, 0)
             const hasOrphan = rows.some(row => row.kind === 'orphan')
             const hasMissing = missingQty > EPSILON
             const status: CupRangeStatus = hasOrphan
-                ? 'ORPHAN'
+                ? CUP_RANGE_STATUS.ORPHAN
                 : hasMissing
-                    ? 'MISSING'
+                    ? CUP_RANGE_STATUS.MISSING
                     : openQty <= EPSILON
-                        ? 'CLOSED'
+                        ? CUP_RANGE_STATUS.CLOSED
                         : breakEvenPrice <= EPSILON
-                            ? 'PAID'
+                            ? CUP_RANGE_STATUS.PAID
                             : markPrice >= breakEvenPrice
-                                ? 'READY'
-                                : 'AVG'
+                                ? CUP_RANGE_STATUS.READY
+                                : CUP_RANGE_STATUS.AVG
 
             return {
                 id,
@@ -499,7 +508,7 @@ export const buildCupRanges = ({
                 breakEvenPrice,
                 distanceToBreakEvenPct,
                 returnedCapitalPct,
-                coveragePct: openQty > EPSILON ? Math.min(100, coverageQty / openQty * 100) : 100,
+                coveragePct: openQty > EPSILON ? Math.min(PERCENT_BASE, coverageQty / openQty * PERCENT_BASE) : PERCENT_BASE,
                 missingQty,
                 realOrderCount: rows.filter(row => row.kind === 'real').length,
                 virtualOrderCount: rows.filter(row => row.kind === 'virtual').length,
@@ -537,7 +546,7 @@ export const buildCupRanges = ({
             realOrderCount: sortedOrphanRows.filter(row => row.id.startsWith('orphan-real-')).length,
             virtualOrderCount: sortedOrphanRows.filter(row => row.id.startsWith('orphan-virtual-')).length,
             filledSellCount: 0,
-            status: 'ORPHAN',
+            status: CUP_RANGE_STATUS.ORPHAN,
             rows: sortedOrphanRows,
         })
     }
