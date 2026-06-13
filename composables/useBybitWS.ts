@@ -2,9 +2,11 @@ import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
-import { useWebSocket } from '@vueuse/core'
+import { createSharedComposable, useWebSocket } from '@vueuse/core'
 import { ref, watch } from 'vue'
 import { OrderSide } from '~/utils/constants'
+import { isHttpStatusCode } from '~/utils/httpErrors'
+import { getVirtualSellPlanOrderSourceId } from '~/utils/virtualSellPlans'
 
 interface BybitWsMessage {
     topic?: string
@@ -50,7 +52,7 @@ interface OrderPayload {
     stopLoss?: string
 }
 
-export const useBybitWS = () => {
+const createBybitWS = () => {
     const auth = useAuthStore()
     const market = useMarketStore()
     const orders = useOrdersStore()
@@ -68,13 +70,13 @@ export const useBybitWS = () => {
             interval: 20000
         },
         onConnected: (ws) => {
-            console.log('[WS] Connected to Bybit Public')
+            if (import.meta.dev) console.debug('[WS] Connected to Bybit Public')
             subscribeTicker(ws, market.activePair, market.klineInterval)
         }
     })
 
     // Private Stream (Orders & Wallet)
-    const { status: privateStatus, data: privateData, open: privateOpen } = useWebSocket('wss://stream.bybit.com/v5/private', {
+    const { status: privateStatus, data: privateData, open: privateOpen, close: privateClose } = useWebSocket('wss://stream.bybit.com/v5/private', {
         autoReconnect: true,
         immediate: false, // Don't connect until we have auth
         heartbeat: {
@@ -82,13 +84,15 @@ export const useBybitWS = () => {
             interval: 20000
         },
         onConnected: async (ws) => {
-            console.log('[WS] Connected to Bybit Private')
-            await authenticatePrivate(ws)
-            subscribePrivate(ws)
+            if (import.meta.dev) console.debug('[WS] Connected to Bybit Private')
+            const authenticated = await authenticatePrivate(ws)
+            if (authenticated) subscribePrivate(ws)
         }
     })
 
     const authenticatePrivate = async (ws: WebSocket | { send: (data: string) => void }) => {
+        if (!auth.token) return false
+
         try {
             const { apiKey, expires, signature } = await useApiFetch<{ apiKey: string, expires: number, signature: string }>('/api/bybit/ws-auth', {
                 headers: { Authorization: `Bearer ${auth.token}` }
@@ -97,8 +101,16 @@ export const useBybitWS = () => {
                 op: 'auth',
                 args: [apiKey, expires, signature]
             }))
+            return true
         } catch (e) {
+            if (isHttpStatusCode(e, 401)) {
+                auth.logout()
+                privateClose()
+                return false
+            }
+
             console.error('[WS] Auth failed', e)
+            return false
         }
     }
 
@@ -144,6 +156,8 @@ export const useBybitWS = () => {
     watch(() => auth.token, (newToken) => {
         if (newToken && privateStatus.value === 'CLOSED') {
             privateOpen()
+        } else if (!newToken && privateStatus.value === 'OPEN') {
+            privateClose()
         }
     }, { immediate: true })
 
@@ -191,13 +205,17 @@ export const useBybitWS = () => {
                     const currentSymbol = market.activePair.replace('/', '')
                     const orderPair = getPairFromSymbol(o.symbol)
 
-                    if (o.side === 'Buy' && o.orderStatus === 'Filled') {
+                    const executedQty = parseFloat(o.cumExecQty || '0')
+                    const hasExecutedBuy = o.side === 'Buy'
+                        && ['PartiallyFilled', 'Filled'].includes(o.orderStatus)
+                        && executedQty > 0
+
+                    if (hasExecutedBuy) {
                         const entryPrice = parseFloat(o.avgPrice || o.price)
-                        const qty = parseFloat(o.cumExecQty || o.qty)
                         virtualOrders.createTrailingSellFromBuy(orderPair, {
-                            sourceOrderId: o.orderId,
+                            sourceOrderId: getVirtualSellPlanOrderSourceId(o.orderId),
                             entryPrice,
-                            qty,
+                            qty: executedQty,
                             currentPrice: o.symbol === currentSymbol ? market.currentTicker.price : entryPrice,
                         })
                     }
@@ -235,3 +253,5 @@ export const useBybitWS = () => {
         klineUpdate
     }
 }
+
+export const useBybitWS = createSharedComposable(createBybitWS)

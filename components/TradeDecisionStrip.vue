@@ -9,19 +9,19 @@
     </div>
 
     <div class="decision-metrics">
-      <div class="decision-metric" :title="`Current ${formatPrice(currentPrice)}, BE ${formatPrice(effectiveBePrice)}`">
+      <div class="decision-metric" :title="`Текущая цена ${formatPrice(currentPrice)}, BE ${formatPrice(effectiveBePrice)}`">
         <span>BE</span>
         <strong :class="beGapClass">{{ signedPct(beGapPct) }}</strong>
       </div>
-      <div class="decision-metric" title="Virtual sell plan state">
+      <div class="decision-metric" title="Состояние виртуального плана продаж">
         <span>VSELL</span>
         <strong :class="virtualSellClass">{{ virtualSellLabel }}</strong>
       </div>
-      <div class="decision-metric" title="Active real buy/sell orders">
+      <div class="decision-metric" title="Активные реальные ордера покупки/продажи">
         <span>ORD</span>
         <strong>{{ activeBuyOrders.length }}/{{ activeSellOrders.length }}</strong>
       </div>
-      <div class="decision-metric" title="Open spot exposure by current price">
+      <div class="decision-metric" title="Открытая спотовая позиция по текущей цене">
         <span>POS</span>
         <strong>{{ formatCurrency(openExposure) }}</strong>
       </div>

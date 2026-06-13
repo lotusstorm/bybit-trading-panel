@@ -9,7 +9,54 @@ v-if="showAiButton" :loading="isAnalyzing" :variant="UI_VARIANT.SUCCESS" :size="
                     Ask AI 🤖
                 </UIButton>
             </div>
-            <span class="text-[9px] text-text-dim italic">{{ headerHint }}</span>
+            <div v-if="props.sideFilter === OrderSide.SELL" class="flex min-w-0 items-center gap-1">
+                <span
+                    class="sell-plan-status"
+                    :class="sellPlanStatusClass"
+                    :title="sellPlanStatusTitle">
+                    {{ sellPlanStatusLabel }}
+                </span>
+                <button
+                    class="sell-plan-sync"
+                    :disabled="!canSyncSellPlan"
+                    :title="sellPlanSyncTitle"
+                    type="button"
+                    @click="syncSellPlan">
+                    Sync
+                </button>
+                <button
+                    v-if="canCleanOrphaned"
+                    class="sell-plan-sync sell-plan-clean"
+                    :title="sellPlanCleanTitle"
+                    type="button"
+                    @click="openCleanConfirm">
+                    Clean
+                </button>
+                <button
+                    v-if="canUndoOrphanCleanup"
+                    class="sell-plan-sync sell-plan-undo"
+                    :title="sellPlanUndoTitle"
+                    type="button"
+                    @click="restoreOrphanedSellPlan">
+                    Undo
+                </button>
+            </div>
+            <span v-else class="text-[9px] text-text-dim italic">{{ headerHint }}</span>
+        </div>
+
+        <div
+            v-if="showCleanConfirm && canCleanOrphaned"
+            class="sell-plan-confirm"
+            role="alert">
+            <span class="min-w-0 flex-1 truncate">
+                Clean {{ orphanedLegCount }} orphan leg{{ orphanedLegCount === 1 ? '' : 's' }}?
+            </span>
+            <button class="sell-plan-confirm-action" type="button" @click="showCleanConfirm = false">
+                Cancel
+            </button>
+            <button class="sell-plan-confirm-action sell-plan-confirm-clean" type="button" @click="cleanOrphanedSellPlan">
+                Clean
+            </button>
         </div>
 
         <div
@@ -19,15 +66,15 @@ v-if="aiReason"
         </div>
 
         <div v-if="props.sideFilter === OrderSide.SELL" class="grid grid-cols-3 gap-1 px-1">
-            <label class="sell-plan-control" title="Profit target for the fixed TP leg and trailing activation.">
+            <label class="sell-plan-control" title="Цель прибыли для фиксированной части тейк-профита (TP) и активации трейлинга.">
                 <span>TP</span>
                 <input v-model.number="sellProfitPct" type="number" min="0.5" max="20" step="0.5">
             </label>
-            <label class="sell-plan-control" title="Trailing distance after TP activation.">
+            <label class="sell-plan-control" title="Дистанция трейлинга после активации TP.">
                 <span>Trail</span>
                 <input v-model.number="sellTrailPct" type="number" min="0.5" max="20" step="0.5">
             </label>
-            <label class="sell-plan-control" title="Percent of each filled buy sold as fixed TP; the rest follows trailing.">
+            <label class="sell-plan-control" title="Процент каждой исполненной покупки, который продается фиксированным TP; остаток идет по трейлингу.">
                 <span>Split</span>
                 <input v-model.number="sellSplitPct" type="number" min="0" max="100" step="5">
             </label>
@@ -68,17 +115,28 @@ v-if="order.virtual"
         <!-- Empty State / Placeholder if no suggestions -->
         <div
 v-if="virtualOrders.length === 0"
-            class="py-2 border border-dashed border-border-subtle rounded flex items-center justify-center text-[10px] text-text-dim italic">
-            {{ emptyText }}
+            class="rounded border border-dashed border-border-subtle bg-bg-base/40 px-2 py-1.5 text-[10px] text-text-dim">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-bold uppercase tracking-[0.04em]" :class="emptyToneClass">{{ emptyText }}</span>
+                <span v-if="sellPlanDiagnostics" class="font-mono text-[9px]">
+                    {{ sellPlanDiagnostics.openLotCount }}/{{ sellPlanDiagnostics.plannedLegCount }}
+                </span>
+            </div>
+            <div v-if="emptyDetails.length > 0" class="mt-1 space-y-0.5">
+                <div v-for="detail in emptyDetails" :key="detail" class="truncate">
+                    {{ detail }}
+                </div>
+            </div>
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
+import { VIRTUAL_SELL_PLAN_STORAGE_KEY } from '~/utils/virtualSellPlans'
 import OrderItem from '~/components/OrdersList/OrderItem.vue'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import type { InstrumentRules, OrderData } from '~/types';
@@ -96,10 +154,11 @@ const props = defineProps<{
 const provider = useTradingProvider()
 const isCreating = ref(false)
 const isAnalyzing = ref(false)
+const showCleanConfirm = ref(false)
 const aiReason = ref('')
 const virtualOrdersStore = useVirtualOrdersStore()
 const sellStrategySettings = useLocalStorage<Record<string, { profitPct: number; trailPct: number; splitFixedSellPct?: number }>>(
-    'grid_trailing_backtest_settings',
+    VIRTUAL_SELL_PLAN_STORAGE_KEY,
     {}
 )
 
@@ -121,8 +180,104 @@ const headerHint = computed(() => {
 })
 
 const emptyText = computed(() => {
-    if (props.sideFilter === OrderSide.SELL) return 'No virtual sell plan yet'
+    if (props.sideFilter === OrderSide.SELL) return sellPlanDiagnostics.value?.headline ?? 'No virtual sell plan yet'
     return 'Waiting for AI signals...'
+})
+
+const sellPlanDiagnostics = computed(() => {
+    if (props.sideFilter !== OrderSide.SELL) return undefined
+    return virtualOrdersStore.getSellPlanDiagnostics(props.activePair)
+})
+
+const sellPlanSyncState = computed(() => {
+    if (props.sideFilter !== OrderSide.SELL) return undefined
+    return virtualOrdersStore.getSellPlanSyncState(props.activePair)
+})
+
+const lastOrphanCleanup = computed(() => {
+    if (props.sideFilter !== OrderSide.SELL) return undefined
+    return virtualOrdersStore.getLastOrphanCleanup(props.activePair)
+})
+
+const canSyncSellPlan = computed(() => {
+    return props.sideFilter === OrderSide.SELL && virtualOrdersStore.hasSellPlanTradeHistory(props.activePair)
+})
+
+const canCleanOrphaned = computed(() => {
+    return props.sideFilter === OrderSide.SELL && orphanedLegCount.value > 0
+})
+
+const canUndoOrphanCleanup = computed(() => {
+    return props.sideFilter === OrderSide.SELL && (lastOrphanCleanup.value?.orders.length ?? 0) > 0
+})
+
+const orphanedLegCount = computed(() => {
+    return sellPlanDiagnostics.value?.orphanedLegCount ?? 0
+})
+
+const formatSyncTime = (timestamp: number) => {
+    if (!timestamp) return ''
+    return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+const sellPlanStatusLabel = computed(() => {
+    const diagnostics = sellPlanDiagnostics.value
+    const syncState = sellPlanSyncState.value
+
+    if (diagnostics?.status === 'orphaned') return `Orphan ${diagnostics.orphanedLegCount}`
+    if (diagnostics?.status === 'ready') return `Missing ${diagnostics.missingLegCount}`
+    if (diagnostics?.status === 'blocked') return 'No history'
+    if (syncState) return `Synced ${formatSyncTime(syncState.syncedAt)}`
+    return 'No sync'
+})
+
+const sellPlanStatusClass = computed(() => {
+    const diagnostics = sellPlanDiagnostics.value
+    if (diagnostics?.status === 'orphaned') return 'text-amber-300 border-amber-300/30 bg-amber-300/10'
+    if (diagnostics?.status === 'ready') return 'text-brand-red border-brand-red/30 bg-brand-red/10'
+    if (diagnostics?.status === 'synced') return 'text-brand-green border-brand-green/30 bg-brand-green/10'
+    return 'text-text-muted border-border-subtle bg-bg-base'
+})
+
+const sellPlanStatusTitle = computed(() => {
+    const diagnostics = sellPlanDiagnostics.value
+    const syncState = sellPlanSyncState.value
+
+    if (!diagnostics) return 'План продаж еще не синхронизировался в этой сессии.'
+
+    const syncInfo = syncState
+        ? `Последняя синхронизация ${formatSyncTime(syncState.syncedAt)}: сделок ${syncState.tradeCount}, создано ${syncState.createdCount}, пересобрано ${syncState.rebuiltCount}.`
+        : 'Метаданных синхронизации пока нет.'
+
+    return [diagnostics.headline, ...diagnostics.details, syncInfo].join('\n')
+})
+
+const sellPlanSyncTitle = computed(() => {
+    if (canSyncSellPlan.value) return 'Пересобрать виртуальный план продаж из последней загруженной истории сделок.'
+    return 'Сначала загрузи историю сделок; приложение кеширует ее после обновления.'
+})
+
+const sellPlanCleanTitle = computed(() => {
+    const count = sellPlanDiagnostics.value?.orphanedLegCount ?? 0
+    return `Удалить ${count} локальных частей виртуального плана продаж, которые не подтверждены открытыми лотами покупки в последней загруженной истории. Последнюю очистку можно откатить.`
+})
+
+const sellPlanUndoTitle = computed(() => {
+    const cleanup = lastOrphanCleanup.value
+    if (!cleanup) return 'Вернуть части виртуального плана продаж из последней очистки.'
+
+    return `Вернуть ${cleanup.orders.length} частей виртуального плана продаж, очищенных в ${formatSyncTime(cleanup.cleanedAt)}.`
+})
+
+const emptyDetails = computed(() => {
+    if (props.sideFilter !== OrderSide.SELL) return []
+    return sellPlanDiagnostics.value?.details.slice(0, 2) ?? ['Waiting for executed buy history to sync.']
+})
+
+const emptyToneClass = computed(() => {
+    if (sellPlanDiagnostics.value?.status === 'ready') return 'text-brand-red'
+    if (sellPlanDiagnostics.value?.status === 'synced') return 'text-brand-green'
+    return 'text-text-muted'
 })
 
 const headerClass = computed(() => props.sideFilter === OrderSide.SELL ? 'text-brand-red' : 'text-brand-green')
@@ -164,9 +319,27 @@ const sellSplitPct = computed({
     set: (value) => updateSellSettings({ splitFixedSellPct: value })
 })
 
-// Function to simulate bot finding an order (can be called from parent or internal logic)
-const addSuggestion = (price: number, qty: number) => {
-    virtualOrdersStore.addOrder(props.activePair, { ...virtualOrdersStore.defaultOrder, id: Math.random().toString(), price, qty })
+const syncSellPlan = () => {
+    if (!canSyncSellPlan.value) return
+    showCleanConfirm.value = false
+    virtualOrdersStore.resyncSellPlansFromCache(props.activePair, props.currentPrice)
+}
+
+const openCleanConfirm = () => {
+    if (!canCleanOrphaned.value) return
+    showCleanConfirm.value = true
+}
+
+const cleanOrphanedSellPlan = () => {
+    if (!canCleanOrphaned.value) return
+    virtualOrdersStore.cleanOrphanedSellPlanOrders(props.activePair)
+    showCleanConfirm.value = false
+}
+
+const restoreOrphanedSellPlan = () => {
+    if (!canUndoOrphanCleanup.value) return
+    virtualOrdersStore.restoreLastOrphanCleanup(props.activePair)
+    showCleanConfirm.value = false
 }
 
 const askAI = async () => {
@@ -233,25 +406,25 @@ const getOrderValidationMessage = (order: OrderData) => {
 
     if (order.virtual?.strategy === 'trailing-sell' && order.virtual.signal !== 'sell-signal') {
         return order.virtual.signal === 'waiting'
-            ? `Arms at ${order.virtual.activationPrice.toFixed(2)}`
-            : `Trail stop ${order.virtual.triggerPrice.toFixed(2)}`
+            ? `Активация на ${order.virtual.activationPrice.toFixed(2)}`
+            : `Трейлинг-стоп ${order.virtual.triggerPrice.toFixed(2)}`
     }
 
     if (rules.minOrderQty > 0 && order.qty < rules.minOrderQty) {
-        return `Min qty ${rules.minOrderQty}`
+        return `Минимальное количество ${rules.minOrderQty}`
     }
 
     if (rules.maxOrderQty > 0 && order.qty > rules.maxOrderQty) {
-        return `Max qty ${rules.maxOrderQty}`
+        return `Максимальное количество ${rules.maxOrderQty}`
     }
 
     const amount = order.qty * order.price
     if (rules.minOrderAmt > 0 && amount < rules.minOrderAmt) {
-        return `Min order ${rules.minOrderAmt} ${rules.quoteCoin}`
+        return `Минимальная сумма ордера ${rules.minOrderAmt} ${rules.quoteCoin}`
     }
 
     if (rules.maxOrderAmt > 0 && amount > rules.maxOrderAmt) {
-        return `Max order ${rules.maxOrderAmt} ${rules.quoteCoin}`
+        return `Максимальная сумма ордера ${rules.maxOrderAmt} ${rules.quoteCoin}`
     }
 
     return ''
@@ -349,14 +522,30 @@ watch(
     { immediate: true }
 )
 
-// Expose methods for testing/bot integration
-defineExpose({ addSuggestion })
+watch(
+    () => [
+        props.sideFilter,
+        props.activePair,
+        sellProfitPct.value,
+        sellTrailPct.value,
+        sellSplitPct.value,
+    ] as const,
+    ([sideFilter, pair]) => {
+        if (sideFilter !== OrderSide.SELL) return
+        virtualOrdersStore.rebuildExistingSellPlan(pair, props.currentPrice)
+    },
+    { flush: 'post' }
+)
 
-// Initialize with a suggestion based on current price if needed
-// This is just a placeholder to show the UI
-onMounted(() => {
-    // virtualOrders.value = [{ price: 130.5, qty: 1 }]
-})
+watch(
+    () => [props.activePair, props.sideFilter, orphanedLegCount.value] as const,
+    ([, sideFilter, orphanedCount]) => {
+        if (sideFilter !== OrderSide.SELL || orphanedCount <= 0) {
+            showCleanConfirm.value = false
+        }
+    }
+)
+
 </script>
 
 <style scoped>
@@ -388,5 +577,90 @@ onMounted(() => {
     font-size: 10px;
     font-weight: 700;
     outline: none;
+}
+
+.sell-plan-confirm {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0 4px 2px;
+    padding: 4px 5px;
+    border: 1px solid color-mix(in srgb, var(--color-brand-red) 32%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--color-brand-red) 8%, var(--color-bg-base));
+    color: var(--color-text-primary);
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1;
+    text-transform: uppercase;
+}
+
+.sell-plan-confirm-action {
+    flex: 0 0 auto;
+    padding: 2px 5px;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 5px;
+    background: var(--color-bg-base);
+    color: var(--color-text-dim);
+    font-size: 8px;
+    font-weight: 900;
+    line-height: 1;
+    text-transform: uppercase;
+}
+
+.sell-plan-confirm-action:hover {
+    color: var(--color-text-primary);
+    border-color: var(--color-brand-blue);
+}
+
+.sell-plan-confirm-clean {
+    color: var(--color-brand-red);
+    border-color: color-mix(in srgb, var(--color-brand-red) 38%, transparent);
+}
+
+.sell-plan-status {
+    max-width: 86px;
+    overflow: hidden;
+    padding: 2px 5px;
+    border: 1px solid;
+    border-radius: 999px;
+    font-size: 8px;
+    font-weight: 800;
+    line-height: 1;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.sell-plan-sync {
+    padding: 2px 5px;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 5px;
+    background: var(--color-bg-base);
+    color: var(--color-text-dim);
+    font-size: 8px;
+    font-weight: 800;
+    line-height: 1;
+    text-transform: uppercase;
+}
+
+.sell-plan-sync:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+}
+
+.sell-plan-sync:not(:disabled):hover {
+    color: var(--color-text-primary);
+    border-color: var(--color-brand-blue);
+}
+
+.sell-plan-clean {
+    color: var(--color-brand-red);
+    border-color: color-mix(in srgb, var(--color-brand-red) 35%, transparent);
+}
+
+.sell-plan-undo {
+    color: var(--color-brand-blue);
+    border-color: color-mix(in srgb, var(--color-brand-blue) 40%, transparent);
 }
 </style>

@@ -37,23 +37,11 @@ class="w-full bg-brand-green hover:bg-brand-green text-white font-bold py-2.5 ro
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useAuthStore } from '~/stores/auth'
+import { getStatusMessage } from '~/utils/httpErrors'
 
 const auth = useAuthStore()
 const loginPassword = ref('')
 const loginError = ref('')
-
-const getStatusMessage = (error: unknown) => {
-  if (
-    typeof error === 'object'
-    && error !== null
-    && 'statusMessage' in error
-    && typeof error.statusMessage === 'string'
-  ) {
-    return error.statusMessage
-  }
-
-  return 'Login failed'
-}
 
 const handleLogin = async () => {
   try {
@@ -64,7 +52,7 @@ const handleLogin = async () => {
     auth.setToken(res.token)
     loginError.value = ''
   } catch (e) {
-    loginError.value = getStatusMessage(e)
+    loginError.value = getStatusMessage(e, 'Login failed')
   }
 }
 </script>

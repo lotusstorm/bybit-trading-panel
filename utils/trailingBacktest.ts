@@ -1,8 +1,8 @@
 import { OrderSide } from '~/utils/constants';
+import { MS_PER_DAY } from '~/utils/analysisConfig';
 import type { MarketCandle, TradeData } from '~/types';
 
 const EPSILON = 0.00000001;
-const DAY_MS = 86_400_000;
 
 interface SimLot {
     id: string;
@@ -130,12 +130,16 @@ const updateFixedLotWithCandle = (lot: SimLot, candle: MarketCandle) => {
 const updateTrailingLotWithCandle = (lot: SimLot, candle: MarketCandle, trailPct: number) => {
     if (lot.state === 'sold') return;
 
+    let activatedThisCandle = false;
+
     if (lot.state === 'waiting' && candle.high >= lot.activationPrice) {
         lot.state = 'tracking';
         lot.highWater = Math.max(lot.activationPrice, candle.high);
+        activatedThisCandle = true;
     }
 
     if (lot.state !== 'tracking') return;
+    if (activatedThisCandle) return;
 
     lot.highWater = Math.max(lot.highWater, candle.high);
     const triggerPrice = lot.highWater * (1 - trailPct / 100);
@@ -184,7 +188,7 @@ const summarizeSplit = (
     const unrealized = unrealizedPnl(lots, currentPrice);
     const total = realized + unrealized;
     const totalHoldDays = soldTrailingLots.reduce((sum, lot) => {
-        return sum + Math.max(0, lot.exitTimestamp - lot.entryTimestamp) / DAY_MS;
+        return sum + Math.max(0, lot.exitTimestamp - lot.entryTimestamp) / MS_PER_DAY;
     }, 0);
 
     return {
@@ -239,7 +243,7 @@ export function runTrailingSellBacktest(
     const trailingTotalPnl = trailingRealizedPnl + trailingUnrealizedPnl;
     const soldTrailingLots = trailingLots.filter(lot => lot.state === 'sold');
     const totalHoldDays = soldTrailingLots.reduce((sum, lot) => {
-        return sum + Math.max(0, lot.exitTimestamp - lot.entryTimestamp) / DAY_MS;
+        return sum + Math.max(0, lot.exitTimestamp - lot.entryTimestamp) / MS_PER_DAY;
     }, 0);
 
     return {
@@ -317,7 +321,7 @@ export function runTrailingSellBacktestWithCandles(
     const trailingTotalPnl = trailingRealizedPnl + trailingUnrealizedPnl;
     const soldTrailingLots = trailingLots.filter(lot => lot.state === 'sold');
     const totalHoldDays = soldTrailingLots.reduce((sum, lot) => {
-        return sum + Math.max(0, lot.exitTimestamp - lot.entryTimestamp) / DAY_MS;
+        return sum + Math.max(0, lot.exitTimestamp - lot.entryTimestamp) / MS_PER_DAY;
     }, 0);
 
     return {

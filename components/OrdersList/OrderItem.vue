@@ -8,7 +8,7 @@
     <button
       class="ui-order-action active:scale-95"
       :class="order.type === OrderSide.SELL ? 'bg-brand-red text-text-primary' : 'bg-brand-green text-text-primary'"
-      title="Instant market execution"
+      title="Мгновенное исполнение рыночным ордером"
       :disabled="disableFastAction" @click="emit('fast-action', order)">
       <slot name="type" :value="order.type"/>
     </button>
@@ -16,7 +16,7 @@
     <!-- Price Input -->
     <div class="ui-order-cell relative group/price">
       <input
-type="number" :value="order.price" :step="priceStep || 'any'" :min="priceMin" :title="priceInputTitle"
+type="number" :value="displayPrice ?? order.price" :step="priceStep || 'any'" :min="priceMin" :title="priceInputTitle"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans z-10" @focus="selectOrder(order)"
         @input="updatePrice(order, $event)" >
 
@@ -32,7 +32,7 @@ v-if="order.takeProfit || order.stopLoss"
     <!-- Quantity Input -->
     <div class="ui-order-cell">
       <input
-type="number" :value="order.qty" :step="qtyStep || 'any'" :min="minQty" :title="qtyInputTitle"
+type="number" :value="displayQty ?? order.qty" :step="qtyStep || 'any'" :min="minQty" :title="qtyInputTitle"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans" @focus="selectOrder(order)"
         @input="updateQty(order, $event)" >
     </div>
@@ -50,7 +50,7 @@ type="number" :value="order.qty" :step="qtyStep || 'any'" :min="minQty" :title="
     <button
       class="ui-order-cancel"
       type="button"
-      title="Cancel order"
+      title="Отменить ордер"
       @click="cancelOrder(order.id)">
       <LucideX class="w-3.5 h-3.5" />
     </button>
@@ -69,21 +69,25 @@ const props = withDefaults(defineProps<{
   qtyStep?: string,
   minQty?: number,
   validationMessage?: string,
+  displayPrice?: string,
+  displayQty?: string,
 }>(), {
   disableFastAction: false,
   priceStep: undefined,
   qtyStep: undefined,
   minQty: undefined,
   validationMessage: '',
+  displayPrice: undefined,
+  displayQty: undefined,
 })
 
 const priceMin = computed(() => props.priceStep ? Number(props.priceStep) : undefined)
-const priceInputTitle = computed(() => props.priceStep ? `Price step: ${props.priceStep}` : 'Price')
+const priceInputTitle = computed(() => props.priceStep ? `Шаг цены: ${props.priceStep}` : 'Цена')
 const qtyInputTitle = computed(() => {
   const parts = []
-  if (props.qtyStep) parts.push(`Qty step: ${props.qtyStep}`)
-  if (props.minQty) parts.push(`Min qty: ${props.minQty}`)
-  return parts.join(', ') || 'Quantity'
+  if (props.qtyStep) parts.push(`Шаг количества: ${props.qtyStep}`)
+  if (props.minQty) parts.push(`Минимальное количество: ${props.minQty}`)
+  return parts.join(', ') || 'Количество'
 })
 
 const emit = defineEmits<{

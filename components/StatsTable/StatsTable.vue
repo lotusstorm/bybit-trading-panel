@@ -3,17 +3,17 @@
     <table class="w-full text-xs text-left">
       <thead>
         <tr class="text-text-dim cursor-help">
-          <th class="font-normal pb-2 text-left" title="Order direction: Buy or Sell">type</th>
+          <th class="font-normal pb-2 text-left" title="Направление ордера: покупка или продажа">type</th>
           <th
 class="font-normal pb-2 text-right pr-[1.2rem]"
-            title="Total trades executed (total coin quantity acquired/disposed)">count</th>
-          <th class="font-normal pb-2 text-right truncate pr-[1.5rem]" title="Volume-weighted average price (USD)">
+            title="Количество исполненных сделок и суммарный объем монеты">count</th>
+          <th class="font-normal pb-2 text-right truncate pr-[1.5rem]" title="Средневзвешенная цена в USD">
             ~buy/sell (USD)</th>
-          <th class="font-normal pb-2 text-right pr-[0.8rem]" title="Total USD spent on buys or received on sells">
+          <th class="font-normal pb-2 text-right pr-[0.8rem]" title="Сколько USD потрачено на покупки или получено от продаж">
             amount (USD)</th>
           <th
 class="font-normal pb-2 text-right"
-            title="Unrealized PnL (potential) for Buy / Realized PnL (actual) for Sell">profit (USD)</th>
+            title="Нереализованный PnL для покупок и реализованный PnL для продаж">profit (USD)</th>
         </tr>
       </thead>
       <tbody>

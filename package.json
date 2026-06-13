@@ -10,6 +10,7 @@
     "package:extension": "nuxt generate && node scripts/validate-extension-build.mjs && node scripts/package-extension.mjs",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
+    "test:logic": "node --experimental-transform-types --import ./tests/register-alias.mjs --test tests/*.test.mjs",
     "typecheck": "nuxt typecheck",
     "validate:extension": "node scripts/validate-extension-build.mjs"
   },

@@ -45,6 +45,7 @@ export interface OrderData {
 
 export interface TradeData {
     id: string;
+    orderId?: string;
     type: OrderSide;
     price: number;
     qty: number;

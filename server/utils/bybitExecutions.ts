@@ -7,6 +7,7 @@ const MAX_BYBIT_RANGE = 7 * MS_PER_DAY;
 
 interface BybitExecution {
     execId: string;
+    orderId: string;
     side: 'Buy' | 'Sell';
     execPrice: string;
     execQty: string;
@@ -70,6 +71,7 @@ export async function getAllExecutions(client: RestClientV5, symbol: string, day
 export function mapExecutionsToTrades(rawTrades: BybitExecution[]): TradeData[] {
     return rawTrades.map(t => ({
         id: t.execId,
+        orderId: t.orderId,
         type: t.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
         price: parseFloat(t.execPrice),
         qty: parseFloat(t.execQty),

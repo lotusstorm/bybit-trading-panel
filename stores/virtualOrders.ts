@@ -1,67 +1,45 @@
 import { defineStore } from 'pinia'
+import { ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import type { OrderData, TradeData } from '~/types'
 import { OrderSide } from '~/utils/constants'
+import {
+    diagnoseVirtualSellPlans,
+    getOpenBuyLots,
+    getOrphanedVirtualSellPlanOrderIds,
+    getSellStrategySettings,
+    getLegacyVirtualSellPlanOrderSourceId,
+    getVirtualSellPlanLegs,
+    getVirtualSellPlanSourcesFromOrders,
+    restoreVirtualSellPlanOrders,
+    VIRTUAL_SELL_PLAN_QTY_EPSILON,
+    VIRTUAL_SELL_PLAN_STORAGE_KEY,
+    type SellStrategySettings,
+    type VirtualSellPlanDiagnostics,
+} from '~/utils/virtualSellPlans'
 
-const DEFAULT_PROFIT_PCT = 3
-const DEFAULT_TRAIL_PCT = 2
-const DEFAULT_SPLIT_FIXED_SELL_PCT = 50
-
-interface SellStrategySettings {
-    profitPct: number
-    trailPct: number
-    splitFixedSellPct?: number
-}
-
-interface OpenBuyLot {
-    sourceOrderId: string
-    entryPrice: number
-    qty: number
-    timestamp: number
-}
-
-const clampPct = (value: number, min: number, max: number, fallback: number) => {
-    if (!Number.isFinite(value)) return fallback
-    return Math.min(max, Math.max(min, value))
-}
-
-const getOpenBuyLots = (trades: TradeData[]): OpenBuyLot[] => {
-    const lots: OpenBuyLot[] = []
-    const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp)
-
-    for (const trade of sortedTrades) {
-        if (!Number.isFinite(trade.qty) || trade.qty <= 0 || trade.price <= 0) continue
-
-        if (trade.type === OrderSide.BUY) {
-            lots.push({
-                sourceOrderId: `exec-${trade.id}`,
-                entryPrice: trade.price,
-                qty: trade.qty,
-                timestamp: trade.timestamp,
-            })
-            continue
-        }
-
-        let remainingSellQty = trade.qty
-        while (remainingSellQty > 0 && lots.length > 0) {
-            const lot = lots[0]
-            if (!lot) break
-            const consumedQty = Math.min(lot.qty, remainingSellQty)
-            lot.qty -= consumedQty
-            remainingSellQty -= consumedQty
-
-            if (lot.qty <= 1e-12) {
-                lots.shift()
-            }
-        }
-    }
-
-    return lots.filter(lot => lot.qty > 1e-12)
+type SellPlanCleanupSnapshot = {
+    cleanedAt: number
+    orders: OrderData[]
 }
 
 export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
     const orders = useLocalStorage<Record<string, OrderData[]>>('trading_virtual_orders', {})
-    const sellStrategySettings = useLocalStorage<Record<string, SellStrategySettings>>('grid_trailing_backtest_settings', {})
+    const sellStrategySettings = useLocalStorage<Record<string, SellStrategySettings>>(VIRTUAL_SELL_PLAN_STORAGE_KEY, {})
+    const sellPlanDiagnostics = ref<Record<string, VirtualSellPlanDiagnostics>>({})
+    const sellPlanTradeHistory = ref<Record<string, TradeData[]>>({})
+    const sellPlanSyncState = ref<Record<string, {
+        syncedAt: number
+        tradeCount: number
+        createdCount: number
+        rebuiltCount: number
+        source: 'history' | 'settings' | 'manual'
+        status: VirtualSellPlanDiagnostics['status']
+    }>>({})
+    const orphanCleanupHistory = useLocalStorage<Record<string, SellPlanCleanupSnapshot>>(
+        'trading_virtual_sell_orphan_cleanup_history',
+        {}
+    )
 
     const defaultOrder: OrderData = {
         id: Math.random().toString(),
@@ -126,6 +104,77 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         }
     }
 
+    const cloneOrder = (order: OrderData): OrderData => ({
+        ...order,
+        virtual: order.virtual ? { ...order.virtual } : undefined,
+    })
+
+    const updateSellPlanDiagnostics = (
+        pair: string,
+        trades: TradeData[],
+        createdCount = 0,
+        source: 'history' | 'settings' | 'manual' = 'history',
+        rebuiltCount = 0
+    ) => {
+        const diagnostics = diagnoseVirtualSellPlans({
+            pair,
+            trades,
+            orders: orders.value[pair] ?? [],
+            settingsByPair: sellStrategySettings.value,
+            createdCount,
+        })
+
+        sellPlanDiagnostics.value = {
+            ...sellPlanDiagnostics.value,
+            [pair]: diagnostics
+        }
+        sellPlanSyncState.value = {
+            ...sellPlanSyncState.value,
+            [pair]: {
+                syncedAt: Date.now(),
+                tradeCount: trades.length,
+                createdCount,
+                rebuiltCount,
+                source,
+                status: diagnostics.status,
+            }
+        }
+
+        return diagnostics
+    }
+
+    const getExistingOrLegacyVirtualOrder = (
+        pair: string,
+        id: string,
+        sourceOrderId: string,
+        strategy: 'fixed-tp-sell' | 'trailing-sell'
+    ) => {
+        const existing = orders.value[pair]?.find(order => order.id === id)
+        const legacySourceOrderId = getLegacyVirtualSellPlanOrderSourceId(sourceOrderId)
+        const legacyId = legacySourceOrderId
+            ? id.replace(sourceOrderId, legacySourceOrderId)
+            : undefined
+        const legacy = legacyId
+            ? orders.value[pair]?.find(order => order.id === legacyId)
+            : undefined
+
+        if (existing && legacy && existing.id !== legacy.id) {
+            removeOrder(pair, legacy.id)
+            return existing
+        }
+
+        if (!existing && legacy?.virtual?.strategy === strategy) {
+            legacy.id = id
+            legacy.virtual = {
+                ...legacy.virtual,
+                sourceOrderId,
+            }
+            return legacy
+        }
+
+        return existing
+    }
+
     const createTrailingSellFromBuy = (
         pair: string,
         input: {
@@ -142,15 +191,11 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         const qty = input.qty
         if (!pair || !input.sourceOrderId || entryPrice <= 0 || qty <= 0) return false
 
-        const pairSettings = sellStrategySettings.value[pair]
-        const profitPct = clampPct(input.profitPct ?? pairSettings?.profitPct ?? DEFAULT_PROFIT_PCT, 0.5, 20, DEFAULT_PROFIT_PCT)
-        const trailPct = clampPct(input.trailPct ?? pairSettings?.trailPct ?? DEFAULT_TRAIL_PCT, 0.5, 20, DEFAULT_TRAIL_PCT)
-        const splitFixedSellPct = clampPct(
-            input.splitFixedSellPct ?? pairSettings?.splitFixedSellPct ?? DEFAULT_SPLIT_FIXED_SELL_PCT,
-            0,
-            100,
-            DEFAULT_SPLIT_FIXED_SELL_PCT
-        )
+        const {
+            profitPct,
+            trailPct,
+            splitFixedSellPct = 50,
+        } = getSellStrategySettings(pair, sellStrategySettings.value, input)
         const fixedQty = qty * (splitFixedSellPct / 100)
         const trailingQty = qty - fixedQty
         const activationPrice = entryPrice * (1 + profitPct / 100)
@@ -163,7 +208,32 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
 
         if (fixedQty > 0) {
             const fixedId = `tp-sell-${input.sourceOrderId}`
-            if (!orders.value[pair]?.some(order => order.id === fixedId)) {
+            const existingFixed = getExistingOrLegacyVirtualOrder(
+                pair,
+                fixedId,
+                input.sourceOrderId,
+                'fixed-tp-sell'
+            )
+            if (existingFixed?.virtual?.sourceOrderId === input.sourceOrderId && existingFixed.virtual.strategy === 'fixed-tp-sell') {
+                patchOrder(pair, fixedId, {
+                    price: activationPrice,
+                    qty: fixedQty,
+                    status: 'Ready TP',
+                    virtual: {
+                        ...existingFixed.virtual,
+                        entryPrice,
+                        activationPrice,
+                        profitPct,
+                        trailPct,
+                        splitFixedSellPct,
+                        highWater: activationPrice,
+                        triggerPrice: activationPrice,
+                        armed: true,
+                        signal: 'ready',
+                        updatedAt: now,
+                    }
+                })
+            } else if (!existingFixed) {
                 upsertOrder(pair, {
                     id: fixedId,
                     type: OrderSide.SELL,
@@ -191,10 +261,54 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
             }
         }
 
-        if (trailingQty <= 0) return created
+        if (trailingQty <= VIRTUAL_SELL_PLAN_QTY_EPSILON) return created
 
         const id = `trail-sell-${input.sourceOrderId}`
-        if (orders.value[pair]?.some(order => order.id === id)) return created
+        const existingTrailing = getExistingOrLegacyVirtualOrder(
+            pair,
+            id,
+            input.sourceOrderId,
+            'trailing-sell'
+        )
+        if (existingTrailing?.virtual?.sourceOrderId === input.sourceOrderId && existingTrailing.virtual.strategy === 'trailing-sell') {
+            const previousVirtual = existingTrailing.virtual
+            const nextArmed = previousVirtual.armed || armed
+            const nextHighWater = nextArmed
+                ? Math.max(previousVirtual.highWater, highWater, currentPrice, activationPrice)
+                : activationPrice
+            const nextTriggerPrice = nextArmed ? nextHighWater * (1 - trailPct / 100) : activationPrice
+            const nextSignal = !nextArmed
+                ? 'waiting'
+                : currentPrice <= nextTriggerPrice
+                    ? 'sell-signal'
+                    : 'tracking'
+
+            patchOrder(pair, id, {
+                price: nextSignal === 'sell-signal' ? currentPrice : nextTriggerPrice,
+                qty: trailingQty,
+                status: nextSignal === 'sell-signal'
+                    ? 'Sell Signal'
+                    : nextSignal === 'tracking'
+                        ? 'Tracking'
+                        : 'Waiting',
+                virtual: {
+                    ...previousVirtual,
+                    entryPrice,
+                    activationPrice,
+                    profitPct,
+                    trailPct,
+                    splitFixedSellPct,
+                    highWater: nextHighWater,
+                    triggerPrice: nextTriggerPrice,
+                    armed: nextArmed,
+                    signal: nextSignal,
+                    updatedAt: now,
+                }
+            })
+            return created
+        }
+
+        if (existingTrailing) return created
 
         upsertOrder(pair, {
             id,
@@ -256,8 +370,69 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         }
     }
 
+    const rebuildExistingSellPlan = (pair: string, currentPrice?: number) => {
+        const pairOrders = orders.value[pair]
+        if (!pair || !pairOrders) return 0
+
+        const cachedTrades = sellPlanTradeHistory.value[pair] ?? []
+        const openSourceIds = cachedTrades.length > 0
+            ? new Set(getOpenBuyLots(cachedTrades).map(lot => lot.sourceOrderId))
+            : undefined
+        const sources = getVirtualSellPlanSourcesFromOrders(pairOrders).filter((source) => {
+            return !openSourceIds || openSourceIds.has(source.sourceOrderId)
+        })
+        if (sources.length === 0) return 0
+
+        const settings = getSellStrategySettings(pair, sellStrategySettings.value)
+        let rebuiltCount = 0
+
+        for (const source of sources) {
+            const expectedIds = new Set(
+                getVirtualSellPlanLegs(source.sourceOrderId, source.qty, settings.splitFixedSellPct ?? 0).map(leg => leg.id)
+            )
+            const obsoleteLegs = [...(orders.value[pair] ?? [])].filter((order) => {
+                return order.virtual?.sourceOrderId === source.sourceOrderId
+                    && (order.virtual.strategy === 'fixed-tp-sell' || order.virtual.strategy === 'trailing-sell')
+                    && !expectedIds.has(order.id)
+            })
+
+            for (const order of obsoleteLegs) {
+                removeOrder(pair, order.id)
+            }
+
+            createTrailingSellFromBuy(pair, {
+                sourceOrderId: source.sourceOrderId,
+                entryPrice: source.entryPrice,
+                qty: source.qty,
+                currentPrice,
+                ...settings,
+            })
+            rebuiltCount += 1
+        }
+
+        if (currentPrice && currentPrice > 0) {
+            syncTrailingSellOrders(pair, currentPrice)
+        }
+
+        if (cachedTrades.length > 0) {
+            updateSellPlanDiagnostics(pair, cachedTrades, 0, 'settings', rebuiltCount)
+        }
+
+        return rebuiltCount
+    }
+
     const syncSellPlansFromTrades = (pair: string, trades: TradeData[], currentPrice?: number) => {
-        if (!pair || trades.length === 0) return 0
+        if (!pair) return 0
+
+        sellPlanTradeHistory.value = {
+            ...sellPlanTradeHistory.value,
+            [pair]: [...trades],
+        }
+
+        if (trades.length === 0) {
+            updateSellPlanDiagnostics(pair, trades)
+            return 0
+        }
 
         const openBuyLots = getOpenBuyLots(trades)
         let createdCount = 0
@@ -277,11 +452,98 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
             syncTrailingSellOrders(pair, currentPrice)
         }
 
+        updateSellPlanDiagnostics(pair, trades, createdCount)
+
         return createdCount
+    }
+
+    const resyncSellPlansFromCache = (pair: string, currentPrice?: number) => {
+        const trades = sellPlanTradeHistory.value[pair]
+        if (!pair || !trades) {
+            return 0
+        }
+
+        return syncSellPlansFromTrades(pair, trades, currentPrice)
+    }
+
+    const cleanOrphanedSellPlanOrders = (pair: string) => {
+        const trades = sellPlanTradeHistory.value[pair]
+        if (!pair || !trades) return 0
+
+        const openLots = getOpenBuyLots(trades)
+        const orphanedOrderIds = getOrphanedVirtualSellPlanOrderIds(orders.value[pair] ?? [], openLots)
+        const orphanedOrderIdSet = new Set(orphanedOrderIds)
+        const orphanedOrders = (orders.value[pair] ?? [])
+            .filter(order => orphanedOrderIdSet.has(order.id))
+            .map(cloneOrder)
+
+        if (orphanedOrders.length === 0) {
+            updateSellPlanDiagnostics(pair, trades, 0, 'manual')
+            return 0
+        }
+
+        orphanCleanupHistory.value = {
+            ...orphanCleanupHistory.value,
+            [pair]: {
+                cleanedAt: Date.now(),
+                orders: orphanedOrders,
+            }
+        }
+
+        for (const id of orphanedOrderIds) {
+            removeOrder(pair, id)
+        }
+
+        updateSellPlanDiagnostics(pair, trades, 0, 'manual')
+        return orphanedOrderIds.length
+    }
+
+    const restoreLastOrphanCleanup = (pair: string) => {
+        const snapshot = orphanCleanupHistory.value[pair]
+        if (!pair || !snapshot) return 0
+
+        const restored = restoreVirtualSellPlanOrders(
+            orders.value[pair] ?? [],
+            snapshot.orders.map(cloneOrder)
+        )
+
+        if (restored.restoredCount > 0) {
+            orders.value[pair] = restored.orders
+        }
+
+        const { [pair]: _restored, ...rest } = orphanCleanupHistory.value
+        orphanCleanupHistory.value = rest
+
+        const trades = sellPlanTradeHistory.value[pair]
+        if (trades) {
+            updateSellPlanDiagnostics(pair, trades, 0, 'manual')
+        }
+
+        return restored.restoredCount
+    }
+
+    const hasSellPlanTradeHistory = (pair: string) => {
+        return (sellPlanTradeHistory.value[pair]?.length ?? 0) > 0
+    }
+
+    const getSellPlanDiagnostics = (pair: string) => {
+        return sellPlanDiagnostics.value[pair]
+    }
+
+    const getSellPlanSyncState = (pair: string) => {
+        return sellPlanSyncState.value[pair]
+    }
+
+    const getLastOrphanCleanup = (pair: string) => {
+        return orphanCleanupHistory.value[pair]
     }
 
     return {
         orders,
+        sellPlanDiagnostics,
+        sellPlanSyncState,
+        sellPlanTradeHistory,
+        orphanCleanupHistory,
         getOrdersForPair,
         addOrder,
         upsertOrder,
@@ -290,8 +552,16 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         updateOrderPrice,
         updateOrderQty,
         createTrailingSellFromBuy,
+        rebuildExistingSellPlan,
         syncTrailingSellOrders,
         syncSellPlansFromTrades,
+        resyncSellPlansFromCache,
+        cleanOrphanedSellPlanOrders,
+        restoreLastOrphanCleanup,
+        hasSellPlanTradeHistory,
+        getSellPlanDiagnostics,
+        getSellPlanSyncState,
+        getLastOrphanCleanup,
         defaultOrder
     }
 })

@@ -3,37 +3,52 @@
     <UICard :padding="false">
       <div class="ui-mode-switch">
         <UIButton
-:variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
-          :size="UI_SIZE.XS" class="ui-mode-button"
+          :variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
+          :size="UI_SIZE.XS"
+          class="ui-mode-button"
           @click="activeTab = OrderSide.BUY">
           Buy
         </UIButton>
         <UIButton
-:variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST"
-          :size="UI_SIZE.XS" class="ui-mode-button"
+          :variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST"
+          :size="UI_SIZE.XS"
+          class="ui-mode-button"
           @click="activeTab = OrderSide.SELL">
           Sell
+        </UIButton>
+        <UIButton
+          :variant="UI_VARIANT.GHOST"
+          :size="UI_SIZE.XS"
+          class="ui-mode-button"
+          @click="goCup">
+          CUP
         </UIButton>
       </div>
     </UICard>
     <!-- Shared Header -->
     <AppHeader
-v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinned-pairs="market.pinnedPairs"
-      @unpin="market.unpinPair" @update:pinned-pairs="market.setPinnedPairs" />
+      v-model:active-pair="activePair"
+      v-model:active-filter="activeTimeFilter"
+      :pinned-pairs="market.pinnedPairs"
+      @unpin="market.unpinPair"
+      @update:pinned-pairs="market.setPinnedPairs" />
 
     <!-- Dynamic Panels -->
     <main class="ui-density-main">
-      <!-- <WalletStats :usdtTotal="balance" :coinTotal="coinBalance" :orders="ordersStore.activeOrders"
-        :coinSymbol="coinSymbol" /> -->
-
       <MarketTickerStats :ticker="market.currentTicker" :be-price="bePrice" />
 
       <MarketAnalysis
-:rsi="rsi" :ema20="ema20" :ema50="ema50" :atr="atr" :levels="levels"
+        :rsi="rsi"
+        :ema20="ema20"
+        :ema50="ema50"
+        :atr="atr"
+        :levels="levels"
         :current-price="currentPrice" />
 
       <TradeStats
-:buy-stats="buyStat" :sell-stats="sellStat" :realized-profit="totalProfit"
+        :buy-stats="buyStat"
+        :sell-stats="sellStat"
+        :realized-profit="totalProfit"
         :potential-profit="potentialProfit" />
 
       <TradeDecisionStrip
@@ -45,12 +60,23 @@ v-model:active-pair="activePair" v-model:active-filter="activeTimeFilter" :pinne
         :orders="ordersStore.activeOrders" />
 
       <BuyPanel
-v-if="activeTab === OrderSide.BUY" :ticker="market.currentTicker" :balance="balance"
-        :orders="ordersStore.activeOrders" :active-pair="activePair" :net-coins="netCoins" :avg-buy-price="avgBuyPrice"
-        :avg-sell-price="avgSellPrice" :instrument-rules="market.activePairRules" />
+        v-if="activeTab === OrderSide.BUY"
+        :ticker="market.currentTicker"
+        :balance="balance"
+        :orders="ordersStore.activeOrders"
+        :active-pair="activePair"
+        :net-coins="netCoins"
+        :avg-buy-price="avgBuyPrice"
+        :avg-sell-price="avgSellPrice"
+        :instrument-rules="market.activePairRules" />
       <SellPanel
-v-else :ticker="market.currentTicker" :avg-buy-price="avgBuyPrice" :avg-sell-price="avgSellPrice"
-        :orders="ordersStore.activeOrders" :active-pair="activePair" :net-coins="netCoins"
+        v-else
+        :ticker="market.currentTicker"
+        :avg-buy-price="avgBuyPrice"
+        :avg-sell-price="avgSellPrice"
+        :orders="ordersStore.activeOrders"
+        :active-pair="activePair"
+        :net-coins="netCoins"
         :instrument-rules="market.activePairRules" />
     </main>
   </div>
@@ -58,12 +84,12 @@ v-else :ticker="market.currentTicker" :avg-buy-price="avgBuyPrice" :avg-sell-pri
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import BuyPanel from '~/components/BuyPanel.vue'
 import SellPanel from '~/components/SellPanel.vue'
 import TradeStats from '~/components/TradeStats.vue'
 import TradeDecisionStrip from '~/components/TradeDecisionStrip.vue'
 import MarketTickerStats from '~/components/MarketTickerStats.vue'
-// import WalletStats from '~/components/WalletStats.vue'
 import MarketAnalysis from '~/components/MarketAnalysis.vue'
 import { useTradingProvider } from '~/services/api'
 import { OrderSide } from '~/utils/constants'
@@ -74,6 +100,7 @@ import { useOrdersStore } from '~/stores/orders'
 import { useVirtualOrdersStore } from '~/stores/virtualOrders'
 import { useBybitWS } from '~/composables/useBybitWS'
 import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
+import { isHttpStatusCode } from '~/utils/httpErrors'
 import { UI_VARIANT, UI_SIZE } from '~/types/ui'
 
 const auth = useAuthStore()
@@ -81,20 +108,15 @@ const market = useMarketStore()
 const ordersStore = useOrdersStore()
 const virtualOrdersStore = useVirtualOrdersStore()
 const provider = useTradingProvider()
+const router = useRouter()
 // Websockets
 const { balanceUpdate, orderUpdate } = useBybitWS()
 const { rsi, ema20, ema50, atr, levels, currentPrice } = useMarketAnalysis()
 
-const hasStatusCode = (error: unknown, statusCode: number) => (
-  typeof error === 'object'
-  && error !== null
-  && 'statusCode' in error
-  && error.statusCode === statusCode
-)
-
 const stats = ref<StatData[]>([])
 const balance = ref(0)
-const coinBalance = ref(0)
+const POST_EXECUTION_REFRESH_DELAY_MS = 800
+let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
 const activeTimeFilter = computed({
   get: () => market.activeTimeFilter,
@@ -109,10 +131,6 @@ const activeTab = computed({
 const activePair = computed({
   get: () => market.activePair,
   set: (val) => market.setActivePair(val)
-})
-
-const coinSymbol = computed(() => {
-  return activePair.value?.split('/')[0] || ''
 })
 
 const buyStat = computed(() => stats.value.find(s => s.type === OrderSide.BUY))
@@ -155,6 +173,11 @@ const refreshStats = async () => {
   try {
     stats.value = await provider.getStats(activePair.value, activeTimeFilter.value)
   } catch (err) {
+    if (isHttpStatusCode(err, 401)) {
+      auth.logout()
+      return
+    }
+
     console.error('Failed to refresh stats:', err)
   }
 }
@@ -165,22 +188,42 @@ const refreshData = async () => {
   try {
     const pair = activePair.value
     // Initial fetch for non-ws data or first sync
-    const [s, o, b, cb, trades] = await Promise.all([
+    const [s, o, b, trades] = await Promise.all([
       provider.getStats(pair, activeTimeFilter.value),
       provider.getOrders(pair),
       provider.getBalance('USDT'),
-      provider.getBalance(coinSymbol.value),
       provider.getTradeHistory(pair, activeTimeFilter.value)
     ])
     stats.value = s
     ordersStore.setOrders(o)
     balance.value = b
-    coinBalance.value = cb
     virtualOrdersStore.syncSellPlansFromTrades(pair, trades, market.currentTicker.price)
   } catch (err) {
+    if (isHttpStatusCode(err, 401)) {
+      auth.logout()
+      return
+    }
+
     console.error('Failed to load API data:', err)
-    if (hasStatusCode(err, 401)) auth.logout()
   }
+}
+
+const schedulePostExecutionRefresh = () => {
+  if (!auth.isAuthenticated) return
+  if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
+
+  postExecutionRefreshTimer = setTimeout(() => {
+    postExecutionRefreshTimer = undefined
+    refreshData()
+  }, POST_EXECUTION_REFRESH_DELAY_MS)
+}
+
+const isExecutionStatus = (status?: string) => {
+  return status === 'Filled' || status === 'PartiallyFilled'
+}
+
+const goCup = () => {
+  router.push('/cup')
 }
 
 // Listen for WS balance updates
@@ -188,11 +231,10 @@ watch(balanceUpdate, (update) => {
   if (update) {
     if (update.coin === 'USDT') {
       balance.value = update.walletBalance
-    } else if (update.coin === coinSymbol.value) {
-      coinBalance.value = update.walletBalance
     }
     // When balance changes, it's a good time to refresh stats too
     refreshStats()
+    schedulePostExecutionRefresh()
   }
 })
 
@@ -200,6 +242,9 @@ watch(balanceUpdate, (update) => {
 watch(orderUpdate, (update) => {
   if (update) {
     refreshStats()
+    if (isExecutionStatus(update.orderStatus)) {
+      schedulePostExecutionRefresh()
+    }
   }
 })
 
@@ -212,6 +257,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
   provider.destroy()
 })
 </script>

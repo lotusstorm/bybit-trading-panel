@@ -19,7 +19,7 @@
         <UIButton
           :variant="UI_VARIANT.SECONDARY"
           :size="UI_SIZE.XS"
-          :title="showAll ? 'Show matching orders' : 'Show all orders'"
+          :title="showAll ? 'Показать только подходящие ордера' : 'Показать все ордера'"
           class="h-6 px-2"
           @click="showAll = !showAll">
           {{ showAll ? 'Match' : 'All' }}
@@ -27,7 +27,7 @@
         <UIButton
           :variant="UI_VARIANT.DANGER"
           :size="UI_SIZE.XS"
-          title="Cancel all orders"
+          title="Отменить все ордера"
           class="h-6 px-2"
           @click="cancelAll">
           Cancel All
@@ -195,20 +195,20 @@ const getOrderValidationMessage = (order: OrderData) => {
   if (!rules || !order.qty || !order.price) return ''
 
   if (rules.minOrderQty > 0 && order.qty < rules.minOrderQty) {
-    return `Min qty ${rules.minOrderQty}`
+    return `Минимальное количество ${rules.minOrderQty}`
   }
 
   if (rules.maxOrderQty > 0 && order.qty > rules.maxOrderQty) {
-    return `Max qty ${rules.maxOrderQty}`
+    return `Максимальное количество ${rules.maxOrderQty}`
   }
 
   const amount = order.qty * order.price
   if (rules.minOrderAmt > 0 && amount < rules.minOrderAmt) {
-    return `Min order ${rules.minOrderAmt} ${rules.quoteCoin}`
+    return `Минимальная сумма ордера ${rules.minOrderAmt} ${rules.quoteCoin}`
   }
 
   if (rules.maxOrderAmt > 0 && amount > rules.maxOrderAmt) {
-    return `Max order ${rules.maxOrderAmt} ${rules.quoteCoin}`
+    return `Максимальная сумма ордера ${rules.maxOrderAmt} ${rules.quoteCoin}`
   }
 
   return ''

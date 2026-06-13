@@ -1,0 +1,54 @@
+type ErrorData = {
+    status?: number
+    statusCode?: number
+    statusMessage?: string
+    message?: string
+}
+
+type HttpErrorLike = ErrorData & {
+    data?: ErrorData
+    response?: ErrorData & { _data?: ErrorData }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => {
+    return typeof value === 'object' && value !== null
+}
+
+const numberFrom = (value: unknown) => {
+    return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+const stringFrom = (value: unknown) => {
+    return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+export const getHttpStatusCode = (error: unknown) => {
+    if (!isObject(error)) return undefined
+
+    const candidate = error as HttpErrorLike
+    return numberFrom(candidate.statusCode)
+        ?? numberFrom(candidate.status)
+        ?? numberFrom(candidate.response?.statusCode)
+        ?? numberFrom(candidate.response?.status)
+        ?? numberFrom(candidate.response?._data?.statusCode)
+        ?? numberFrom(candidate.data?.statusCode)
+}
+
+export const isHttpStatusCode = (error: unknown, statusCode: number) => {
+    return getHttpStatusCode(error) === statusCode
+}
+
+export const getStatusMessage = (error: unknown, fallback: string) => {
+    if (error instanceof Error && error.message) return error.message
+    if (!isObject(error)) return fallback
+
+    const candidate = error as HttpErrorLike
+    return stringFrom(candidate.statusMessage)
+        ?? stringFrom(candidate.message)
+        ?? stringFrom(candidate.response?.statusMessage)
+        ?? stringFrom(candidate.response?._data?.statusMessage)
+        ?? stringFrom(candidate.response?._data?.message)
+        ?? stringFrom(candidate.data?.statusMessage)
+        ?? stringFrom(candidate.data?.message)
+        ?? fallback
+}

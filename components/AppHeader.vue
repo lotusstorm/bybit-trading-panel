@@ -3,7 +3,7 @@
     <div class="ui-topbar">
       <div class="ui-topbar-group">
         <UIButton
-v-if="showBack" :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="Back to Trade"
+v-if="showBack" :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="Вернуться к торговой панели"
           class="ui-icon-control"
           @click="router.push('/')">
           <template #icon>
@@ -11,11 +11,21 @@ v-if="showBack" :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="Back t
           </template>
         </UIButton>
         <UIButton
-v-else :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="History Analysis"
+v-else :size="UI_SIZE.XS" :variant="UI_VARIANT.SECONDARY" title="Анализ истории сделок"
           class="ui-icon-control"
-          @click="router.push('/analysis')">
+          @click="router.push('/analysis/curve')">
           <template #icon>
             <LucideLineChart />
+          </template>
+        </UIButton>
+        <UIButton
+          :size="UI_SIZE.XS"
+          :variant="UI_VARIANT.SECONDARY"
+          title="Справка по фичам и индикаторам"
+          class="ui-icon-control"
+          @click="router.push('/help')">
+          <template #icon>
+            <LucideCircleHelp />
           </template>
         </UIButton>
       </div>
