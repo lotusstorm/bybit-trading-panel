@@ -45,7 +45,7 @@
 v-for="order in filteredOrders" :key="order.id" :order="order"
         :price-step="instrumentRules?.tickSize" :qty-step="instrumentRules?.qtyStep"
         :min-qty="instrumentRules?.minOrderQty" :validation-message="getOrderValidationMessage(order)"
-        :disable-fast-action="Boolean(getOrderValidationMessage(order))" @cancel-order="cancelOrder"
+        :disable-fast-action="Boolean(getOrderValidationMessage(order))" :hide-cancel="isDirty(order)" @cancel-order="cancelOrder"
         @update-price="updatePrice" @update-qty="updateQty" @select-order="selectOrder"
         @fast-action="executeInstant">
         <template #type>

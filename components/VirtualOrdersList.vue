@@ -418,9 +418,6 @@ const cancelOrder = (id: string) => {
 
 const updatePrice = (order: OrderData, event: Event) => {
     const newPrice = Number((event.target as HTMLInputElement).value)
-    if (order.virtual) {
-        virtualOrdersStore.patchOrder(props.activePair, order.id, { virtual: undefined, status: 'Manual' })
-    }
     virtualOrdersStore.updateOrderPrice(props.activePair, order.id, newPrice)
 }
 

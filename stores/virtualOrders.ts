@@ -28,6 +28,10 @@ type SellPlanCleanupSnapshot = {
     orders: OrderData[]
 }
 
+type SyncSellPlansFromTradesOptions = {
+    entryPriceBySourceOrderId?: Record<string, number>
+}
+
 export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
     const orders = useLocalStorage<Record<string, OrderData[]>>('trading_virtual_orders', {})
     const sellStrategySettings = useLocalStorage<Record<string, SellStrategySettings>>(VIRTUAL_SELL_PLAN_STORAGE_KEY, {})
@@ -214,6 +218,26 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         const order = orders.value[pair]?.find(o => o.id === id)
         if (order) {
             order.price = price
+            if (order.virtual) {
+                const nextVirtual = {
+                    ...order.virtual,
+                    updatedAt: Date.now(),
+                }
+
+                if (order.virtual.strategy === 'fixed-tp-sell') {
+                    nextVirtual.activationPrice = price
+                    nextVirtual.highWater = price
+                    nextVirtual.triggerPrice = price
+                } else if (order.virtual.signal === 'waiting') {
+                    nextVirtual.activationPrice = price
+                    nextVirtual.highWater = price
+                    nextVirtual.triggerPrice = price
+                } else {
+                    nextVirtual.triggerPrice = price
+                }
+
+                order.virtual = nextVirtual
+            }
         }
     }
 
@@ -552,7 +576,12 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         return rebuiltCount
     }
 
-    const syncSellPlansFromTrades = (pair: string, trades: TradeData[], currentPrice?: number) => {
+    const syncSellPlansFromTrades = (
+        pair: string,
+        trades: TradeData[],
+        currentPrice?: number,
+        options: SyncSellPlansFromTradesOptions = {}
+    ) => {
         if (!pair) return 0
 
         sellPlanTradeHistory.value = {
@@ -569,9 +598,10 @@ export const useVirtualOrdersStore = defineStore('virtualOrders', () => {
         let createdCount = 0
 
         for (const lot of openBuyLots) {
+            const planEntryPrice = options.entryPriceBySourceOrderId?.[lot.sourceOrderId]
             const created = createTrailingSellFromBuy(pair, {
                 sourceOrderId: lot.sourceOrderId,
-                entryPrice: lot.entryPrice,
+                entryPrice: planEntryPrice && planEntryPrice > 0 ? planEntryPrice : lot.entryPrice,
                 qty: lot.qty,
                 currentPrice,
             })

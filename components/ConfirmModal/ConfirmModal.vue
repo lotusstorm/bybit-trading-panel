@@ -4,9 +4,13 @@
 v-if="isOpen"
       class="fixed inset-0 bg-black/70 flex items-center justify-center z-[100] px-4 font-sans transition-opacity">
       <div
-        class="bg-bg-surface border border-border-subtle rounded-lg p-5 w-full max-w-[320px] animate-in zoom-in-95 duration-200">
+        class="bg-bg-surface border border-border-subtle rounded-lg p-5 w-full max-w-[380px] animate-in zoom-in-95 duration-200">
         <h3 class="text-text-primary text-base font-bold mb-2">{{ title }}</h3>
-        <p class="text-text-dim text-sm mb-5 leading-relaxed">{{ message }}</p>
+        <div class="mb-5">
+          <slot>
+            <p class="text-text-dim text-sm leading-relaxed whitespace-pre-line">{{ message }}</p>
+          </slot>
+        </div>
 
         <label
 v-if="showCheckbox"

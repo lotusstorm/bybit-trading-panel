@@ -5,12 +5,33 @@ import type { OrderData, TradeData } from '~/types'
 
 const EPSILON = VIRTUAL_SELL_PLAN_QTY_EPSILON
 const ORPHAN_BUCKET_ID = 'orphan'
+
+export const CUP_ORDER_ROW_KIND = {
+    REAL: 'real',
+    VIRTUAL: 'virtual',
+    FILLED: 'filled',
+    MISSING: 'missing',
+    CAPPED: 'capped',
+    ORPHAN: 'orphan',
+} as const
+
+export type CupOrderRowKind = typeof CUP_ORDER_ROW_KIND[keyof typeof CUP_ORDER_ROW_KIND]
+
+export const CUP_ORDER_ROW_FILTER = {
+    REAL: CUP_ORDER_ROW_KIND.REAL,
+    VIRTUAL: CUP_ORDER_ROW_KIND.VIRTUAL,
+    FILLED: CUP_ORDER_ROW_KIND.FILLED,
+} as const
+
+export type CupOrderRowFilter = typeof CUP_ORDER_ROW_FILTER[keyof typeof CUP_ORDER_ROW_FILTER]
+
 const ROW_KIND_RANK = {
-    missing: 0,
-    real: 1,
-    virtual: 2,
-    orphan: 3,
-    filled: 4,
+    [CUP_ORDER_ROW_KIND.MISSING]: 0,
+    [CUP_ORDER_ROW_KIND.REAL]: 1,
+    [CUP_ORDER_ROW_KIND.VIRTUAL]: 2,
+    [CUP_ORDER_ROW_KIND.CAPPED]: 3,
+    [CUP_ORDER_ROW_KIND.ORPHAN]: 4,
+    [CUP_ORDER_ROW_KIND.FILLED]: 5,
 } satisfies Record<CupOrderRowKind, number>
 
 export const CUP_RANGE_STATUS = {
@@ -19,11 +40,11 @@ export const CUP_RANGE_STATUS = {
     PAID: 'PAID',
     CLOSED: 'CLOSED',
     MISSING: 'MISSING',
+    CAPPED: 'CAPPED',
     ORPHAN: 'ORPHAN',
 } as const
 
 export type CupRangeStatus = typeof CUP_RANGE_STATUS[keyof typeof CUP_RANGE_STATUS]
-export type CupOrderRowKind = 'real' | 'virtual' | 'filled' | 'missing' | 'orphan'
 
 export interface CupOrderRow {
     id: string
@@ -33,6 +54,7 @@ export interface CupOrderRow {
     bucketId?: string
     sourceOrderId?: string
     entryPrice?: number
+    planEntryPrice?: number
     order?: OrderData
     price: number
     qty: number
@@ -61,6 +83,7 @@ export interface CupRangeBucket {
     returnedCapitalPct: number
     coveragePct: number
     missingQty: number
+    cappedVirtualQty: number
     realOrderCount: number
     virtualOrderCount: number
     filledSellCount: number
@@ -84,6 +107,7 @@ interface MutableCupLot {
     realizedPnl: number
     rows: CupOrderRow[]
     coverageQty: number
+    cappedVirtualQty: number
 }
 
 interface BuildCupRangesOptions {
@@ -95,6 +119,7 @@ interface BuildCupRangesOptions {
     settingsByPair?: Record<string, { profitPct: number; trailPct: number; splitFixedSellPct?: number }>
     bucketSizeDays?: number
     suppressedVirtualOrderRows?: Record<string, number>
+    baseWalletQty?: number
     now?: number
 }
 
@@ -175,6 +200,7 @@ const createLot = (trade: TradeData, bucketMeta: BucketMeta): MutableCupLot => {
         realizedPnl: 0,
         rows: [],
         coverageQty: 0,
+        cappedVirtualQty: 0,
     }
 }
 
@@ -206,13 +232,31 @@ const getVirtualStatus = (order: OrderData) => {
 
 const addRowToLot = (lot: MutableCupLot, row: CupOrderRow) => {
     lot.rows.push(row)
-    if (row.kind === 'real' || row.kind === 'virtual') {
+    if (row.kind === CUP_ORDER_ROW_KIND.REAL || row.kind === CUP_ORDER_ROW_KIND.VIRTUAL) {
         lot.coverageQty += row.qty
     }
 }
 
+const virtualLegRank = (row: CupOrderRow) => {
+    if (row.order?.virtual?.strategy === 'fixed-tp-sell') return 0
+    if (row.order?.virtual?.strategy === 'trailing-sell') return 1
+    return 2
+}
+
 const sortCupRows = (rows: CupOrderRow[]) => {
-    return [...rows].sort((a, b) => ROW_KIND_RANK[a.kind] - ROW_KIND_RANK[b.kind] || b.createdAt - a.createdAt)
+    return [...rows].sort((a, b) => {
+        const kindDiff = ROW_KIND_RANK[a.kind] - ROW_KIND_RANK[b.kind]
+        if (kindDiff !== 0) return kindDiff
+
+        if (a.kind === CUP_ORDER_ROW_KIND.VIRTUAL && b.kind === CUP_ORDER_ROW_KIND.VIRTUAL) {
+            const sourceDiff = (a.sourceOrderId ?? '').localeCompare(b.sourceOrderId ?? '')
+            if (sourceDiff !== 0) return sourceDiff
+
+            return virtualLegRank(a) - virtualLegRank(b) || b.createdAt - a.createdAt
+        }
+
+        return b.createdAt - a.createdAt
+    })
 }
 
 const getBucketAverageEntryPrices = (lots: MutableCupLot[]) => {
@@ -274,6 +318,7 @@ export const buildCupRanges = ({
     settingsByPair = {},
     bucketSizeDays,
     suppressedVirtualOrderRows = {},
+    baseWalletQty,
     now = Date.now()
 }: BuildCupRangesOptions): CupRangeBucket[] => {
     const sortedTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp)
@@ -323,7 +368,7 @@ export const buildCupRanges = ({
             remainingSellQty -= consumedQty
             lot.rows.push({
                 id: `filled-${trade.id}-${lot.sourceOrderId}`,
-                kind: 'filled',
+                kind: CUP_ORDER_ROW_KIND.FILLED,
                 action: 'SELL',
                 label: 'FILLED',
                 bucketId: lot.bucketId,
@@ -341,18 +386,20 @@ export const buildCupRanges = ({
     const openLots = lots.filter(lot => lot.openQty > EPSILON)
     const settings = getSellStrategySettings(pair, settingsByPair)
     const bucketAverageEntryPrices = getBucketAverageEntryPrices(openLots)
+    const realSellOrderQty = realOrders
+        .filter(order => order.type === OrderSide.SELL && order.qty > EPSILON)
+        .reduce((sum, order) => sum + order.qty, 0)
+    let remainingWalletVirtualQty = Number.isFinite(baseWalletQty)
+        ? Math.max(0, (baseWalletQty ?? 0) - realSellOrderQty)
+        : Number.POSITIVE_INFINITY
 
     for (const order of realOrders.filter(order => order.type === OrderSide.SELL && order.qty > EPSILON && order.price > 0)) {
-        let remainingQty = order.qty
-        for (const lot of getRealOrderLotCandidates(order, openLots, bucketAverageEntryPrices, settings.profitPct)) {
-            if (remainingQty <= EPSILON) break
-            const availableQty = Math.max(0, lot.openQty - lot.coverageQty)
-            if (availableQty <= EPSILON) continue
+        const lot = getRealOrderLotCandidates(order, openLots, bucketAverageEntryPrices, settings.profitPct)[0]
 
-            const assignedQty = Math.min(availableQty, remainingQty)
+        if (lot) {
             addRowToLot(lot, {
                 id: `real-${order.id}-${lot.sourceOrderId}`,
-                kind: 'real',
+                kind: CUP_ORDER_ROW_KIND.REAL,
                 action: 'SELL',
                 label: 'REAL',
                 bucketId: lot.bucketId,
@@ -360,23 +407,20 @@ export const buildCupRanges = ({
                 entryPrice: lot.entryPrice,
                 order,
                 price: order.price,
-                qty: assignedQty,
-                pnl: (order.price - lot.entryPrice) * assignedQty,
+                qty: order.qty,
+                pnl: (order.price - lot.entryPrice) * order.qty,
                 status: order.status ?? 'active',
                 createdAt: now,
             })
-            remainingQty -= assignedQty
-        }
-
-        if (remainingQty > EPSILON) {
+        } else {
             orphanRows.push({
                 id: `orphan-real-${order.id}`,
-                kind: 'orphan',
+                kind: CUP_ORDER_ROW_KIND.ORPHAN,
                 action: 'SELL',
                 label: 'ORPHAN',
                 order,
                 price: order.price,
-                qty: remainingQty,
+                qty: order.qty,
                 pnl: 0,
                 status: order.status ? `${order.status} / no lot` : 'no buy lot',
                 createdAt: now,
@@ -393,33 +437,59 @@ export const buildCupRanges = ({
             if (remainingQty <= EPSILON) break
 
             const rowSuppressedQty = suppressedVirtualOrderRows[`${order.id}:${lot.bucketId}`] ?? 0
-            const availableQty = Math.max(0, lot.openQty - lot.coverageQty - rowSuppressedQty)
+            const availableQty = Math.max(0, lot.openQty - lot.coverageQty - lot.cappedVirtualQty - rowSuppressedQty)
             if (availableQty <= EPSILON) continue
 
-            const assignedQty = Math.min(availableQty, remainingQty)
+            const assignedQty = Math.min(availableQty, remainingQty, remainingWalletVirtualQty)
 
-            addRowToLot(lot, {
-                id: `virtual-${order.id}-${lot.bucketId}-${lot.sourceOrderId}`,
-                kind: 'virtual',
-                action: 'SELL',
-                label: getVirtualLabel(order),
-                bucketId: lot.bucketId,
-                sourceOrderId,
-                entryPrice: lot.entryPrice,
-                order,
-                price: order.price,
-                qty: assignedQty,
-                pnl: (order.price - lot.entryPrice) * assignedQty,
-                status: getVirtualStatus(order),
-                createdAt: order.virtual?.createdAt ?? now,
-            })
-            remainingQty -= assignedQty
+            if (assignedQty > EPSILON) {
+                addRowToLot(lot, {
+                    id: `virtual-${order.id}-${lot.bucketId}-${lot.sourceOrderId}`,
+                    kind: CUP_ORDER_ROW_KIND.VIRTUAL,
+                    action: 'SELL',
+                    label: getVirtualLabel(order),
+                    bucketId: lot.bucketId,
+                    sourceOrderId,
+                    entryPrice: lot.entryPrice,
+                    order,
+                    price: order.price,
+                    qty: assignedQty,
+                    pnl: (order.price - lot.entryPrice) * assignedQty,
+                    status: getVirtualStatus(order),
+                    createdAt: order.virtual?.createdAt ?? now,
+                })
+                remainingQty -= assignedQty
+                remainingWalletVirtualQty -= assignedQty
+            }
+
+            const cappedQty = Number.isFinite(remainingWalletVirtualQty)
+                ? Math.min(Math.max(0, availableQty - assignedQty), remainingQty)
+                : 0
+
+            if (cappedQty > EPSILON) {
+                lot.cappedVirtualQty += cappedQty
+                lot.rows.push({
+                    id: `capped-${order.id}-${lot.bucketId}-${lot.sourceOrderId}`,
+                    kind: CUP_ORDER_ROW_KIND.CAPPED,
+                    action: 'SELL',
+                    label: 'CAPPED',
+                    bucketId: lot.bucketId,
+                    sourceOrderId,
+                    entryPrice: lot.entryPrice,
+                    price: order.price,
+                    qty: cappedQty,
+                    pnl: (order.price - lot.entryPrice) * cappedQty,
+                    status: 'no free balance',
+                    createdAt: order.virtual?.createdAt ?? now,
+                })
+                remainingQty -= cappedQty
+            }
         }
 
         if (remainingQty > EPSILON) {
             orphanRows.push({
                 id: `orphan-virtual-${order.id}`,
-                kind: 'orphan',
+                kind: CUP_ORDER_ROW_KIND.ORPHAN,
                 action: 'SELL',
                 label: 'ORPHAN',
                 sourceOrderId,
@@ -435,18 +505,20 @@ export const buildCupRanges = ({
     }
 
     for (const lot of openLots) {
-        const missingQty = Math.max(0, lot.openQty - lot.coverageQty)
+        const missingQty = Math.max(0, lot.openQty - lot.coverageQty - lot.cappedVirtualQty)
         if (missingQty <= EPSILON) continue
 
-        const targetPrice = lot.entryPrice * (1 + settings.profitPct / PERCENT_BASE)
+        const planEntryPrice = bucketAverageEntryPrices.get(lot.bucketId) ?? lot.entryPrice
+        const targetPrice = planEntryPrice * (1 + settings.profitPct / PERCENT_BASE)
         lot.rows.push({
             id: `missing-${lot.sourceOrderId}`,
-            kind: 'missing',
+            kind: CUP_ORDER_ROW_KIND.MISSING,
             action: 'SELL',
             label: 'MISSING',
             bucketId: lot.bucketId,
             sourceOrderId: lot.sourceOrderId,
             entryPrice: lot.entryPrice,
+            planEntryPrice,
             price: targetPrice,
             qty: missingQty,
             pnl: (targetPrice - lot.entryPrice) * missingQty,
@@ -483,20 +555,24 @@ export const buildCupRanges = ({
             const returnedCapitalPct = buyCost > EPSILON ? sellProceeds / buyCost * PERCENT_BASE : 0
             const rows = sortCupRows(bucketLots.flatMap(lot => lot.rows))
             const coverageQty = bucketLots.reduce((sum, lot) => sum + lot.coverageQty, 0)
-            const missingQty = rows.filter(row => row.kind === 'missing').reduce((sum, row) => sum + row.qty, 0)
-            const hasOrphan = rows.some(row => row.kind === 'orphan')
+            const cappedVirtualQty = bucketLots.reduce((sum, lot) => sum + lot.cappedVirtualQty, 0)
+            const missingQty = rows.filter(row => row.kind === CUP_ORDER_ROW_KIND.MISSING).reduce((sum, row) => sum + row.qty, 0)
+            const hasOrphan = rows.some(row => row.kind === CUP_ORDER_ROW_KIND.ORPHAN)
+            const hasCapped = cappedVirtualQty > EPSILON
             const hasMissing = missingQty > EPSILON
             const status: CupRangeStatus = hasOrphan
                 ? CUP_RANGE_STATUS.ORPHAN
-                : hasMissing
-                    ? CUP_RANGE_STATUS.MISSING
-                    : openQty <= EPSILON
-                        ? CUP_RANGE_STATUS.CLOSED
-                        : breakEvenPrice <= EPSILON
-                            ? CUP_RANGE_STATUS.PAID
-                            : markPrice >= breakEvenPrice
-                                ? CUP_RANGE_STATUS.READY
-                                : CUP_RANGE_STATUS.AVG
+                : hasCapped
+                    ? CUP_RANGE_STATUS.CAPPED
+                    : hasMissing
+                        ? CUP_RANGE_STATUS.MISSING
+                        : openQty <= EPSILON
+                            ? CUP_RANGE_STATUS.CLOSED
+                            : breakEvenPrice <= EPSILON
+                                ? CUP_RANGE_STATUS.PAID
+                                : markPrice >= breakEvenPrice
+                                    ? CUP_RANGE_STATUS.READY
+                                    : CUP_RANGE_STATUS.AVG
 
             return {
                 id,
@@ -518,9 +594,10 @@ export const buildCupRanges = ({
                 returnedCapitalPct,
                 coveragePct: openQty > EPSILON ? Math.min(PERCENT_BASE, coverageQty / openQty * PERCENT_BASE) : PERCENT_BASE,
                 missingQty,
-                realOrderCount: rows.filter(row => row.kind === 'real').length,
-                virtualOrderCount: rows.filter(row => row.kind === 'virtual').length,
-                filledSellCount: rows.filter(row => row.kind === 'filled').length,
+                cappedVirtualQty,
+                realOrderCount: rows.filter(row => row.kind === CUP_ORDER_ROW_KIND.REAL).length,
+                virtualOrderCount: rows.filter(row => row.kind === CUP_ORDER_ROW_KIND.VIRTUAL).length,
+                filledSellCount: rows.filter(row => row.kind === CUP_ORDER_ROW_KIND.FILLED).length,
                 status,
                 rows,
             }
@@ -551,6 +628,7 @@ export const buildCupRanges = ({
             returnedCapitalPct: 0,
             coveragePct: 0,
             missingQty: 0,
+            cappedVirtualQty: 0,
             realOrderCount: sortedOrphanRows.filter(row => row.id.startsWith('orphan-real-')).length,
             virtualOrderCount: sortedOrphanRows.filter(row => row.id.startsWith('orphan-virtual-')).length,
             filledSellCount: 0,

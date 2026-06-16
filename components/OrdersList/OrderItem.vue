@@ -32,7 +32,8 @@ v-if="order.takeProfit || order.stopLoss"
     <!-- Quantity Input -->
     <div class="ui-order-cell">
       <input
-type="number" :value="displayQty ?? order.qty" :step="qtyStep || 'any'" :min="minQty" :title="qtyInputTitle"
+	type="number" :value="displayQty ?? order.qty" :step="qtyStep || 'any'" :min="minQty" :readonly="readonlyQty"
+        :aria-readonly="readonlyQty" :title="qtyInputTitle"
         class="bg-transparent text-[11px] text-center w-full outline-none text-text-primary font-sans" @focus="selectOrder(order)"
         @input="updateQty(order, $event)" >
     </div>
@@ -48,6 +49,7 @@ type="number" :value="displayQty ?? order.qty" :step="qtyStep || 'any'" :min="mi
     </div>
 
     <button
+      v-if="!hideCancel"
       class="ui-order-cancel"
       type="button"
       title="Отменить ордер"
@@ -69,21 +71,29 @@ const props = withDefaults(defineProps<{
   qtyStep?: string,
   minQty?: number,
   validationMessage?: string,
-  displayPrice?: string,
-  displayQty?: string,
-}>(), {
+	  displayPrice?: string,
+	  displayQty?: string,
+	  hideCancel?: boolean,
+	  readonlyQty?: boolean,
+	}>(), {
   disableFastAction: false,
   priceStep: undefined,
   qtyStep: undefined,
   minQty: undefined,
   validationMessage: '',
-  displayPrice: undefined,
-  displayQty: undefined,
-})
+	  displayPrice: undefined,
+	  displayQty: undefined,
+	  hideCancel: false,
+	  readonlyQty: false,
+	})
 
 const priceMin = computed(() => props.priceStep ? Number(props.priceStep) : undefined)
 const priceInputTitle = computed(() => props.priceStep ? `Шаг цены: ${props.priceStep}` : 'Цена')
 const qtyInputTitle = computed(() => {
+  if (props.readonlyQty) {
+    return 'Распределенный объем этой строки CUP. Полный ордер может быть разбит по нескольким стаканам.'
+  }
+
   const parts = []
   if (props.qtyStep) parts.push(`Шаг количества: ${props.qtyStep}`)
   if (props.minQty) parts.push(`Минимальное количество: ${props.minQty}`)
@@ -107,6 +117,7 @@ const updatePrice = (order: OrderData, event: Event) => {
 }
 
 const updateQty = (order: OrderData, event: Event) => {
+  if (props.readonlyQty) return
   emit('update-qty', order, event)
 }
 
