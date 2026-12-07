@@ -39,16 +39,21 @@ export const isHttpStatusCode = (error: unknown, statusCode: number) => {
 }
 
 export const getStatusMessage = (error: unknown, fallback: string) => {
-    if (error instanceof Error && error.message) return error.message
-    if (!isObject(error)) return fallback
+    if (isObject(error)) {
+        const candidate = error as HttpErrorLike
+        const structured = stringFrom(candidate.data?.statusMessage)
+            ?? stringFrom(candidate.data?.message)
+            ?? stringFrom(candidate.response?._data?.statusMessage)
+            ?? stringFrom(candidate.response?._data?.message)
+            ?? stringFrom(candidate.statusMessage)
+            ?? stringFrom(candidate.response?.statusMessage)
+        if (structured) return structured
+    }
 
-    const candidate = error as HttpErrorLike
-    return stringFrom(candidate.statusMessage)
-        ?? stringFrom(candidate.message)
-        ?? stringFrom(candidate.response?.statusMessage)
-        ?? stringFrom(candidate.response?._data?.statusMessage)
-        ?? stringFrom(candidate.response?._data?.message)
-        ?? stringFrom(candidate.data?.statusMessage)
-        ?? stringFrom(candidate.data?.message)
-        ?? fallback
+    if (error instanceof Error && error.message) return error.message
+    if (isObject(error)) {
+        const candidate = error as HttpErrorLike
+        return stringFrom(candidate.message) ?? fallback
+    }
+    return fallback
 }

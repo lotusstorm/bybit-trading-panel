@@ -1,37 +1,45 @@
 <template>
-  <div class="relative w-[132px]">
+  <div ref="rootRef" class="relative w-[132px]">
     <!-- Trigger -->
     <button
-class="ui-control-sm w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-2 rounded-[6px] hover:bg-bg-surface transition-all text-[13px] font-medium group"
+      class="ui-control-sm w-full flex justify-between items-center bg-bg-surface border border-border-subtle px-2 rounded-[6px] hover:bg-bg-surface transition-all text-[13px] font-medium group"
       type="button"
-      @click="isOpen = !isOpen">
-      <span class="text-text-primary group-hover:text-white transition-colors">{{ activePair }}</span>
+      @click="toggleOpen">
+      <span class="text-text-primary group-hover:text-white transition-colors truncate">{{ activePair }}</span>
       <LucideChevronDown
-class="w-3.5 h-3.5 text-text-dim group-hover:text-text-dim transition-all"
+        class="w-3.5 h-3.5 text-text-dim group-hover:text-text-dim transition-all shrink-0"
         :class="{ 'rotate-180': isOpen }" />
     </button>
 
     <!-- Dropdown -->
     <div
-v-if="isOpen"
-      class="absolute top-full left-0 mt-1 w-full bg-bg-surface border border-border-subtle rounded-[6px] z-50 overflow-hidden">
+      v-if="isOpen"
+      class="absolute top-full left-0 mt-1 min-w-[172px] w-full bg-bg-surface border border-border-subtle rounded-[6px] z-50 overflow-hidden shadow-xl">
       <div class="p-1.5 border-b border-border-subtle flex items-center bg-white/[0.02]">
-        <LucideSearch class="w-3.5 h-3.5 text-text-dim mr-2" />
+        <LucideSearch class="w-3.5 h-3.5 text-text-dim mr-2 shrink-0" />
         <input
-v-model="search" type="text" placeholder="Search..."
-          class="bg-transparent w-full outline-none text-xs text-text-primary placeholder:text-text-dim" >
+          ref="searchInputRef"
+          v-model="search"
+          type="text"
+          placeholder="Search..."
+          class="bg-transparent w-full outline-none text-xs text-text-primary placeholder:text-text-dim"
+          @keydown.escape.stop="closeDropdown">
       </div>
       <div class="max-h-48 overflow-y-auto">
         <div
-v-for="pair in filteredPairs" :key="pair"
+          v-for="pair in filteredPairs"
+          :key="pair"
           class="flex justify-between items-center px-2 py-1.5 hover:bg-white/[0.05] cursor-pointer text-[12px] group transition-colors">
           <span
-class="flex-1 font-medium transition-colors" :class="{ 'text-brand-green': pair === activePair, 'text-text-dim hover:text-text-primary': pair !== activePair }"
+            class="flex-1 font-medium transition-colors truncate"
+            :class="{ 'text-brand-green': pair === activePair, 'text-text-dim hover:text-text-primary': pair !== activePair }"
             @click="selectPair(pair)">
             {{ pair }}
           </span>
-<button
-class="outline-none p-0.5 rounded-full hover:bg-white/5 transition-all" :class="isPinned(pair) ? 'text-brand-green' : 'text-text-dim group-hover:text-text-dim'"
+          <button
+            type="button"
+            class="outline-none p-0.5 rounded-full hover:bg-white/5 transition-all shrink-0"
+            :class="isPinned(pair) ? 'text-brand-green' : 'text-text-dim group-hover:text-text-dim'"
             @click.stop="togglePin(pair)">
             <LucidePin class="w-3 h-3" />
           </button>
@@ -45,7 +53,8 @@ class="outline-none p-0.5 rounded-full hover:bg-white/5 transition-all" :class="
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { computed, nextTick, ref } from 'vue'
+import { onClickOutside } from '@vueuse/core'
 
 const props = defineProps<{
   activePair: string
@@ -57,21 +66,42 @@ const emit = defineEmits<{
   (e: 'update:pinnedPairs', val: string[]): void
 }>()
 
+const rootRef = ref<HTMLElement | null>(null)
+const searchInputRef = ref<HTMLInputElement | null>(null)
 const isOpen = ref(false)
 const marketStore = useMarketStore()
 const search = ref('')
+
+const closeDropdown = () => {
+  isOpen.value = false
+  search.value = ''
+}
+
+const toggleOpen = () => {
+  if (isOpen.value) {
+    closeDropdown()
+  } else {
+    isOpen.value = true
+    void nextTick(() => searchInputRef.value?.focus())
+  }
+}
+
+onClickOutside(rootRef, () => {
+  if (isOpen.value) closeDropdown()
+})
 
 // Available pairs from store
 const allPairs = computed(() => marketStore.availablePairs)
 
 const filteredPairs = computed(() => {
   if (!search.value) return allPairs.value
-  return allPairs.value.filter(p => p.toLowerCase().includes(search.value.toLowerCase()))
+  const q = search.value.toLowerCase()
+  return allPairs.value.filter(p => p.toLowerCase().includes(q))
 })
 
 const selectPair = (pair: string) => {
   emit('update:activePair', pair)
-  isOpen.value = false
+  closeDropdown()
 }
 
 const togglePin = (pair: string) => {

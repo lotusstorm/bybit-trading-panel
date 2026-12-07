@@ -9,7 +9,7 @@ const publicDir = path.join(projectRoot, '.output', 'public');
 const outputZip = path.join(projectRoot, '.output', 'bybit-trading-panel-extension.zip');
 
 if (!existsSync(path.join(publicDir, 'manifest.json'))) {
-  console.error('[extension:package] Missing extension build. Run `pnpm run build:extension` first.');
+  console.error('[extension:package] Missing extension build. Run `bun run build:extension` first.');
   process.exit(1);
 }
 

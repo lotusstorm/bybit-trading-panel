@@ -2,17 +2,24 @@ import { OrderSide } from '~/utils/constants'
 
 type RawOrderSide = OrderSide | 'Buy' | 'Sell' | 'BUY' | 'SELL'
 
+export type SpotOrderType = 'Limit' | 'Market'
+
 export interface ValidatedOrder {
     symbol: string
     side: 'Buy' | 'Sell'
+    orderType: SpotOrderType
     qty: number
     price: number
     takeProfit?: number
     stopLoss?: number
+    orderLinkId?: string
 }
 
 const SYMBOL_RE = /^[A-Z0-9]{2,40}$/
+const COIN_RE = /^[A-Z0-9]{1,20}$/
+const PAIR_RE = /^[A-Z0-9]{1,20}\/[A-Z0-9]{1,20}$/
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{1,80}$/
+const ORDER_LINK_ID_RE = /^[A-Za-z0-9_-]{1,36}$/
 
 const asRecord = (body: unknown) => {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -65,16 +72,37 @@ const readSide = (value: unknown): 'Buy' | 'Sell' => {
     throw createError({ statusCode: 400, statusMessage: 'Invalid order side' })
 }
 
+const readOrderType = (value: unknown): SpotOrderType => {
+    if (value === undefined || value === null || value === '' || value === 'Limit' || value === 'LIMIT') return 'Limit'
+    if (value === 'Market' || value === 'MARKET') return 'Market'
+
+    throw createError({ statusCode: 400, statusMessage: 'Invalid orderType' })
+}
+
+const readOptionalOrderLinkId = (value: unknown): string | undefined => {
+    if (value === undefined || value === null || value === '') return undefined
+    if (typeof value !== 'string' || !ORDER_LINK_ID_RE.test(value)) {
+        throw createError({ statusCode: 400, statusMessage: 'Invalid orderLinkId' })
+    }
+    return value
+}
+
 export const readValidatedOrder = (body: unknown): ValidatedOrder => {
     const record = asRecord(body)
+    const orderType = readOrderType(record.orderType)
+    const price = orderType === 'Market'
+        ? (readOptionalPositiveNumber(record.price, 'price') ?? 0)
+        : readPositiveNumber(record.price, 'price')
 
     return {
         symbol: readSymbol(record.symbol),
         side: readSide(record.side as RawOrderSide),
+        orderType,
         qty: readPositiveNumber(record.qty, 'qty'),
-        price: readPositiveNumber(record.price, 'price'),
+        price,
         takeProfit: readOptionalPositiveNumber(record.takeProfit, 'takeProfit'),
         stopLoss: readOptionalPositiveNumber(record.stopLoss, 'stopLoss'),
+        orderLinkId: readOptionalOrderLinkId(record.orderLinkId),
     }
 }
 
@@ -99,10 +127,30 @@ export const readValidatedOrderCancel = (body: unknown) => {
     }
 }
 
-export const readValidatedSymbolBody = (body: unknown) => {
-    const record = asRecord(body)
+export const readValidatedSymbolQuery = (value: unknown, fallback: string) => {
+    if (value === undefined || value === null || value === '') return readSymbol(fallback)
+    return readSymbol(value)
+}
 
-    return {
-        symbol: readSymbol(record.symbol),
+export const readValidatedCoinQuery = (value: unknown, fallback = 'USDT') => {
+    const raw = (value === undefined || value === null || value === '') ? fallback : value
+    if (typeof raw !== 'string') {
+        throw createError({ statusCode: 400, statusMessage: 'Invalid coin' })
     }
+    const coin = raw.trim().toUpperCase()
+    if (!COIN_RE.test(coin)) {
+        throw createError({ statusCode: 400, statusMessage: 'Invalid coin' })
+    }
+    return coin
+}
+
+export const readValidatedPair = (value: unknown) => {
+    if (typeof value !== 'string') {
+        throw createError({ statusCode: 400, statusMessage: 'Invalid pair' })
+    }
+    const pair = value.trim().toUpperCase()
+    if (!PAIR_RE.test(pair)) {
+        throw createError({ statusCode: 400, statusMessage: 'Invalid pair format (expected BASE/QUOTE)' })
+    }
+    return pair
 }

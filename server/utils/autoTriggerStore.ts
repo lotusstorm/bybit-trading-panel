@@ -1,0 +1,133 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  buildTriggerId,
+  calculateTargetPrice,
+  type ServerAutoTriggerRule,
+  type ServerTriggerMode,
+} from '~/utils/autoTriggerMath'
+
+const DATA_DIR = path.join(process.cwd(), '.data')
+const TRIGGERS_FILE = path.join(DATA_DIR, 'auto-triggers.json')
+
+let cache: ServerAutoTriggerRule[] | null = null
+
+const ensureLoaded = (): ServerAutoTriggerRule[] => {
+  if (cache !== null) return cache
+
+  try {
+    if (fs.existsSync(TRIGGERS_FILE)) {
+      const raw = fs.readFileSync(TRIGGERS_FILE, 'utf8')
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        cache = parsed as ServerAutoTriggerRule[]
+        return cache
+      }
+    }
+  } catch (error) {
+    console.error('[auto-triggers] Failed to read triggers store:', error)
+  }
+
+  cache = []
+  return cache
+}
+
+const persist = (rules: ServerAutoTriggerRule[]) => {
+  cache = rules
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true })
+    }
+    const tmpFile = `${TRIGGERS_FILE}.tmp`
+    fs.writeFileSync(tmpFile, JSON.stringify(rules, null, 2), 'utf8')
+    fs.renameSync(tmpFile, TRIGGERS_FILE)
+  } catch (error) {
+    console.error('[auto-triggers] Failed to persist triggers store:', error)
+  }
+}
+
+export const listServerTriggers = (pair?: string): ServerAutoTriggerRule[] => {
+  const all = ensureLoaded()
+  if (!pair) return [...all]
+  const normalized = pair.trim().toUpperCase()
+  return all.filter(rule => rule.pair.toUpperCase() === normalized)
+}
+
+export const listActiveServerTriggers = (): ServerAutoTriggerRule[] => {
+  return ensureLoaded().filter(rule => rule.status === 'active')
+}
+
+export const getActiveServerTrigger = (id: string): ServerAutoTriggerRule | null => {
+  return ensureLoaded().find(rule => rule.id === id && rule.status === 'active') ?? null
+}
+
+export const upsertServerTrigger = (input: {
+  pair: string
+  blockId: string
+  sourceOrderIds: string[]
+  mode: ServerTriggerMode
+  entryPrice: number
+  qty: number
+  profitPct: number
+  trailPct?: number
+}): ServerAutoTriggerRule => {
+  const pair = input.pair.trim().toUpperCase()
+  const symbol = pair.replace('/', '')
+  const id = buildTriggerId(pair, input.blockId)
+  const targetPrice = calculateTargetPrice(input.entryPrice, input.profitPct)
+  const trailPct = input.mode === 'trailing'
+    ? Math.max(0.2, Math.min(30, Number(input.trailPct) || 1.5))
+    : 0
+  const now = Date.now()
+
+  const rule: ServerAutoTriggerRule = {
+    id,
+    pair,
+    symbol,
+    blockId: input.blockId,
+    sourceOrderIds: [...new Set(input.sourceOrderIds.filter(Boolean))],
+    mode: input.mode,
+    entryPrice: input.entryPrice,
+    qty: input.qty,
+    profitPct: input.profitPct,
+    targetPrice,
+    trailPct,
+    armed: false,
+    highWater: 0,
+    trailStopPrice: 0,
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  const existing = ensureLoaded().filter(item => item.id !== id)
+  persist([rule, ...existing])
+  return rule
+}
+
+export const saveServerTrigger = (updated: ServerAutoTriggerRule) => {
+  const current = ensureLoaded()
+  if (!current.some(item => item.id === updated.id)) return
+  const list = current.map(item => (item.id === updated.id ? updated : item))
+  persist(list)
+}
+
+export const removeServerTrigger = (pair: string, blockId: string): boolean => {
+  const id = buildTriggerId(pair, blockId)
+  const current = ensureLoaded()
+  const next = current.filter(item => item.id !== id)
+  if (next.length === current.length) return false
+  persist(next)
+  return true
+}
+
+export const clearFinishedServerTriggers = (pair?: string) => {
+  const current = ensureLoaded()
+  const normalized = pair?.trim().toUpperCase()
+  const next = current.filter((item) => {
+    if (item.status === 'active') return true
+    if (normalized && item.pair.toUpperCase() !== normalized) return true
+    return false
+  })
+  if (next.length !== current.length) persist(next)
+}

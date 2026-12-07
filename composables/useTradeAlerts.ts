@@ -1,0 +1,97 @@
+import { useLocalStorage } from '@vueuse/core'
+
+let sharedAudioCtx: AudioContext | null = null
+
+const getAudioContext = (): AudioContext | null => {
+  if (!import.meta.client) return null
+  if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') return sharedAudioCtx
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!AudioCtx) return null
+  sharedAudioCtx = new AudioCtx()
+  return sharedAudioCtx
+}
+
+export const useTradeAlerts = () => {
+  const soundEnabled = useLocalStorage<boolean>('trading_alerts_sound_enabled', true)
+
+  const playTone = (tone: 'success' | 'error' = 'success') => {
+    if (!import.meta.client || !soundEnabled.value) return
+    try {
+      const ctx = getAudioContext()
+      if (!ctx) return
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined)
+      }
+      const now = ctx.currentTime
+
+      const freqs = tone === 'success' ? [587.33, 880] : [330, 220]
+      freqs.forEach((freq, index) => {
+        const osc = ctx.createOscillator()
+        const gain = ctx.createGain()
+        osc.type = 'sine'
+        osc.frequency.setValueAtTime(freq, now + index * 0.09)
+        gain.gain.setValueAtTime(0.001, now + index * 0.09)
+        gain.gain.exponentialRampToValueAtTime(0.08, now + index * 0.09 + 0.015)
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + index * 0.09 + 0.16)
+        osc.connect(gain)
+        gain.connect(ctx.destination)
+        osc.start(now + index * 0.09)
+        osc.stop(now + index * 0.09 + 0.18)
+      })
+    } catch {
+      // Ignore autoplay restriction errors before user gesture
+    }
+  }
+
+  const sendSystemNotification = (title: string, body: string) => {
+    if (!import.meta.client) return
+    try {
+      const chromeApi = (globalThis as unknown as {
+        chrome?: {
+          notifications?: {
+            create: (opts: { type: string; iconUrl: string; title: string; message: string }) => void
+          }
+        }
+      }).chrome
+
+      if (chromeApi?.notifications?.create) {
+        chromeApi.notifications.create({
+          type: 'basic',
+          iconUrl: 'favicon.ico',
+          title,
+          message: body,
+        })
+        return
+      }
+
+      if ('Notification' in window) {
+        if (Notification.permission === 'granted') {
+          new Notification(title, { body })
+        } else if (Notification.permission === 'default') {
+          void Notification.requestPermission().then((perm) => {
+            if (perm === 'granted') new Notification(title, { body })
+          })
+        }
+      }
+    } catch {
+      // Ignore notification permission errors
+    }
+  }
+
+  const notifyTradeEvent = (title: string, body: string, tone: 'success' | 'error' = 'success') => {
+    playTone(tone)
+    sendSystemNotification(title, body)
+  }
+
+  const toggleSound = () => {
+    soundEnabled.value = !soundEnabled.value
+    if (soundEnabled.value) playTone('success')
+  }
+
+  return {
+    soundEnabled,
+    toggleSound,
+    playTone,
+    notifyTradeEvent,
+  }
+}

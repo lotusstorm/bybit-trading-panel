@@ -9,9 +9,7 @@ export default defineNuxtConfig({
   modules: [
     '@pinia/nuxt',
     'nuxt-lucide-icons',
-    '@nuxt/eslint',
-    '@nuxt/image',
-    '@vueuse/nuxt'
+    '@nuxt/eslint'
   ],
 
   css: ['~/assets/css/main.css'],
@@ -47,12 +45,6 @@ export default defineNuxtConfig({
     jwtSecret: process.env.JWT_SECRET,
     masterPassword: process.env.MASTER_PASSWORD,
     corsOrigins: process.env.CORS_ORIGINS || '',
-    aiProvider: process.env.AI_PROVIDER || '',
-    openaiApiKey: process.env.OPENAI_API_KEY,
-    openaiBaseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-    openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-    ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
-    ollamaModel: process.env.OLLAMA_MODEL || 'qwen3.5:9b',
     // Public keys (client & server)
     public: {
       apiBase: process.env.API_BASE || ''

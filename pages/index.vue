@@ -1,263 +1,1423 @@
 <template>
-  <div class="ui-density-stack">
+  <div class="ui-density-stack terminal-page">
+    <!-- Unified Mode Switch: Price Ladder (Стакан) | Trading Statistics (Статистика) -->
     <UICard :padding="false">
       <div class="ui-mode-switch">
         <UIButton
-          :variant="activeTab === OrderSide.BUY ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
+          :variant="activeView === 'ladder' ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
           :size="UI_SIZE.XS"
           class="ui-mode-button"
-          @click="activeTab = OrderSide.BUY">
-          Buy
+          @click="activeView = 'ladder'">
+          Стакан
         </UIButton>
         <UIButton
-          :variant="activeTab === OrderSide.SELL ? UI_VARIANT.DANGER : UI_VARIANT.GHOST"
+          :variant="activeView === 'stats' ? UI_VARIANT.PRIMARY : UI_VARIANT.GHOST"
           :size="UI_SIZE.XS"
           class="ui-mode-button"
-          @click="activeTab = OrderSide.SELL">
-          Sell
-        </UIButton>
-        <UIButton
-          :variant="UI_VARIANT.GHOST"
-          :size="UI_SIZE.XS"
-          class="ui-mode-button"
-          @click="goCup">
-          CUP
+          @click="activeView = 'stats'">
+          Статистика
         </UIButton>
       </div>
     </UICard>
-    <!-- Shared Header -->
-    <AppHeader
-      v-model:active-pair="activePair"
-      v-model:active-filter="activeTimeFilter"
-      :pinned-pairs="market.pinnedPairs"
-      @unpin="market.unpinPair"
-      @update:pinned-pairs="market.setPinnedPairs" />
 
-    <!-- Dynamic Panels -->
-    <main class="ui-density-main">
-      <MarketTickerStats :ticker="market.currentTicker" :be-price="bePrice" />
+    <!-- Compact Header: Pair Selector + Live Price + Sound Toggle + Refresh -->
+    <header class="terminal-header">
+      <div class="ui-topbar">
+        <PairSelector
+          :active-pair="activePair"
+          :pinned-pairs="market.pinnedPairs"
+          @update:active-pair="activePair = $event"
+          @update:pinned-pairs="market.setPinnedPairs" />
 
-      <MarketAnalysis
-        :rsi="rsi"
-        :ema20="ema20"
-        :ema50="ema50"
-        :atr="atr"
-        :levels="levels"
-        :current-price="currentPrice" />
+        <div class="topbar-right">
+          <span
+            class="conn-status-dot"
+            :class="connectionStatusClass"
+            :title="connectionStatusTooltip"
+            aria-label="Статус соединения" />
+          <span class="live-header-price" :class="market.currentTicker.change24h >= 0 ? 'text-brand-green' : 'text-brand-red'">
+            {{ livePrice > 0 ? formatPrice(livePrice) : '—' }}
+          </span>
+          <UIButton
+            :size="UI_SIZE.XS"
+            :variant="UI_VARIANT.SECONDARY"
+            :title="soundEnabled ? 'Отключить звук уведомлений' : 'Включить звук уведомлений'"
+            class="ui-icon-control"
+            @click="toggleSound">
+            <template #icon>
+              <LucideVolume2 v-if="soundEnabled" class="text-brand-green" />
+              <LucideVolumeX v-else class="text-text-dim" />
+            </template>
+          </UIButton>
+          <UIButton
+            :size="UI_SIZE.XS"
+            :variant="UI_VARIANT.SECONDARY"
+            title="Обновить историю, ордера и триггеры"
+            class="ui-icon-control"
+            :disabled="loading"
+            @click="refreshData({ blocking: true, force: true })">
+            <template #icon>
+              <LucideRefreshCw :class="{ 'animate-spin': loading }" />
+            </template>
+          </UIButton>
+        </div>
+      </div>
 
-      <TradeStats
-        :buy-stats="buyStat"
-        :sell-stats="sellStat"
-        :realized-profit="totalProfit"
-        :potential-profit="potentialProfit" />
-
-      <TradeDecisionStrip
+      <TabsPinned
+        :pinned="market.pinnedPairs"
         :active-pair="activePair"
-        :current-price="market.currentTicker.price"
-        :be-price="bePrice"
-        :avg-buy-price="avgBuyPrice"
-        :net-coins="netCoins"
-        :orders="ordersStore.activeOrders" />
+        @update:active-pair="activePair = $event"
+        @unpin="market.unpinPair" />
+    </header>
 
-      <BuyPanel
-        v-if="activeTab === OrderSide.BUY"
-        :ticker="market.currentTicker"
-        :balance="balance"
+    <!-- Shared Day Range Filters (7d / 30d / 60d / 90d / 180d) + Fixed-Height Summary -->
+    <div class="terminal-controls-row">
+      <div class="day-filters" role="group" aria-label="Диапазон дней">
+        <button
+          v-for="dayFilter in CUP_DAY_FILTERS"
+          :key="dayFilter"
+          type="button"
+          class="day-btn"
+          :class="{ 'is-active': cupDayFilter === dayFilter }"
+          @click="cupDayFilter = dayFilter">
+          {{ dayFilter }}
+        </button>
+      </div>
+
+      <div class="mini-summary">
+        <button
+          v-if="hiddenOlderBlocksCount > 0 && activeView === 'ladder'"
+          type="button"
+          class="older-blocks-pill"
+          :title="`Есть ещё ${hiddenOlderBlocksCount} открытых блоков старше ${cupDayFilter}. Нажми, чтобы показать все (180d).`"
+          @click="cupDayFilter = '180d'">
+          +{{ hiddenOlderBlocksCount }} стар.
+        </button>
+        <span :title="`Свободный баланс ${baseCoin}`">{{ formatQty(baseBalance ?? 0) }} {{ baseCoin }}</span>
+        <span class="sep">·</span>
+        <span
+          class="summary-pnl"
+          :class="tradingStats.totalPnl >= 0 ? 'text-brand-green' : 'text-brand-red'"
+          title="Общий PnL (реализованный за период + открытые блоки)">
+          {{ formatSignedCurrency(tradingStats.totalPnl) }}$
+        </span>
+      </div>
+    </div>
+
+    <!-- Fixed Stage: v-show keeps canvas zoom/pan preserved; notifications & QuickBuy are floating overlays -->
+    <div class="terminal-stage">
+      <PriceLadderCanvas
+        v-show="activeView === 'ladder'"
+        ref="ladderCanvasRef"
+        :pair="activePair"
+        :day-filter="cupDayFilter"
+        :base-coin="baseCoin"
+        :current-price="livePrice"
+        :break-even-price="tradingStats.breakEvenPrice"
+        :simulated-be-price="showQuickBuy ? simulatedBePrice : 0"
+        :available-base-balance="availableBaseBalance"
+        :blocks="ladderBlocks"
+        :block-coverage="blockOrderCoverage"
+        :order-link-estimates="orderLinkEstimates"
         :orders="ordersStore.activeOrders"
+        :grid-preview-levels="gridPreviewLevels"
+        :auto-sell-rules="effectiveAutoSellRules"
+        :instrument-rules="market.activePairRules"
+        :loading="loading"
+        :busy-block-id="busyBlockId"
+        :busy-block-action="busyBlockAction"
+        :batch-busy="batchBusy"
+        :cancelling-order-id="cancellingOrderId"
+        @open-buy="openQuickBuyAt"
+        @merge="handleMergeBlocks"
+        @unmerge="handleUnmergeBlock"
+        @market-sell="handleMarketSell"
+        @apply-auto-sell="handleApplyAutoSell"
+        @edit-auto-rule="handleEditAutoRule"
+        @cancel-auto-rule="handleCancelAutoRule"
+        @cancel-order="handleCancelOrder"
+        @edit-order="handleEditOrder"
+        @batch-take-profit="handleBatchTakeProfit"
+        @batch-market-sell="handleBatchMarketSell" />
+
+      <TradingStatsPanel
+        v-if="activeView === 'stats'"
         :active-pair="activePair"
-        :net-coins="netCoins"
-        :avg-buy-price="avgBuyPrice"
-        :avg-sell-price="avgSellPrice"
-        :instrument-rules="market.activePairRules" />
-      <SellPanel
-        v-else
-        :ticker="market.currentTicker"
-        :avg-buy-price="avgBuyPrice"
-        :avg-sell-price="avgSellPrice"
-        :orders="ordersStore.activeOrders"
-        :active-pair="activePair"
-        :net-coins="netCoins"
-        :instrument-rules="market.activePairRules" />
-    </main>
+        :stats="tradingStats"
+        :base-coin="baseCoin"
+        :day-filter="cupDayFilter"
+        :matching-method="matchingMethod"
+        :usdt-balance="usdtBalance"
+        :portfolio-rows="portfolioRows"
+        :portfolio-loading="portfolioLoading"
+        :instrument-rules="market.activePairRules"
+        :loading="loading"
+        @update:matching-method="matchingMethod = $event"
+        @load-portfolio="loadPortfolioStats"
+        @select-pair="activePair = $event" />
+
+      <!-- Floating Notifications Overlay (ZERO layout shift) -->
+      <TransitionGroup name="toast-pop" tag="div" class="toast-stack" aria-live="polite">
+        <div
+          v-for="item in notifications"
+          :key="item.id"
+          class="toast-card"
+          :class="item.tone === 'error' ? 'is-error' : 'is-success'">
+          <span class="toast-msg">{{ item.message }}</span>
+          <button type="button" class="toast-close" @click="dismissNotification(item.id)">
+            <LucideX class="w-3 h-3" />
+          </button>
+        </div>
+      </TransitionGroup>
+
+      <!-- Floating Quick Buy Limit / Grid Sheet (ZERO layout shift) -->
+      <Transition name="sheet-pop">
+        <div v-if="showQuickBuy && activeView === 'ladder'" class="quick-buy-overlay">
+          <QuickBuyBar
+            :initial-price="quickBuyPrice"
+            :current-price="livePrice"
+            :current-open-qty="tradingStats.openQty"
+            :current-break-even-price="tradingStats.breakEvenPrice"
+            :usdt-balance="usdtBalance"
+            :base-coin="baseCoin"
+            :quote-coin="quoteCoin"
+            :instrument-rules="market.activePairRules"
+            :busy="submittingBuy"
+            @close="closeQuickBuy"
+            @submit="handlePlaceBuyOrder"
+            @submit-grid="handlePlaceGridBuyOrders"
+            @preview-levels="gridPreviewLevels = $event"
+            @preview-be="simulatedBePrice = $event" />
+        </div>
+      </Transition>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
-import BuyPanel from '~/components/BuyPanel.vue'
-import SellPanel from '~/components/SellPanel.vue'
-import TradeStats from '~/components/TradeStats.vue'
-import TradeDecisionStrip from '~/components/TradeDecisionStrip.vue'
-import MarketTickerStats from '~/components/MarketTickerStats.vue'
-import MarketAnalysis from '~/components/MarketAnalysis.vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useLocalStorage } from '@vueuse/core'
+import PriceLadderCanvas from '~/components/Cup/PriceLadderCanvas.vue'
+import QuickBuyBar from '~/components/Cup/QuickBuyBar.vue'
+import TradingStatsPanel, { type PortfolioPairRow } from '~/components/Cup/TradingStatsPanel.vue'
+import { useBybitWS } from '~/composables/useBybitWS'
+import { useTradeAlerts } from '~/composables/useTradeAlerts'
 import { useTradingProvider } from '~/services/api'
-import { OrderSide } from '~/utils/constants'
-import type { StatData } from '~/types'
 import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
-import { useVirtualOrdersStore } from '~/stores/virtualOrders'
-import { useBybitWS } from '~/composables/useBybitWS'
-import { useMarketAnalysis } from '~/composables/useMarketAnalysis'
-import { isHttpStatusCode } from '~/utils/httpErrors'
-import { UI_VARIANT, UI_SIZE } from '~/types/ui'
-import { POST_EXECUTION_REFRESH_DELAY_MS } from '~/utils/analysisConfig'
+import { usePriceLadderStore } from '~/stores/priceLadder'
+import type { TradeData } from '~/types'
+import { UI_SIZE, UI_VARIANT } from '~/types/ui'
+import type { ServerAutoTriggerRule } from '~/utils/autoTriggerMath'
+import {
+  CUP_DAY_FILTERS,
+  CUP_HISTORY_FILTER,
+  MS_PER_DAY,
+  OrderSide,
+  POST_EXECUTION_REFRESH_DELAY_MS,
+  type CupDayFilter,
+} from '~/utils/constants'
+import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
+import { formatAdaptivePrice, formatAdaptiveQty, formatSignedCurrency } from '~/utils/numberFormat'
+import {
+  applyLivePriceToBlocks,
+  buildPriceLadderBlocks,
+  calculateAutoSellTargetPrice,
+  computeBlockOrderCoverage,
+  computeOrderLinkEstimates,
+  type AutoSellMode,
+  type GridBuyLevel,
+  type LadderAutoSellRule,
+  type LadderBuyBlock,
+} from '~/utils/priceLadderModel'
+import { encodeBlockOrderLinkId, matchTradeHistory, type TradeMatchingMethod } from '~/utils/tradeMatchingEngine'
+import { applyLivePriceToStats, buildTradingStats } from '~/utils/tradingStatsModel'
+
+interface TerminalNotification {
+  id: string
+  tone: 'success' | 'error'
+  message: string
+}
 
 const auth = useAuthStore()
 const market = useMarketStore()
 const ordersStore = useOrdersStore()
-const virtualOrdersStore = useVirtualOrdersStore()
+const ladderStore = usePriceLadderStore()
 const provider = useTradingProvider()
-const router = useRouter()
-// Websockets
-const { balanceUpdate, orderUpdate } = useBybitWS()
-const { rsi, ema20, ema50, atr, levels, currentPrice } = useMarketAnalysis()
+const { publicStatus, balanceUpdates, orderUpdates } = useBybitWS()
+const { soundEnabled, toggleSound, notifyTradeEvent } = useTradeAlerts()
 
-const stats = ref<StatData[]>([])
-const balance = ref(0)
+const ladderCanvasRef = ref<InstanceType<typeof PriceLadderCanvas> | null>(null)
+const serverOnline = ref(true)
+
+const connectionStatusClass = computed(() => {
+  if (!serverOnline.value) return 'is-offline'
+  if (publicStatus.value === 'OPEN') return 'is-online'
+  return 'is-reconnecting'
+})
+
+const connectionStatusTooltip = computed(() => {
+  const wsText = publicStatus.value === 'OPEN' ? 'подключён' : 'переподключение...'
+  const srvText = serverOnline.value ? 'онлайн (24/7 триггеры активны)' : 'недоступен'
+  return `Bybit WS: ${wsText} · Локальный сервер: ${srvText}`
+})
+
+const activeView = useLocalStorage<'ladder' | 'stats'>('trading_terminal_view', 'ladder')
+const cupDayFilter = useLocalStorage<CupDayFilter>('cup_day_filter', '30d')
+const matchingMethod = useLocalStorage<TradeMatchingMethod>('trading_matching_method', 'grid')
+
+const loading = ref(false)
+const hasLoadedData = ref(false)
+const loadedPair = ref('')
+const trades = ref<TradeData[]>([])
+const baseBalance = ref<number | null>(null)
+const usdtBalance = ref(0)
+const serverTriggers = ref<ServerAutoTriggerRule[]>([])
+
+const showQuickBuy = ref(false)
+const quickBuyPrice = ref(0)
+const gridPreviewLevels = ref<GridBuyLevel[]>([])
+const simulatedBePrice = ref(0)
+const submittingBuy = ref(false)
+const busyBlockId = ref('')
+const busyBlockAction = ref<'' | 'market' | 'auto'>('')
+const batchBusy = ref(false)
+const cancellingOrderId = ref('')
+const notifications = ref<TerminalNotification[]>([])
+
+const portfolioRows = ref<PortfolioPairRow[]>([])
+const portfolioLoading = ref(false)
+const portfolioLoadedKey = ref('')
+
+const seenFinishedTriggerIds = new Set<string>()
+const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
-
-const activeTimeFilter = computed({
-  get: () => market.activeTimeFilter,
-  set: (val) => market.setActiveTimeFilter(val)
-})
-const activeTab = computed({
-  get: () => market.activeTab,
-  set: (val) => market.setActiveTab(val)
-})
-
+let triggerPollTimer: ReturnType<typeof setInterval> | undefined
+let refreshRequestId = 0
 
 const activePair = computed({
   get: () => market.activePair,
-  set: (val) => market.setActivePair(val)
+  set: (val) => market.setActivePair(val),
 })
 
-const buyStat = computed(() => stats.value.find(s => s.type === OrderSide.BUY))
-const sellStat = computed(() => stats.value.find(s => s.type === OrderSide.SELL))
+const baseCoin = computed(() => market.activePairRules?.baseCoin ?? activePair.value.split('/')[0] ?? '')
+const quoteCoin = computed(() => market.activePairRules?.quoteCoin ?? activePair.value.split('/')[1] ?? 'USDT')
 
-const avgBuyPrice = computed(() => {
-  return buyStat.value?.avgPrice || 0
+const livePrice = computed(() => {
+  if (market.currentTicker.price > 0) return market.currentTicker.price
+  if (loadedPair.value !== activePair.value) return 0
+  return [...trades.value].sort((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
 })
 
-const avgSellPrice = computed(() => {
-  return sellStat.value?.avgPrice || 0
+const lockedRealSellQty = computed(() => {
+  return ordersStore.activeOrders
+    .filter(order => order.type === OrderSide.SELL)
+    .reduce((sum, order) => sum + order.qty, 0)
 })
 
-const bePrice = computed(() => {
-  return buyStat.value?.bePrice || 0
+const availableBaseBalance = computed(() => {
+  if (baseBalance.value === null) return null
+  return Math.max(0, baseBalance.value - lockedRealSellQty.value)
 })
 
-const netCoins = computed(() => {
-  const totalBought = buyStat.value?.coins || 0
-  const totalSold = sellStat.value?.coins || 0
-  return Math.max(0, totalBought - totalSold)
-})
+const pairMergedGroups = computed(() => ladderStore.getMergedGroups(activePair.value))
+const pairAutoSellRules = computed(() => ladderStore.getAutoSellRules(activePair.value))
+const pairSellAttributions = computed(() => ladderStore.getSellAttributions(activePair.value))
 
-const potentialProfit = computed(() => {
-  if (netCoins.value > 0) {
-    return netCoins.value * (market.currentTicker.price - avgBuyPrice.value)
+// Combine real Bybit Limit badges (synced to open sell orders) + live 24/7 Server Auto/Trailing triggers
+const effectiveAutoSellRules = computed<Record<string, LadderAutoSellRule>>(() => {
+  const result: Record<string, LadderAutoSellRule> = {}
+  const activeSellPrices = ordersStore.activeOrders
+    .filter(order => order.type === OrderSide.SELL)
+    .map(order => order.price)
+
+  // 1. Local limit-mode badges verified against real open Bybit SELL orders
+  for (const [blockId, rule] of Object.entries(pairAutoSellRules.value)) {
+    if (!rule.enabled || rule.mode !== 'limit') continue
+    const hasMatchingOrder = activeSellPrices.some(
+      price => Math.abs(price - rule.targetPrice) / Math.max(rule.targetPrice, 1e-8) <= 0.015
+    )
+    if (hasMatchingOrder) result[blockId] = rule
   }
 
-  return 0;
+  // 2. Active server-side 24/7 Auto & Trailing rules for this pair
+  const pairUpper = activePair.value.toUpperCase()
+  for (const srv of serverTriggers.value) {
+    if (srv.status !== 'active' || srv.pair.toUpperCase() !== pairUpper) continue
+    result[srv.blockId] = {
+      blockId: srv.blockId,
+      mode: srv.mode,
+      profitPct: srv.profitPct,
+      trailPct: srv.trailPct,
+      qty: srv.qty,
+      targetPrice: srv.targetPrice,
+      armed: srv.armed,
+      highWater: srv.highWater,
+      trailStopPrice: srv.trailStopPrice,
+      status: srv.status,
+      lastError: srv.lastError,
+      enabled: true,
+      createdAt: srv.createdAt,
+    }
+  }
+
+  return result
 })
 
-const totalProfit = computed(() => {
-  return (sellStat.value?.coins || 0) * (sellStat.value?.avgPrice || 0) - (sellStat.value?.coins || 0) * (buyStat.value?.avgPrice || 0)
+const selectedWindowDays = computed(() => {
+  const parsed = Number.parseInt(cupDayFilter.value, 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 30
 })
 
-// Removed local unpinPair
+const activePairTrades = computed(() => {
+  return loadedPair.value === activePair.value ? trades.value : []
+})
 
-const refreshStats = async () => {
-  if (!auth.isAuthenticated) return
+// Runs full 180d trade matching ONLY when trades, matching method, or attributions change (never on live price ticks!)
+const matchedHistory = computed(() => {
+  return matchTradeHistory({
+    trades: activePairTrades.value,
+    method: matchingMethod.value,
+    sellAttributions: pairSellAttributions.value,
+  })
+})
+
+const baseMatchedBlocks = computed(() => {
+  return buildPriceLadderBlocks({
+    trades: activePairTrades.value,
+    currentPrice: 0,
+    mergedGroups: pairMergedGroups.value,
+    prematchedOpenLots: matchedHistory.value.openLots,
+  })
+})
+
+// Lightweight O(K) PnL overlay on live WS price ticks
+const allMatchedBlocks = computed(() => {
+  return applyLivePriceToBlocks(baseMatchedBlocks.value, livePrice.value)
+})
+
+const ladderBlocks = computed(() => {
+  if (selectedWindowDays.value >= 180) return allMatchedBlocks.value
+  const cutoffMs = Date.now() - selectedWindowDays.value * MS_PER_DAY
+  return allMatchedBlocks.value.filter(block => block.timestamp >= cutoffMs)
+})
+
+const hiddenOlderBlocksCount = computed(() => {
+  return Math.max(0, allMatchedBlocks.value.length - ladderBlocks.value.length)
+})
+
+// Price-independent: recomputes only when open lots, active orders, or trigger rules change
+const blockOrderCoverage = computed(() => {
+  return computeBlockOrderCoverage({
+    blocks: baseMatchedBlocks.value,
+    orders: ordersStore.activeOrders,
+    autoSellRules: effectiveAutoSellRules.value,
+  })
+})
+
+const orderLinkEstimates = computed(() => {
+  return computeOrderLinkEstimates({
+    blocks: baseMatchedBlocks.value,
+    orders: ordersStore.activeOrders,
+    coverage: blockOrderCoverage.value,
+  })
+})
+
+// Price-independent historical stats (closed deals, equity curve, daily bars, volumes, BE)
+const historicalTradingStats = computed(() => {
+  return buildTradingStats({
+    trades: activePairTrades.value,
+    blocks: baseMatchedBlocks.value,
+    currentPrice: 0,
+    matchingMethod: matchingMethod.value,
+    windowDays: selectedWindowDays.value,
+    walletBaseBalance: baseBalance.value,
+    prematched: matchedHistory.value,
+  })
+})
+
+// Lightweight O(K) live PnL & BE distance overlay preserving chart array identities
+const tradingStats = computed(() => {
+  return applyLivePriceToStats(historicalTradingStats.value, allMatchedBlocks.value, livePrice.value)
+})
+
+const formatPrice = (value: number) => formatAdaptivePrice(value, market.activePairRules?.tickSize)
+const formatQty = (value: number) => formatAdaptiveQty(value, market.activePairRules?.qtyStep)
+
+const dismissNotification = (id: string) => {
+  const timer = notificationTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    notificationTimers.delete(id)
+  }
+  notifications.value = notifications.value.filter(item => item.id !== id)
+}
+
+const showToast = (tone: 'success' | 'error', message: string) => {
+  const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  notifications.value = [{ id, tone, message }, ...notifications.value].slice(0, 3)
+  const timer = setTimeout(() => dismissNotification(id), 4000)
+  notificationTimers.set(id, timer)
+}
+
+const openQuickBuyAt = (price: number) => {
+  quickBuyPrice.value = price > 0 ? price : livePrice.value
+  showQuickBuy.value = true
+}
+
+const closeQuickBuy = () => {
+  showQuickBuy.value = false
+  gridPreviewLevels.value = []
+  simulatedBePrice.value = 0
+}
+
+const fetchServerTriggers = async () => {
+  if (!auth.isAuthenticated || !auth.token) return
   try {
-    stats.value = await provider.getStats(activePair.value, activeTimeFilter.value)
-  } catch (err) {
-    if (isHttpStatusCode(err, 401)) {
-      auth.logout()
-      return
+    const list = await useApiFetch<ServerAutoTriggerRule[]>('/api/triggers', {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    })
+    serverOnline.value = true
+    serverTriggers.value = list
+
+    let hasNewFinished = false
+    for (const rule of list) {
+      if (rule.status === 'active') continue
+      const key = `${rule.id}:${rule.triggeredAt ?? rule.updatedAt}`
+      if (seenFinishedTriggerIds.has(key)) continue
+      seenFinishedTriggerIds.add(key)
+      hasNewFinished = true
+
+      if (rule.status === 'triggered') {
+        if (rule.sourceOrderIds.length > 1) {
+          ladderStore.recordBlockSellAttribution(rule.pair, rule.sourceOrderIds, rule.qty)
+        }
+        const msg = `${rule.mode === 'trailing' ? 'Трейлинг' : 'Автопродажа'} ${rule.pair}: ${rule.qty} @ ${rule.triggeredPrice ?? rule.targetPrice}`
+        showToast('success', msg)
+        notifyTradeEvent('Bybit: автопродажа сработала', msg, 'success')
+      } else if (rule.status === 'failed') {
+        const msg = `Ошибка триггера ${rule.pair}: ${rule.lastError || 'отклонён биржей'}`
+        showToast('error', msg)
+        notifyTradeEvent('Bybit: ошибка триггера', msg, 'error')
+      }
     }
 
-    console.error('Failed to refresh stats:', err)
+    if (hasNewFinished) {
+      void useApiFetch('/api/triggers?clearFinished=true', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${auth.token}` },
+      }).catch(() => undefined)
+      schedulePostExecutionRefresh()
+    }
+  } catch (error) {
+    if (isHttpStatusCode(error, 401)) {
+      auth.logout()
+    } else {
+      serverOnline.value = false
+    }
   }
 }
 
-const refreshData = async () => {
+const fetchBalances = async (pair: string) => {
+  const coin = market.availablePairRules[pair]?.baseCoin ?? pair.split('/')[0] ?? ''
+  const [coinBal, quoteBal] = await Promise.all([
+    coin ? provider.getBalance(coin).catch(() => null) : Promise.resolve(null),
+    provider.getBalance('USDT').catch(() => 0),
+  ])
+  return { coinBal, quoteBal }
+}
+
+const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = {}) => {
   if (!auth.isAuthenticated) return
+  const pair = activePair.value
+  const requestId = ++refreshRequestId
+  if (blocking) loading.value = true
 
   try {
-    const pair = activePair.value
-    // Initial fetch for non-ws data or first sync
-    const [s, o, b, trades] = await Promise.all([
-      provider.getStats(pair, activeTimeFilter.value),
+    const [rawTrades, activeOrders, balances] = await Promise.all([
+      provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force),
       provider.getOrders(pair),
-      provider.getBalance('USDT'),
-      provider.getTradeHistory(pair, activeTimeFilter.value)
+      fetchBalances(pair),
+      fetchServerTriggers(),
     ])
-    stats.value = s
-    ordersStore.setOrders(o)
-    balance.value = b
-    virtualOrdersStore.syncSellPlansFromTrades(pair, trades, market.currentTicker.price)
-  } catch (err) {
-    if (isHttpStatusCode(err, 401)) {
+
+    if (requestId !== refreshRequestId || pair !== activePair.value) return
+
+    trades.value = rawTrades
+    loadedPair.value = pair
+    ordersStore.setOrders(activeOrders)
+    baseBalance.value = balances.coinBal
+    usdtBalance.value = balances.quoteBal
+    hasLoadedData.value = true
+  } catch (error) {
+    if (requestId !== refreshRequestId) return
+    if (isHttpStatusCode(error, 401)) {
       auth.logout()
       return
     }
+    console.error('Failed to load trading data:', error)
+    showToast('error', getStatusMessage(error, 'Не удалось загрузить историю сделок'))
+  } finally {
+    if (blocking && requestId === refreshRequestId) loading.value = false
+  }
+}
 
-    console.error('Failed to load API data:', err)
+const loadPortfolioStats = async (force = false) => {
+  if (!auth.isAuthenticated) return
+  const key = `${cupDayFilter.value}:${matchingMethod.value}:${market.pinnedPairs.join(',')}`
+  if (!force && portfolioLoadedKey.value === key && portfolioRows.value.length > 0) return
+
+  portfolioLoading.value = true
+  try {
+    const rowsByPair = new Map<string, PortfolioPairRow>()
+    const pairs = [...market.pinnedPairs]
+    const BATCH_SIZE = 2
+    const symbolsQuery = pairs.map(p => p.replace('/', '')).join(',')
+    const liveTickers = symbolsQuery
+      ? await useApiFetch<Record<string, { price: number; change24h: number }>>(
+          `/api/bybit/tickers?symbols=${encodeURIComponent(symbolsQuery)}`
+        ).catch(() => ({} as Record<string, { price: number; change24h: number }>))
+      : {}
+
+    const computePairRow = async (pair: string): Promise<PortfolioPairRow> => {
+      const pairTrades = pair === activePair.value && loadedPair.value === pair && !force
+        ? trades.value
+        : await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force)
+      const latestTradePrice = [...pairTrades].sort((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
+      const tickerPrice = liveTickers[pair.replace('/', '').toUpperCase()]?.price ?? 0
+      const refPrice = pair === activePair.value && livePrice.value > 0
+        ? livePrice.value
+        : tickerPrice > 0
+          ? tickerPrice
+          : latestTradePrice
+      const pairAttributions = ladderStore.getSellAttributions(pair)
+      const pairMatched = matchTradeHistory({
+        trades: pairTrades,
+        method: matchingMethod.value,
+        sellAttributions: pairAttributions,
+      })
+      const pairBlocks = buildPriceLadderBlocks({
+        trades: pairTrades,
+        currentPrice: refPrice,
+        mergedGroups: ladderStore.getMergedGroups(pair),
+        prematchedOpenLots: pairMatched.openLots,
+      })
+      const st = buildTradingStats({
+        trades: pairTrades,
+        blocks: pairBlocks,
+        currentPrice: refPrice,
+        matchingMethod: matchingMethod.value,
+        windowDays: selectedWindowDays.value,
+        prematched: pairMatched,
+      })
+      return {
+        pair,
+        totalPnl: st.totalPnl,
+        realizedPnl: st.realizedPnl,
+        unrealizedPnl: st.unrealizedPnl,
+        openCost: st.openCost,
+        openBlockCount: st.openBlockCount,
+        winratePct: st.winratePct,
+        closedSellCount: st.closedSellCount,
+      }
+    }
+
+    for (let i = 0; i < pairs.length; i += BATCH_SIZE) {
+      const batch = pairs.slice(i, i + BATCH_SIZE)
+      const batchRows = await Promise.all(batch.map(computePairRow))
+      for (const row of batchRows) rowsByPair.set(row.pair, row)
+      portfolioRows.value = pairs.map(p => rowsByPair.get(p)).filter((r): r is PortfolioPairRow => Boolean(r))
+    }
+
+    portfolioLoadedKey.value = key
+  } catch (error) {
+    showToast('error', getStatusMessage(error, 'Не удалось собрать статистику портфеля'))
+  } finally {
+    portfolioLoading.value = false
   }
 }
 
 const schedulePostExecutionRefresh = () => {
   if (!auth.isAuthenticated) return
   if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
-
   postExecutionRefreshTimer = setTimeout(() => {
     postExecutionRefreshTimer = undefined
-    refreshData()
+    refreshData({ blocking: false, force: true })
   }, POST_EXECUTION_REFRESH_DELAY_MS)
 }
 
-const isExecutionStatus = (status?: string) => {
-  return status === 'Filled' || status === 'PartiallyFilled'
-}
+const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: number }) => {
+  const pair = activePair.value
+  if (qty <= 0 || livePrice.value <= 0) return
 
-const goCup = () => {
-  router.push('/cup')
-}
+  busyBlockId.value = block.id
+  busyBlockAction.value = 'market'
 
-// Listen for WS balance updates
-watch(balanceUpdate, (update) => {
-  if (update) {
-    if (update.coin === 'USDT') {
-      balance.value = update.walletBalance
+  try {
+    const ok = await provider.createOrder(
+      pair,
+      OrderSide.SELL,
+      qty,
+      livePrice.value,
+      undefined,
+      undefined,
+      'Market',
+      encodeBlockOrderLinkId(block.sourceOrderIds)
+    )
+
+    if (!ok) {
+      showToast('error', provider.lastError || 'Bybit отклонил рыночную продажу')
+      return
     }
-    // When balance changes, it's a good time to refresh stats too
-    refreshStats()
+
+    if (block.sourceOrderIds.length > 1) {
+      ladderStore.recordBlockSellAttribution(pair, block.sourceOrderIds, qty)
+    }
+    if (qty >= block.qty * 0.995) {
+      ladderStore.removeAutoSellRule(pair, block.id)
+      void deleteServerTriggerSilent(pair, block.id).catch(() => undefined)
+    }
+
+    showToast('success', `Продано по рынку: ${formatQty(qty)} ${baseCoin.value}`)
+    schedulePostExecutionRefresh()
+  } finally {
+    busyBlockId.value = ''
+    busyBlockAction.value = ''
+  }
+}
+
+const handleApplyAutoSell = async ({
+  block,
+  mode,
+  profitPct,
+  trailPct,
+  qty,
+  targetPrice,
+}: {
+  block: LadderBuyBlock
+  mode: AutoSellMode
+  profitPct: number
+  trailPct?: number
+  qty: number
+  targetPrice: number
+}) => {
+  const pair = activePair.value
+  if (qty <= 0 || targetPrice <= 0) return
+
+  busyBlockId.value = block.id
+  busyBlockAction.value = 'auto'
+
+  try {
+    if (mode === 'limit') {
+      const ok = await provider.createOrder(
+        pair,
+        OrderSide.SELL,
+        qty,
+        targetPrice,
+        undefined,
+        undefined,
+        'Limit',
+        encodeBlockOrderLinkId(block.sourceOrderIds)
+      )
+
+      if (!ok) {
+        showToast('error', provider.lastError || 'Не удалось выставить лимитку Sell на Bybit')
+        return
+      }
+
+      ladderStore.setAutoSellRule(pair, {
+        blockId: block.id,
+        mode: 'limit',
+        entryPrice: block.entryPrice,
+        profitPct,
+        qty,
+        enabled: true,
+      })
+
+      showToast('success', `Лимитка Sell @ ${formatPrice(targetPrice)} (+${profitPct}%) выставлена`)
+      schedulePostExecutionRefresh()
+      return
+    }
+
+    // Server-side 24/7 Auto or Trailing trigger
+    await useApiFetch('/api/triggers', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.token}` },
+      body: {
+        pair,
+        blockId: block.id,
+        sourceOrderIds: block.sourceOrderIds,
+        mode,
+        entryPrice: block.entryPrice,
+        qty,
+        profitPct,
+        trailPct: mode === 'trailing' ? (trailPct ?? 1.5) : 0,
+      },
+    })
+
+    await fetchServerTriggers()
+    showToast(
+      'success',
+      mode === 'trailing'
+        ? `Серверный трейлинг @ ${formatPrice(targetPrice)} (−${trailPct ?? 1.5}%) включён`
+        : `Серверный авто-триггер @ ${formatPrice(targetPrice)} (+${profitPct}%) включён`
+    )
+  } catch (error) {
+    showToast('error', getStatusMessage(error, 'Не удалось сохранить серверный триггер'))
+  } finally {
+    busyBlockId.value = ''
+    busyBlockAction.value = ''
+  }
+}
+
+const handleEditAutoRule = async ({ blockId, newTargetPrice }: { blockId: string; newTargetPrice: number }) => {
+  const pair = activePair.value
+  const pairUpper = pair.toUpperCase()
+  const existing = serverTriggers.value.find(
+    srv => srv.status === 'active' && srv.pair.toUpperCase() === pairUpper && srv.blockId === blockId
+  )
+  if (!existing || existing.entryPrice <= 0) return
+
+  if (newTargetPrice <= existing.entryPrice) {
+    showToast('error', 'Цель триггера должна быть выше цены входа блока')
+    return
+  }
+
+  const nextProfitPct = Number((((newTargetPrice - existing.entryPrice) / existing.entryPrice) * 100).toFixed(2))
+  if (existing.mode === 'auto' && livePrice.value > 0 && newTargetPrice <= livePrice.value) {
+    showToast('error', 'Цель автопродажи ниже текущей цены')
+    return
+  }
+
+  try {
+    await useApiFetch('/api/triggers', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.token}` },
+      body: {
+        pair,
+        blockId: existing.blockId,
+        sourceOrderIds: existing.sourceOrderIds,
+        mode: existing.mode,
+        entryPrice: existing.entryPrice,
+        qty: existing.qty,
+        profitPct: Math.max(0.1, nextProfitPct),
+        trailPct: existing.mode === 'trailing' ? (existing.trailPct || 1.5) : 0,
+      },
+    })
+    await fetchServerTriggers()
+    showToast('success', `Триггер перенесён на ${formatPrice(newTargetPrice)} (+${Math.max(0.1, nextProfitPct)}%)`)
+  } catch (error) {
+    showToast('error', getStatusMessage(error, 'Не удалось обновить цель триггера'))
+  }
+}
+
+const handleBatchTakeProfit = async ({ blocks, profitPct }: { blocks: LadderBuyBlock[]; profitPct: number }) => {
+  const pair = activePair.value
+  if (blocks.length === 0 || profitPct <= 0) return
+
+  batchBusy.value = true
+  let placed = 0
+  let skipped = 0
+  let lastErr = ''
+
+  try {
+    for (const block of blocks) {
+      const freeQty = blockOrderCoverage.value[block.id]?.freeQty ?? block.qty
+      if (freeQty <= 1e-8) {
+        skipped += 1
+        continue
+      }
+      const targetPrice = calculateAutoSellTargetPrice(block.entryPrice, profitPct)
+      const ok = await provider.createOrder(
+        pair,
+        OrderSide.SELL,
+        freeQty,
+        targetPrice,
+        undefined,
+        undefined,
+        'Limit',
+        encodeBlockOrderLinkId(block.sourceOrderIds)
+      )
+      if (ok) {
+        placed += 1
+        ladderStore.setAutoSellRule(pair, {
+          blockId: block.id,
+          mode: 'limit',
+          entryPrice: block.entryPrice,
+          profitPct,
+          qty: freeQty,
+          enabled: true,
+        })
+      } else {
+        lastErr = provider.lastError || 'ошибка Bybit'
+      }
+    }
+
+    if (placed > 0) {
+      showToast('success', `Выставлено ${placed} лимиток Sell (+${profitPct}%)${skipped > 0 ? `, пропущено ${skipped}` : ''}`)
+      schedulePostExecutionRefresh()
+    } else if (skipped === blocks.length) {
+      showToast('error', 'Весь объём выбранных блоков уже выставлен в ордерах')
+    } else {
+      showToast('error', `Не удалось выставить тейки: ${lastErr}`)
+    }
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
+  const pair = activePair.value
+  const sellPrice = livePrice.value
+  if (blocks.length === 0 || sellPrice <= 0) return
+
+  batchBusy.value = true
+  let sold = 0
+  let skipped = 0
+  let lastErr = ''
+
+  try {
+    for (const block of blocks) {
+      const lockedInLimit = blockOrderCoverage.value[block.id]?.limitOrderQty ?? 0
+      const freeQty = Math.max(0, block.qty - lockedInLimit)
+      if (freeQty <= 1e-8) {
+        skipped += 1
+        continue
+      }
+      const ok = await provider.createOrder(
+        pair,
+        OrderSide.SELL,
+        freeQty,
+        sellPrice,
+        undefined,
+        undefined,
+        'Market',
+        encodeBlockOrderLinkId(block.sourceOrderIds)
+      )
+      if (ok) {
+        sold += 1
+        if (block.sourceOrderIds.length > 1) {
+          ladderStore.recordBlockSellAttribution(pair, block.sourceOrderIds, freeQty)
+        }
+        if (freeQty >= block.qty * 0.995) {
+          ladderStore.removeAutoSellRule(pair, block.id)
+          void deleteServerTriggerSilent(pair, block.id).catch(() => undefined)
+        }
+      } else {
+        lastErr = provider.lastError || 'ошибка Bybit'
+      }
+    }
+
+    if (sold > 0) {
+      showToast('success', `Продано по рынку: ${sold} бл.${skipped > 0 ? `, пропущено ${skipped}` : ''}`)
+      schedulePostExecutionRefresh()
+    } else if (skipped === blocks.length) {
+      showToast('error', 'Свободного объёма для продажи нет (всё в лимитках)')
+    } else {
+      showToast('error', `Не удалось продать блоки: ${lastErr}`)
+    }
+  } finally {
+    batchBusy.value = false
+  }
+}
+
+const handleCancelAutoRule = async (blockId: string) => {
+  const pair = activePair.value
+  ladderStore.removeAutoSellRule(pair, blockId)
+  try {
+    await useApiFetch(`/api/triggers?pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${auth.token}` },
+    })
+    await fetchServerTriggers()
+    showToast('success', 'Серверный триггер отключён')
+  } catch (error) {
+    showToast('error', getStatusMessage(error, 'Не удалось отключить триггер'))
+  }
+}
+
+const deleteServerTriggerSilent = async (pair: string, blockId: string) => {
+  if (!auth.token) return
+  await useApiFetch(`/api/triggers?pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${auth.token}` },
+  })
+}
+
+const handleMergeBlocks = async (sourceOrderIds: string[]) => {
+  const pair = activePair.value
+  const sourceSet = new Set(sourceOrderIds)
+  const pairUpper = pair.toUpperCase()
+
+  // Find any active server triggers belonging to blocks being absorbed into the merge
+  const staleServerTriggers = serverTriggers.value.filter(
+    srv => srv.status === 'active'
+      && srv.pair.toUpperCase() === pairUpper
+      && (sourceSet.has(srv.blockId) || srv.sourceOrderIds.some(id => sourceSet.has(id)))
+  )
+
+  const created = ladderStore.mergeBlocks(pair, sourceOrderIds)
+  if (!created) return
+
+  if (staleServerTriggers.length > 0) {
+    await Promise.all(
+      staleServerTriggers.map(srv => deleteServerTriggerSilent(pair, srv.blockId).catch(() => undefined))
+    )
+    await fetchServerTriggers()
+    showToast('success', `Блоки объединены (${created.sourceOrderIds.length}), старые триггеры сняты`)
+  } else {
+    showToast('success', `Блоки объединены (${created.sourceOrderIds.length}) по средней цене`)
+  }
+}
+
+const handleUnmergeBlock = async (blockId: string) => {
+  const pair = activePair.value
+  if (!ladderStore.unmergeBlock(pair, blockId)) return
+
+  const hasActiveServerTrigger = serverTriggers.value.some(
+    srv => srv.status === 'active' && srv.pair.toUpperCase() === pair.toUpperCase() && srv.blockId === blockId
+  )
+  if (hasActiveServerTrigger) {
+    await deleteServerTriggerSilent(pair, blockId).catch(() => undefined)
+    await fetchServerTriggers()
+    showToast('success', 'Блок разъединён, его триггер снят')
+  } else {
+    showToast('success', 'Блок разъединён')
+  }
+}
+
+const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number }) => {
+  const pair = activePair.value
+  if (price <= 0 || qty <= 0) return
+
+  submittingBuy.value = true
+  try {
+    const ok = await provider.createOrder(pair, OrderSide.BUY, qty, price, undefined, undefined, 'Limit')
+    if (!ok) {
+      showToast('error', provider.lastError || 'Не удалось выставить Buy-ордер на Bybit')
+      return
+    }
+
+    closeQuickBuy()
+    showToast('success', `Buy Limit @ ${formatPrice(price)} (${formatQty(qty)} ${baseCoin.value}) выставлен`)
+    schedulePostExecutionRefresh()
+  } finally {
+    submittingBuy.value = false
+  }
+}
+
+const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
+  const pair = activePair.value
+  if (levels.length === 0) return
+
+  submittingBuy.value = true
+  let placed = 0
+  let lastErr = ''
+
+  try {
+    for (const level of levels) {
+      const ok = await provider.createOrder(pair, OrderSide.BUY, level.qty, level.price, undefined, undefined, 'Limit')
+      if (ok) {
+        placed += 1
+      } else {
+        lastErr = provider.lastError || 'ошибка Bybit'
+      }
+    }
+
+    closeQuickBuy()
+    if (placed === levels.length) {
+      showToast('success', `Сетка из ${placed} Buy-ордеров выставлена на Bybit`)
+    } else if (placed > 0) {
+      showToast('error', `Выставлено ${placed}/${levels.length} ордеров (${lastErr})`)
+    } else {
+      showToast('error', `Сетка не выставлена: ${lastErr}`)
+    }
+    schedulePostExecutionRefresh()
+  } finally {
+    submittingBuy.value = false
+  }
+}
+
+const handleEditOrder = async ({
+  orderId,
+  newPrice,
+  qty,
+  side,
+}: {
+  orderId: string
+  newPrice: number
+  qty: number
+  side: OrderSide
+}) => {
+  const ok = await provider.editOrder(activePair.value, orderId, newPrice, qty, side)
+  if (!ok) {
+    showToast('error', provider.lastError || 'Не удалось перенести ордер на Bybit')
+    return
+  }
+
+  const existing = ordersStore.activeOrders.find(o => o.id === orderId)
+  if (existing) {
+    ordersStore.upsertOrder({ ...existing, price: newPrice })
+  }
+  showToast('success', `${side === OrderSide.BUY ? 'Buy' : 'Sell'} ордер перенесён на ${formatPrice(newPrice)}`)
+  schedulePostExecutionRefresh()
+}
+
+const handleCancelOrder = async (orderId: string) => {
+  const cancelledOrder = ordersStore.activeOrders.find(order => order.id === orderId)
+  cancellingOrderId.value = orderId
+  try {
+    const ok = await provider.cancelOrder(activePair.value, orderId)
+    if (!ok) {
+      showToast('error', provider.lastError || 'Не удалось отменить ордер')
+      return
+    }
+    ordersStore.removeOrder(orderId)
+
+    if (cancelledOrder?.type === OrderSide.SELL) {
+      const rules = ladderStore.getAutoSellRules(activePair.value)
+      for (const [blockId, rule] of Object.entries(rules)) {
+        if (rule.mode === 'limit' && Math.abs(rule.targetPrice - cancelledOrder.price) / Math.max(rule.targetPrice, 1e-8) <= 0.015) {
+          ladderStore.removeAutoSellRule(activePair.value, blockId)
+        }
+      }
+    }
+
+    showToast('success', 'Ордер отменён')
+    schedulePostExecutionRefresh()
+  } finally {
+    cancellingOrderId.value = ''
+  }
+}
+
+watch(orderUpdates, (updates) => {
+  if (!updates || updates.length === 0) return
+  let shouldRefresh = false
+  for (const update of updates) {
+    if (update.orderStatus === 'Filled') {
+      const sideLabel = update.side === 'Buy' ? 'Покупка исполнена' : 'Продажа исполнена'
+      const text = `${update.symbol}: ${update.qty} @ ${update.avgPrice || update.price}`
+      showToast('success', `${sideLabel} · ${text}`)
+      notifyTradeEvent(`Bybit: ${sideLabel}`, text, 'success')
+    }
+    if (['Filled', 'PartiallyFilled', 'Cancelled', 'Rejected', 'Deactivated'].includes(update.orderStatus)) {
+      shouldRefresh = true
+    }
+  }
+  if (shouldRefresh) {
     schedulePostExecutionRefresh()
   }
+}, { flush: 'sync' })
+
+watch(balanceUpdates, (updates) => {
+  if (!updates || updates.length === 0) return
+  for (const update of updates) {
+    if (update.coin === baseCoin.value) baseBalance.value = update.walletBalance
+    if (update.coin === 'USDT') usdtBalance.value = update.walletBalance
+  }
+}, { flush: 'sync' })
+
+watch(() => market.activePair, () => {
+  closeQuickBuy()
+  refreshData({ blocking: true })
 })
 
-// Listen for WS order updates to refresh stats
-watch(orderUpdate, (update) => {
-  if (update) {
-    refreshStats()
-    if (isExecutionStatus(update.orderStatus)) {
-      schedulePostExecutionRefresh()
+const startTriggerPolling = () => {
+  if (triggerPollTimer) clearInterval(triggerPollTimer)
+  triggerPollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
+    void fetchServerTriggers()
+  }, 5_000)
+}
+
+const handleVisibilityChange = () => {
+  if (typeof document !== 'undefined' && !document.hidden && auth.isAuthenticated) {
+    void fetchServerTriggers()
+  }
+}
+
+watch(
+  () => auth.isAuthenticated,
+  (isAuthed) => {
+    if (isAuthed) {
+      refreshData({ blocking: true })
+      startTriggerPolling()
+    } else if (triggerPollTimer) {
+      clearInterval(triggerPollTimer)
+      triggerPollTimer = undefined
     }
   }
-})
+)
 
-watch([() => market.activePair, activeTimeFilter], refreshData)
+const handleKeyDown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape') {
+    if (showQuickBuy.value) {
+      closeQuickBuy()
+      return
+    }
+    ladderCanvasRef.value?.handleEscape()
+    return
+  }
+
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  const target = event.target as HTMLElement | null
+  if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
+    return
+  }
+
+  if (activeView.value !== 'ladder') return
+
+  if (event.code === 'KeyB') {
+    event.preventDefault()
+    openQuickBuyAt(livePrice.value)
+  } else if (event.code === 'KeyC' || event.code === 'Digit0') {
+    event.preventDefault()
+    ladderCanvasRef.value?.resetViewport()
+  } else if (event.code === 'Equal' || event.code === 'NumpadAdd') {
+    event.preventDefault()
+    ladderCanvasRef.value?.zoomIn()
+  } else if (event.code === 'Minus' || event.code === 'NumpadSubtract') {
+    event.preventDefault()
+    ladderCanvasRef.value?.zoomOut()
+  }
+}
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('keydown', handleKeyDown)
   await provider.init()
   market.fetchAvailablePairs()
-  if (auth.isAuthenticated) refreshData()
+  if (auth.isAuthenticated) {
+    refreshData({ blocking: true })
+    startTriggerPolling()
+  }
 })
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('keydown', handleKeyDown)
   if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
+  if (triggerPollTimer) clearInterval(triggerPollTimer)
+  for (const timer of notificationTimers.values()) clearTimeout(timer)
+  notificationTimers.clear()
   provider.destroy()
 })
 </script>
+
+<style scoped>
+.terminal-page {
+  min-height: 0;
+}
+
+.terminal-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 40;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.conn-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+.conn-status-dot.is-online {
+  background: var(--color-brand-green);
+  box-shadow: 0 0 6px rgba(32, 178, 108, 0.7);
+}
+
+.conn-status-dot.is-reconnecting {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+}
+
+.conn-status-dot.is-offline {
+  background: var(--color-brand-red);
+  box-shadow: 0 0 6px rgba(246, 70, 93, 0.75);
+}
+
+.live-header-price {
+  min-width: 64px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.day-filters {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-surface);
+  overflow: hidden;
+}
+
+.day-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.day-btn:hover {
+  color: var(--color-text-primary);
+}
+
+.day-btn.is-active {
+  background: var(--color-bg-base);
+  color: var(--color-text-primary);
+}
+
+.mini-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-dim);
+  white-space: nowrap;
+}
+
+.mini-summary .sep {
+  opacity: 0.4;
+}
+
+.older-blocks-pill {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.older-blocks-pill:hover {
+  background: rgba(59, 130, 246, 0.25);
+}
+
+.summary-pnl {
+  min-width: 52px;
+  text-align: right;
+  font-weight: 700;
+}
+
+.terminal-stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.toast-stack {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.toast-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-weight: 600;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+}
+
+.toast-msg {
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.toast-card.is-success {
+  border: 1px solid rgba(32, 178, 108, 0.48);
+  background: rgba(14, 29, 22, 0.94);
+  color: #6ee7b7;
+}
+
+.toast-card.is-error {
+  border: 1px solid rgba(246, 70, 93, 0.52);
+  background: rgba(34, 15, 20, 0.94);
+  color: #fda4af;
+}
+
+.toast-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.toast-close:hover {
+  opacity: 1;
+}
+
+.quick-buy-overlay {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 65;
+}
+
+.toast-pop-enter-active,
+.toast-pop-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.toast-pop-enter-from,
+.toast-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+.sheet-pop-enter-active,
+.sheet-pop-leave-active {
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.sheet-pop-enter-from,
+.sheet-pop-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+</style>

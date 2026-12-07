@@ -1,125 +1,114 @@
-import type { AIAnalysisResponse, ITradingProvider, MarketCandle, StatData, OrderData, TradeData } from '~/types';
-import type { OrderSide, TimeFilter } from '~/utils/constants';
-import { useAuthStore } from '~/stores/auth';
-import { MARKET_CANDLE_INTERVAL } from '~/utils/analysisConfig';
+import type { ITradingProvider, OrderData, TradeData } from '~/types'
+import type { OrderSide, TimeFilter } from '~/utils/constants'
+import { useAuthStore } from '~/stores/auth'
+import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
 
 export class BybitProvider implements ITradingProvider {
-    async init(): Promise<void> {
-        console.log('[BybitProvider] Initialized (Secure Proxy Mode)');
+  lastError = ''
+
+  async init(): Promise<void> {}
+
+  destroy(): void {}
+
+  private get headers() {
+    const auth = useAuthStore()
+    return {
+      Authorization: `Bearer ${auth.token}`,
+    }
+  }
+
+  private handleMutationError(error: unknown, fallback: string) {
+    if (isHttpStatusCode(error, 401)) {
+      useAuthStore().logout()
+    }
+    this.lastError = getStatusMessage(error, fallback)
+    console.error(error)
+  }
+
+  async getOrders(pair: string): Promise<OrderData[]> {
+    const symbol = encodeURIComponent(pair.replace('/', ''))
+    return await useApiFetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers })
+  }
+
+  async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean> {
+    const bybitSymbol = symbol.replace('/', '')
+    this.lastError = ''
+    try {
+      await useApiFetch('/api/bybit/edit-order', {
+        method: 'POST',
+        headers: this.headers,
+        body: { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol, side },
+      })
+      return true
+    } catch (e) {
+      this.handleMutationError(e, 'Не удалось изменить ордер')
+      return false
+    }
+  }
+
+  async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
+    const bybitSymbol = symbol.replace('/', '')
+    this.lastError = ''
+    try {
+      await useApiFetch('/api/bybit/cancel-order', {
+        method: 'POST',
+        headers: this.headers,
+        body: { orderId, symbol: bybitSymbol },
+      })
+      return true
+    } catch (e) {
+      this.handleMutationError(e, 'Не удалось отменить ордер')
+      return false
+    }
+  }
+
+  async getBalance(asset: string): Promise<number> {
+    return await useApiFetch<number>(`/api/bybit/balance?coin=${encodeURIComponent(asset)}`, { headers: this.headers })
+  }
+
+  async getTradeHistory(pair: string, timeFilter: TimeFilter, force = false): Promise<TradeData[]> {
+    const symbol = encodeURIComponent(pair.replace('/', ''))
+    const filter = encodeURIComponent(timeFilter)
+    const forceParam = force ? '&force=true' : ''
+    return await useApiFetch<TradeData[]>(
+      `/api/bybit/history?symbol=${symbol}&timeFilter=${filter}${forceParam}`,
+      { headers: this.headers }
+    )
+  }
+
+  async createOrder(
+    symbol: string,
+    side: OrderSide,
+    qty: number,
+    price: number,
+    takeProfit?: number,
+    stopLoss?: number,
+    orderType: 'Limit' | 'Market' = 'Limit',
+    orderLinkId?: string
+  ): Promise<boolean> {
+    const bybitSymbol = symbol.replace('/', '')
+    const body = {
+      symbol: bybitSymbol,
+      side,
+      orderType,
+      qty,
+      price,
+      takeProfit,
+      stopLoss,
+      orderLinkId,
     }
 
-    destroy(): void {
-        console.log('[BybitProvider] Destroyed');
+    this.lastError = ''
+    try {
+      await useApiFetch('/api/bybit/create-order', {
+        method: 'POST',
+        headers: this.headers,
+        body,
+      })
+      return true
+    } catch (e) {
+      this.handleMutationError(e, 'Bybit отклонил ордер')
+      return false
     }
-
-    private get headers() {
-        const auth = useAuthStore();
-        return {
-            Authorization: `Bearer ${auth.token}`
-        };
-    }
-
-    async getStats(pair: string, timeFilter: TimeFilter): Promise<StatData[]> {
-        const symbol = pair.replace('/', '');
-        return await useApiFetch<StatData[]>(`/api/bybit/stats?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
-    }
-
-    async getOrders(pair: string): Promise<OrderData[]> {
-        const symbol = pair.replace('/', '');
-        return await useApiFetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers });
-    }
-
-    async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean> {
-        const bybitSymbol = symbol.replace('/', '');
-        try {
-            await useApiFetch('/api/bybit/edit-order', {
-                method: 'POST',
-                headers: this.headers,
-                body: { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol, side }
-            });
-            return true;
-        } catch (e) {
-            console.error(e);
-            return false;
-        }
-    }
-
-    async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
-        const bybitSymbol = symbol.replace('/', '');
-        try {
-            await useApiFetch('/api/bybit/cancel-order', {
-                method: 'POST',
-                headers: this.headers,
-                body: { orderId, symbol: bybitSymbol }
-            });
-            return true;
-        } catch (e) {
-            console.error(e);
-            return false;
-        }
-    }
-
-    async getBalance(asset: string): Promise<number> {
-        return await useApiFetch<number>(`/api/bybit/balance?coin=${asset}`, { headers: this.headers });
-    }
-
-    async getTradeHistory(pair: string, timeFilter: TimeFilter): Promise<TradeData[]> {
-        const symbol = pair.replace('/', '');
-        return await useApiFetch<TradeData[]>(`/api/bybit/history?symbol=${symbol}&timeFilter=${timeFilter}`, { headers: this.headers });
-    }
-
-    async getMarketCandles(pair: string, timeFilter: TimeFilter, interval: string = MARKET_CANDLE_INTERVAL): Promise<MarketCandle[]> {
-        const symbol = pair.replace('/', '');
-        return await useApiFetch<MarketCandle[]>(
-            `/api/bybit/klines?symbol=${symbol}&timeFilter=${timeFilter}&interval=${interval}`,
-            { headers: this.headers }
-        );
-    }
-
-    async cancelAllOrders(pair: string): Promise<boolean> {
-        const bybitSymbol = pair.replace('/', '');
-        try {
-            await useApiFetch('/api/bybit/cancel-all-orders', {
-                method: 'POST',
-                headers: this.headers,
-                body: { symbol: bybitSymbol }
-            });
-            return true;
-        } catch (e) {
-            console.error(e);
-            return false;
-        }
-    }
-
-    async createOrder(symbol: string, side: OrderSide, qty: number, price: number, takeProfit?: number, stopLoss?: number): Promise<boolean> {
-        const bybitSymbol = symbol.replace('/', '');
-        const body = {
-            symbol: bybitSymbol,
-            side,
-            qty,
-            price,
-            takeProfit,
-            stopLoss
-        };
-
-        try {
-            await useApiFetch('/api/bybit/create-order', {
-                method: 'POST',
-                headers: this.headers,
-                body
-            });
-            return true;
-        } catch (e) {
-            console.error(e);
-            return false;
-        }
-    }
-
-    async askAI(symbol: string, interval: string = MARKET_CANDLE_INTERVAL): Promise<AIAnalysisResponse> {
-        return await useApiFetch('/api/bot/analyze', {
-            method: 'POST',
-            headers: this.headers,
-            body: { symbol: symbol.replace('/', ''), interval }
-        });
-    }
+  }
 }

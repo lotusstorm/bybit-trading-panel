@@ -4,11 +4,11 @@
 
     <!-- Login Overlay -->
     <div
-v-if="!auth.isAuthenticated"
+      v-if="!auth.isAuthenticated"
       class="absolute inset-0 z-[100] bg-bg-base flex flex-col items-center justify-center p-8">
       <div class="w-full max-w-[280px] bg-bg-surface border border-border-subtle p-8 rounded-[12px] glass-border">
         <div class="flex flex-col items-center mb-6">
-          <div class="w-12 h-12 bg-brand-green rounded-full flex items-center justify-center mb-3">
+          <div class="w-12 h-12 bg-brand-green/15 border border-brand-green/35 rounded-full flex items-center justify-center mb-3">
             <LucideShieldCheck class="w-6 h-6 text-brand-green" />
           </div>
           <h2 class="text-lg font-bold">Terminal Login</h2>
@@ -16,13 +16,20 @@ v-if="!auth.isAuthenticated"
         </div>
 
         <input
-v-model="loginPassword" type="password" placeholder="Master Password" class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50"
-          @keyup.enter="handleLogin" >
+          v-model="loginPassword"
+          type="password"
+          autocomplete="current-password"
+          placeholder="Master Password"
+          :disabled="loggingIn"
+          class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50"
+          @keyup.enter="handleLogin">
 
         <button
-class="w-full bg-brand-green hover:bg-brand-green text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98]"
+          type="button"
+          :disabled="loggingIn || !loginPassword"
+          class="w-full bg-brand-green hover:brightness-110 disabled:opacity-50 text-white font-bold py-2.5 rounded-[8px] text-sm transition-all active:scale-[0.98] cursor-pointer"
           @click="handleLogin">
-          Unlock Terminal
+          {{ loggingIn ? 'Unlocking...' : 'Unlock Terminal' }}
         </button>
         <p v-if="loginError" class="mt-4 text-[11px] text-brand-red text-center font-medium">{{ loginError }}</p>
       </div>
@@ -42,17 +49,23 @@ import { getStatusMessage } from '~/utils/httpErrors'
 const auth = useAuthStore()
 const loginPassword = ref('')
 const loginError = ref('')
+const loggingIn = ref(false)
 
 const handleLogin = async () => {
+  if (loggingIn.value || !loginPassword.value) return
+  loggingIn.value = true
   try {
     const res = await useApiFetch<{ token: string }>('/api/auth/login', {
       method: 'POST',
       body: { password: loginPassword.value }
     })
+    loginPassword.value = ''
     auth.setToken(res.token)
     loginError.value = ''
   } catch (e) {
     loginError.value = getStatusMessage(e, 'Login failed')
+  } finally {
+    loggingIn.value = false
   }
 }
 </script>

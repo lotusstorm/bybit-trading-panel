@@ -1,5 +1,6 @@
 import type { ValidatedOrder } from '~/server/utils/orderValidation'
 import type { InstrumentRules } from '~/types'
+import { getStepDecimals } from '~/utils/numberFormat'
 
 type SpotInstrument = {
     symbol?: string
@@ -36,16 +37,8 @@ const readPositiveFilterNumber = (value: unknown, fallback = 0) => {
     return Number.isFinite(numberValue) && numberValue > 0 ? numberValue : fallback
 }
 
-const getStepDecimals = (step: string) => {
-    const normalized = step.trim()
-    if (!normalized.includes('.')) return 0
-
-    const decimals = normalized.split('.')[1]?.replace(/0+$/, '') ?? ''
-    return decimals.length
-}
-
 const formatByStep = (value: number, step: string) => {
-    const decimals = getStepDecimals(step)
+    const decimals = getStepDecimals(step, 0)
     const text = value.toFixed(decimals)
     return text.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '')
 }
@@ -105,10 +98,75 @@ export const mapSpotInstrumentRules = (item: SpotInstrument): PublicSpotInstrume
     }
 }
 
+const INSTRUMENT_RULES_TTL_MS = 10 * 60_000
+
+let allSpotRulesCache: {
+    fetchedAt: number
+    rules: PublicSpotInstrumentRules[]
+    bySymbol: Map<string, PublicSpotInstrumentRules>
+} | null = null
+let allSpotRulesInFlight: Promise<PublicSpotInstrumentRules[]> | null = null
+const singleRuleCache = new Map<string, { fetchedAt: number; rules: PublicSpotInstrumentRules }>()
+
+export const getAllSpotInstrumentRules = async (
+    client: ReturnType<typeof useBybitClient>,
+    quoteCoin = 'USDT'
+): Promise<PublicSpotInstrumentRules[]> => {
+    const now = Date.now()
+    if (allSpotRulesCache && now - allSpotRulesCache.fetchedAt < INSTRUMENT_RULES_TTL_MS) {
+        return allSpotRulesCache.rules.filter(item => item.quoteCoin === quoteCoin)
+    }
+    if (allSpotRulesInFlight) {
+        const all = await allSpotRulesInFlight
+        return all.filter(item => item.quoteCoin === quoteCoin)
+    }
+
+    allSpotRulesInFlight = (async () => {
+        try {
+            const response = await client.getInstrumentsInfo({ category: 'spot' })
+            if (response.retCode !== 0) {
+                throw createError({
+                    statusCode: 400,
+                    statusMessage: response.retMsg,
+                })
+            }
+
+            const rules = ((response.result?.list ?? []) as SpotInstrument[])
+                .map(mapSpotInstrumentRules)
+                .filter((item): item is PublicSpotInstrumentRules => Boolean(item))
+                .sort((a, b) => a.pair.localeCompare(b.pair))
+
+            const bySymbol = new Map<string, PublicSpotInstrumentRules>()
+            for (const rule of rules) bySymbol.set(rule.symbol, rule)
+
+            allSpotRulesCache = { fetchedAt: Date.now(), rules, bySymbol }
+            return rules
+        } finally {
+            allSpotRulesInFlight = null
+        }
+    })()
+
+    const all = await allSpotRulesInFlight
+    return all.filter(item => item.quoteCoin === quoteCoin)
+}
+
 export const getSpotInstrumentRules = async (client: ReturnType<typeof useBybitClient>, symbol: string) => {
+    const normalizedSymbol = symbol.trim().toUpperCase()
+    const now = Date.now()
+
+    if (allSpotRulesCache && now - allSpotRulesCache.fetchedAt < INSTRUMENT_RULES_TTL_MS) {
+        const hit = allSpotRulesCache.bySymbol.get(normalizedSymbol)
+        if (hit) return hit
+    }
+
+    const singleHit = singleRuleCache.get(normalizedSymbol)
+    if (singleHit && now - singleHit.fetchedAt < INSTRUMENT_RULES_TTL_MS) {
+        return singleHit.rules
+    }
+
     const response = await client.getInstrumentsInfo({
         category: 'spot',
-        symbol,
+        symbol: normalizedSymbol,
     })
 
     if (response.retCode !== 0) {
@@ -118,20 +176,24 @@ export const getSpotInstrumentRules = async (client: ReturnType<typeof useBybitC
         })
     }
 
-    const instrument = (response.result.list as SpotInstrument[]).find(item => item.symbol === symbol)
+    const instrument = ((response.result?.list ?? []) as SpotInstrument[]).find(item => item.symbol === normalizedSymbol)
     const rules = instrument ? mapSpotInstrumentRules(instrument) : null
 
     if (!rules) {
         throw createError({
             statusCode: 400,
-            statusMessage: `Symbol ${symbol} is not available for spot trading`,
+            statusMessage: `Symbol ${normalizedSymbol} is not available for spot trading`,
         })
     }
 
+    singleRuleCache.set(normalizedSymbol, { fetchedAt: Date.now(), rules })
     return rules
 }
 
-export const normalizeSpotLimitOrder = (order: ValidatedOrder, rules: SpotInstrumentRules): NormalizedSpotOrder => {
+export const normalizeSpotLimitOrder = (
+    order: Omit<ValidatedOrder, 'orderType'> & { orderType?: ValidatedOrder['orderType'] },
+    rules: SpotInstrumentRules
+): NormalizedSpotOrder => {
     const priceMode = order.side === 'Sell' ? 'ceil' : 'floor'
     const qty = roundToStep(order.qty, rules.qtyStep, 'floor')
     const price = roundToStep(order.price, rules.tickSize, priceMode)
@@ -160,9 +222,42 @@ export const normalizeSpotLimitOrder = (order: ValidatedOrder, rules: SpotInstru
     return {
         symbol: order.symbol,
         side: order.side,
+        orderType: 'Limit',
         qty: formatByStep(qty, rules.qtyStep),
         price: formatByStep(price, rules.tickSize),
         takeProfit: takeProfit === undefined ? undefined : formatByStep(takeProfit, rules.tickSize),
         stopLoss: stopLoss === undefined ? undefined : formatByStep(stopLoss, rules.tickSize),
+    }
+}
+
+export interface NormalizedSpotMarketOrder {
+    symbol: string
+    side: 'Buy' | 'Sell'
+    orderType: 'Market'
+    qty: string
+}
+
+export const normalizeSpotMarketOrder = (order: ValidatedOrder, rules: SpotInstrumentRules): NormalizedSpotMarketOrder => {
+    const qty = roundToStep(order.qty, rules.qtyStep, 'floor')
+
+    if (qty <= 0) {
+        throw createError({
+            statusCode: 400,
+            statusMessage: `qty is too small for Bybit step ${rules.qtyStep}`,
+        })
+    }
+
+    assertRange(qty, rules.minOrderQty, rules.maxOrderQty, 'qty')
+
+    if (order.price > 0) {
+        const estimatedAmount = qty * order.price
+        assertRange(estimatedAmount, rules.minOrderAmt, rules.maxOrderAmt, 'order amount')
+    }
+
+    return {
+        symbol: order.symbol,
+        side: order.side,
+        orderType: 'Market',
+        qty: formatByStep(qty, rules.qtyStep),
     }
 }

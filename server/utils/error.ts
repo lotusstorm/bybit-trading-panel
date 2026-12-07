@@ -17,9 +17,13 @@ export function getErrorStatusCode(error: unknown, fallback = 500) {
 }
 
 export function getErrorMessage(error: unknown, fallback: string) {
+    if (hasStringStatusMessage(error) && error.statusMessage) {
+        return error.statusMessage;
+    }
+
     if (error instanceof Error && error.message) {
         return error.message;
     }
 
-    return hasStringStatusMessage(error) ? error.statusMessage : fallback;
+    return fallback;
 }

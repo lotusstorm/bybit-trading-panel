@@ -3,58 +3,36 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "nuxt build",
-    "build:extension": "nuxt generate && node scripts/validate-extension-build.mjs",
-    "dev": "nuxt dev",
-    "lint": "eslint .",
-    "package:extension": "nuxt generate && node scripts/validate-extension-build.mjs && node scripts/package-extension.mjs",
-    "preview": "nuxt preview",
-    "postinstall": "nuxt prepare",
-    "test:logic": "node --experimental-transform-types --import ./tests/register-alias.mjs --test tests/*.test.mjs",
-    "typecheck": "nuxt typecheck",
-    "validate:extension": "node scripts/validate-extension-build.mjs"
+    "build": "bunx --bun nuxt build",
+    "build:extension": "bunx --bun nuxt generate && bun scripts/validate-extension-build.mjs",
+    "dev": "bunx --bun nuxt dev",
+    "lint": "bunx --bun eslint .",
+    "package:extension": "bunx --bun nuxt generate && bun scripts/validate-extension-build.mjs && bun scripts/package-extension.mjs",
+    "preview": "bunx --bun nuxt preview",
+    "postinstall": "bunx --bun nuxt prepare",
+    "test": "bun test",
+    "test:logic": "bun test tests/",
+    "typecheck": "bunx --bun nuxt typecheck",
+    "validate:extension": "bun scripts/validate-extension-build.mjs"
   },
   "dependencies": {
-    "@pinia/nuxt": "^0.11.3",
-    "@types/jsonwebtoken": "^9.0.9",
-    "@vueuse/core": "^12.7.0",
-    "@vueuse/nuxt": "^12.7.0",
-    "bybit-api": "^4.6.2",
-    "chart.js": "^4.5.1",
-    "jsonwebtoken": "^9.0.2",
-    "nuxt": "^4.4.6",
-    "nuxt-lucide-icons": "^2.0.0",
-    "pinia": "^3.0.4",
-    "technicalindicators": "^3.1.0",
-    "vue": "^3.5.34",
-    "vue-chartjs": "^5.3.3",
-    "vue-router": "^5.0.7"
+    "@pinia/nuxt": "^1.0.3",
+    "@vueuse/core": "^15.1.0",
+    "nuxt": "^4.7.1",
+    "nuxt-lucide-icons": "^2.1.0",
+    "pinia": "^4.1.0",
+    "vue": "^3.5.47"
   },
   "devDependencies": {
-    "@nuxt/eslint": "^1.15.2",
-    "@nuxt/image": "^2.0.0",
-    "@tailwindcss/vite": "^4.2.1",
-    "tailwindcss": "^4.2.1",
+    "@nuxt/eslint": "^1.17.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
-    "vue-tsc": "^3.3.1"
+    "vue-tsc": "^3.4.1"
   },
-  "pnpm": {
-    "overrides": {
-      "axios": "^1.16.1",
-      "brace-expansion@1.1.12": "1.1.14",
-      "brace-expansion@2.0.2": "2.1.0",
-      "brace-expansion@5.0.3": "5.0.6",
-      "defu": "^6.1.7",
-      "fast-uri": "^3.1.2",
-      "flatted": "^3.4.2",
-      "follow-redirects": "^1.16.0",
-      "lodash": "^4.18.1",
-      "@nuxt/devtools>ws": "8.20.1",
-      "picomatch@2.3.1": "2.3.2",
-      "picomatch@4.0.3": "4.0.4",
-      "serialize-javascript": "^7.0.5",
-      "tar": "^7.5.15",
-      "yaml": "^2.9.0"
-    }
+  "overrides": {
+    "minimatch": "^11.0.10",
+    "tar": "^8.0.2"
   }
 }

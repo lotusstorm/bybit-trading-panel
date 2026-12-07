@@ -1,0 +1,1343 @@
+<template>
+  <div
+    class="buy-block-root"
+    :class="{
+      'is-expanded': expanded,
+      'is-expand-up': expanded && expandUpward,
+      'is-selected': selected,
+      'is-drag-source': isDragSource,
+      'is-drop-target': isDropTarget,
+      'is-linked-hover': isLinkedHover,
+      'is-profit': isProfit,
+      'is-loss': !isProfit,
+    }"
+    :data-block-id="block.id"
+    @pointerdown.stop
+    @wheel.stop>
+    <!-- Collapsed compact rectangular block -->
+    <div
+      class="buy-block-bar"
+      :class="{ 'is-fully-ordered': isFullyOrdered }"
+      :title="blockTooltip"
+      @mouseenter="emit('hover-block', block.id)"
+      @mouseleave="emit('hover-block', null)"
+      @click="emit('toggle-expand', block.id)">
+      <!-- Visual in-bar fill showing volume already placed in orders / triggers -->
+      <div v-if="hasCoverage" class="coverage-bg-track" aria-hidden="true">
+        <div
+          v-if="limitCoveragePct > 0"
+          class="coverage-bg-limit"
+          :style="{ width: `${limitCoveragePct}%` }" />
+        <div
+          v-if="triggerCoveragePct > 0"
+          class="coverage-bg-trigger"
+          :style="{ width: `${triggerCoveragePct}%` }" />
+      </div>
+      <div v-if="hasCoverage" class="coverage-bottom-strip" aria-hidden="true">
+        <div
+          v-if="limitCoveragePct > 0"
+          class="coverage-strip-limit"
+          :style="{ width: `${limitCoveragePct}%` }" />
+        <div
+          v-if="triggerCoveragePct > 0"
+          class="coverage-strip-trigger"
+          :style="{ width: `${triggerCoveragePct}%` }" />
+      </div>
+
+      <button
+        type="button"
+        class="buy-block-grip"
+        title="Перетащи на другой блок для объединения"
+        @pointerdown.stop="emit('start-drag-merge', { blockId: block.id, event: $event })"
+        @click.stop>
+        <LucideGripVertical class="w-3 h-3" />
+      </button>
+
+      <button
+        type="button"
+        class="buy-block-check"
+        :class="{ 'is-checked': selected }"
+        title="Выбрать блок для объединения"
+        @click.stop="emit('toggle-select', block.id)">
+        <LucideCheck v-if="selected" class="w-2.5 h-2.5" />
+      </button>
+
+      <div class="buy-block-main">
+        <div class="buy-block-left">
+          <span class="buy-block-price">{{ formatPrice(block.entryPrice) }}</span>
+          <span v-if="block.isMerged" class="buy-block-pill buy-block-pill-merge" title="Объединённый блок (средняя цена)">
+            ×{{ block.mergedCount }}
+          </span>
+          <span class="buy-block-qty">{{ formatQty(block.qty) }} {{ baseCoin }}</span>
+        </div>
+
+        <div class="buy-block-right">
+          <span
+            v-if="coverageOrderBadge"
+            class="buy-block-pill buy-block-pill-ordered"
+            :class="{ 'is-full': isFullyOrdered }"
+            :title="coverageTooltip">
+            {{ coverageOrderBadge }}
+          </span>
+          <span
+            v-if="autoRule?.enabled && autoRule.mode !== 'limit'"
+            class="buy-block-pill"
+            :class="rulePillClass"
+            :title="rulePillTitle">
+            {{ rulePillLabel }}
+          </span>
+          <span class="buy-block-pnl" :class="isProfit ? 'text-brand-green' : 'text-brand-red'">
+            {{ formatSignedPercent(block.pnlPct, 1) }}
+          </span>
+          <LucideChevronDown class="w-3 h-3 text-text-dim transition-transform" :class="{ 'rotate-180': expanded }" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Expanded in-place panel -->
+    <div v-if="expanded" class="buy-block-drawer">
+      <div class="drawer-header">
+        <div class="drawer-metrics">
+          <span class="drawer-metric">
+            Вход: <strong>{{ formatPrice(block.entryPrice) }}</strong>
+          </span>
+          <span class="drawer-sep">·</span>
+          <span class="drawer-metric">
+            Сумма: <strong>${{ trimFixed(block.cost, 2) }}</strong>
+          </span>
+          <span class="drawer-sep">·</span>
+          <span class="drawer-metric" :class="isProfit ? 'text-brand-green' : 'text-brand-red'">
+            <strong>{{ formatSignedCurrency(block.pnlUsd) }}$</strong>
+          </span>
+        </div>
+
+        <div class="drawer-header-actions">
+          <button
+            v-if="block.isMerged"
+            type="button"
+            class="drawer-unmerge-btn"
+            title="Разъединить обратно на исходные покупки"
+            @click.stop="emit('unmerge', block.id)">
+            <LucideUngroup class="w-3 h-3" />
+            <span>Разъединить</span>
+          </button>
+          <button
+            type="button"
+            class="drawer-close-btn"
+            title="Свернуть"
+            @click.stop="emit('toggle-expand', block.id)">
+            <LucideX class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <!-- Order Coverage Breakdown (when part/all of this block is already placed in sell orders) -->
+      <div v-if="hasCoverage" class="coverage-drawer-box">
+        <div class="coverage-drawer-row">
+          <span class="coverage-drawer-text">
+            В ордерах: <strong>{{ formatQty(coverage?.totalCoveredQty ?? 0) }} {{ baseCoin }}</strong> ({{ Math.round(coverage?.coveredPct ?? 0) }}%)
+          </span>
+          <button
+            v-if="(coverage?.freeQty ?? 0) > 0"
+            type="button"
+            class="coverage-free-btn"
+            title="Подставить оставшийся свободный объём блока"
+            @click="applyFreeQty">
+            Свободно: {{ formatQty(coverage?.freeQty ?? 0) }}
+          </button>
+          <span v-else class="coverage-done-label">100% выставлено</span>
+        </div>
+        <div class="coverage-drawer-bar" aria-hidden="true">
+          <div v-if="limitCoveragePct > 0" class="coverage-strip-limit" :style="{ width: `${limitCoveragePct}%` }" />
+          <div v-if="triggerCoveragePct > 0" class="coverage-strip-trigger" :style="{ width: `${triggerCoveragePct}%` }" />
+        </div>
+      </div>
+
+      <!-- Volume slider + exact numeric input -->
+      <div class="drawer-section">
+        <div class="drawer-row-between">
+          <span class="drawer-label">Объём продажи ({{ Math.round(sellPct) }}%)</span>
+          <span class="drawer-hint">≈ ${{ trimFixed(estimatedMarketUsdt, 2) }}</span>
+        </div>
+
+        <div class="volume-controls">
+          <input
+            v-model.number="sellPct"
+            type="range"
+            min="1"
+            max="100"
+            step="1"
+            class="volume-slider"
+            @input="onSliderInput">
+          <div class="volume-input-wrap">
+            <input
+              v-model="sellQtyText"
+              type="number"
+              step="any"
+              min="0"
+              :max="block.qty"
+              class="volume-input"
+              @input="onQtyInput"
+              @blur="normalizeQtyInput">
+            <span class="volume-unit">{{ baseCoin }}</span>
+          </div>
+        </div>
+
+        <div class="quick-chips">
+          <button
+            v-for="pct in [25, 50, 75, 100]"
+            :key="pct"
+            type="button"
+            class="quick-chip"
+            :class="{ 'is-active': Math.round(sellPct) === pct }"
+            @click="applySellPercent(pct)">
+            {{ pct }}%
+          </button>
+        </div>
+
+        <p v-if="sellValidationWarning" class="validation-warn">
+          {{ sellValidationWarning }}
+        </p>
+      </div>
+
+      <!-- Instant Market Sell -->
+      <button
+        type="button"
+        class="market-sell-btn"
+        :disabled="busy || sellQty <= 0 || currentPrice <= 0 || Boolean(sellValidationBlocking)"
+        @click="handleMarketSell">
+        <LucideLoader2 v-if="busyAction === 'market'" class="w-3.5 h-3.5 animate-spin" />
+        <LucideZap v-else class="w-3.5 h-3.5" />
+        <span>Продать сейчас · {{ formatQty(sellQty) }} {{ baseCoin }}</span>
+      </button>
+
+      <!-- Auto-sell at +X% (Limit on Bybit / Server Auto 24/7 / Server Trailing 24/7) -->
+      <div class="drawer-section auto-section">
+        <div class="drawer-row-between">
+          <span class="drawer-label">Автопродажа</span>
+          <div class="mode-toggle">
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ 'is-active': autoMode === 'limit' }"
+              title="Реальный Limit Sell ордер на Bybit (работает на бирже)"
+              @click="autoMode = 'limit'">
+              Лимитка
+            </button>
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ 'is-active': autoMode === 'auto' }"
+              title="Серверный триггер 24/7: продаст по рынку при достижении +%"
+              @click="autoMode = 'auto'">
+              Авто
+            </button>
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ 'is-active': autoMode === 'trailing' }"
+              title="Серверный трейлинг 24/7: активируется на +X% и продаёт при откате -Y% от хая"
+              @click="autoMode = 'trailing'">
+              Трейлинг
+            </button>
+          </div>
+        </div>
+
+        <div class="profit-row">
+          <div class="profit-input-wrap">
+            <span class="profit-prefix">+</span>
+            <input
+              v-model.number="profitPct"
+              type="number"
+              min="0.1"
+              max="500"
+              step="0.5"
+              class="profit-input">
+            <span class="profit-suffix">%</span>
+          </div>
+
+          <div class="profit-chips">
+            <button
+              v-for="preset in [1, 2, 3, 5]"
+              :key="preset"
+              type="button"
+              class="quick-chip"
+              :class="{ 'is-active': Number(profitPct) === preset }"
+              @click="profitPct = preset">
+              +{{ preset }}%
+            </button>
+          </div>
+        </div>
+
+        <!-- Trail pullback % when Trailing mode selected -->
+        <div v-if="autoMode === 'trailing'" class="profit-row">
+          <div class="profit-input-wrap" title="Допустимый откат от максимума после активации">
+            <span class="profit-prefix">−</span>
+            <input
+              v-model.number="trailPct"
+              type="number"
+              min="0.2"
+              max="30"
+              step="0.5"
+              class="profit-input">
+            <span class="profit-suffix">%</span>
+          </div>
+
+          <div class="profit-chips">
+            <button
+              v-for="preset in [1, 1.5, 2, 3]"
+              :key="preset"
+              type="button"
+              class="quick-chip"
+              :class="{ 'is-active': Number(trailPct) === preset }"
+              @click="trailPct = preset">
+              −{{ preset }}%
+            </button>
+          </div>
+        </div>
+
+        <!-- Live armed trailing readout if active -->
+        <div v-if="autoRule?.enabled && autoRule.mode === 'trailing' && autoRule.armed" class="trail-armed-box">
+          <span>Трейлинг активен · Хай: <strong>{{ formatPrice(autoRule.highWater ?? 0) }}</strong></span>
+          <span>Стоп: <strong class="text-brand-green">{{ formatPrice(autoRule.trailStopPrice ?? 0) }}</strong></span>
+        </div>
+
+        <div class="target-preview">
+          <span>{{ autoMode === 'trailing' ? 'Активация:' : 'Цель:' }} <strong>{{ formatPrice(targetSellPrice) }}</strong></span>
+          <span class="text-brand-green">Профит: <strong>+${{ trimFixed(estimatedTargetProfitUsd, 2) }}</strong></span>
+        </div>
+
+        <div class="auto-actions">
+          <button
+            type="button"
+            class="auto-apply-btn"
+            :class="applyBtnClass"
+            :disabled="busy || sellQty <= 0 || profitPct <= 0 || isAutoTargetAlreadyReached || Boolean(sellValidationBlocking)"
+            @click="handleAutoSellApply">
+            <LucideLoader2 v-if="busyAction === 'auto'" class="w-3.5 h-3.5 animate-spin" />
+            <template v-else-if="autoMode === 'limit'">
+              <LucideArrowUpRight class="w-3.5 h-3.5" />
+              <span>Лимитка @ {{ formatPrice(targetSellPrice) }}</span>
+            </template>
+            <template v-else-if="autoMode === 'trailing'">
+              <LucideTrendingUp class="w-3.5 h-3.5" />
+              <span>Трейлинг @ {{ formatPrice(targetSellPrice) }} (−{{ trailPct }}%)</span>
+            </template>
+            <template v-else>
+              <LucideBellRing class="w-3.5 h-3.5" />
+              <span>{{ autoRule?.enabled && autoRule.mode === 'auto' ? 'Обновить авто @ ' : 'Включить авто @ ' }}{{ formatPrice(targetSellPrice) }}</span>
+            </template>
+          </button>
+
+          <button
+            v-if="autoRule?.enabled && (autoRule.mode === 'auto' || autoRule.mode === 'trailing')"
+            type="button"
+            class="auto-cancel-btn"
+            title="Отключить серверный триггер"
+            @click="emit('cancel-auto-rule', block.id)">
+            <LucideX class="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <p v-if="autoMode !== 'limit'" class="auto-note" :class="{ 'is-warn': isAutoTargetAlreadyReached }">
+          {{
+            isAutoTargetAlreadyReached
+              ? 'Цель ниже текущей цены — подними % выше текущего профита.'
+              : 'Работает на локальном сервере по всем парам, даже при закрытой панели.'
+          }}
+        </p>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import type { InstrumentRules } from '~/types'
+import {
+  formatAdaptivePrice,
+  formatAdaptiveQty,
+  formatSignedCurrency,
+  formatSignedPercent,
+  getStepDecimals,
+  trimFixed,
+} from '~/utils/numberFormat'
+import {
+  calculateAutoSellTargetPrice,
+  type AutoSellMode,
+  type BlockOrderCoverage,
+  type LadderAutoSellRule,
+  type LadderBuyBlock,
+} from '~/utils/priceLadderModel'
+
+const props = defineProps<{
+  block: LadderBuyBlock
+  baseCoin: string
+  currentPrice: number
+  availableBaseBalance?: number | null
+  coverage?: BlockOrderCoverage
+  instrumentRules?: InstrumentRules
+  expanded: boolean
+  expandUpward: boolean
+  selected: boolean
+  isDragSource?: boolean
+  isDropTarget?: boolean
+  isLinkedHover?: boolean
+  autoRule?: LadderAutoSellRule
+  busyAction?: '' | 'market' | 'auto'
+}>()
+
+const emit = defineEmits<{
+  'toggle-expand': [blockId: string]
+  'toggle-select': [blockId: string]
+  'hover-block': [blockId: string | null]
+  'start-drag-merge': [payload: { blockId: string; event: PointerEvent }]
+  'unmerge': [blockId: string]
+  'market-sell': [payload: { block: LadderBuyBlock; qty: number }]
+  'apply-auto-sell': [payload: {
+    block: LadderBuyBlock
+    mode: AutoSellMode
+    profitPct: number
+    trailPct?: number
+    qty: number
+    targetPrice: number
+  }]
+  'cancel-auto-rule': [blockId: string]
+}>()
+
+const sellPct = ref(100)
+const sellQty = ref(props.block.qty)
+const sellQtyText = ref('')
+const autoMode = ref<AutoSellMode>(props.autoRule?.mode ?? 'limit')
+const profitPct = ref(props.autoRule?.profitPct ?? 3)
+const trailPct = ref(props.autoRule?.trailPct || 1.5)
+
+const busy = computed(() => Boolean(props.busyAction))
+const isProfit = computed(() => props.block.pnlUsd >= 0)
+const qtyDecimals = computed(() => getStepDecimals(props.instrumentRules?.qtyStep, 4))
+
+const formatPrice = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
+const formatQty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
+
+const floorToStep = (value: number) => {
+  const step = Number(props.instrumentRules?.qtyStep ?? 0)
+  if (!Number.isFinite(step) || step <= 0) return value
+  const units = Math.floor(value / step + 1e-9)
+  return Number((units * step).toFixed(qtyDecimals.value))
+}
+
+const syncQtyText = (val: number) => {
+  sellQtyText.value = val > 0 ? trimFixed(val, Math.max(qtyDecimals.value, 4)) : '0'
+}
+
+const applySellPercent = (pct: number) => {
+  const clamped = Math.min(100, Math.max(1, pct))
+  sellPct.value = clamped
+  const raw = clamped >= 100 ? props.block.qty : props.block.qty * (clamped / 100)
+  const rounded = clamped >= 100 ? props.block.qty : Math.min(props.block.qty, floorToStep(raw) || raw)
+  sellQty.value = rounded
+  syncQtyText(rounded)
+}
+
+const applyFreeQty = () => {
+  const free = props.coverage?.freeQty ?? 0
+  if (free <= 0 || props.block.qty <= 0) return
+  const clamped = Math.min(props.block.qty, free)
+  sellQty.value = clamped
+  sellPct.value = Math.min(100, Math.max(1, (clamped / props.block.qty) * 100))
+  syncQtyText(clamped)
+}
+
+const hasCoverage = computed(() => (props.coverage?.totalCoveredQty ?? 0) > 1e-9)
+const limitCoveragePct = computed(() => props.coverage?.limitPct ?? 0)
+const triggerCoveragePct = computed(() => props.coverage?.triggerPct ?? 0)
+const isFullyOrdered = computed(() => (props.coverage?.coveredPct ?? 0) >= 99.5)
+
+const coverageOrderBadge = computed(() => {
+  const cov = props.coverage
+  if (!cov || cov.limitOrderQty <= 1e-9) return ''
+  const pct = Math.round(cov.limitPct)
+  return pct >= 99 ? 'орд 100%' : `орд ${pct}%`
+})
+
+const coverageTooltip = computed(() => {
+  const cov = props.coverage
+  if (!cov) return ''
+  const parts: string[] = []
+  if (cov.limitOrderQty > 1e-9) parts.push(`В лимитках Bybit: ${formatQty(cov.limitOrderQty)} ${props.baseCoin}`)
+  if (cov.triggerQty > 1e-9) parts.push(`В триггерах: ${formatQty(cov.triggerQty)} ${props.baseCoin}`)
+  parts.push(`Свободно: ${formatQty(cov.freeQty)} ${props.baseCoin}`)
+  return parts.join(' · ')
+})
+
+const blockTooltip = computed(() => {
+  const base = `Покупка @ ${formatPrice(props.block.entryPrice)} · ${formatQty(props.block.qty)} ${props.baseCoin}`
+  return hasCoverage.value ? `${base} · ${coverageTooltip.value}` : base
+})
+
+const onSliderInput = () => {
+  applySellPercent(sellPct.value)
+}
+
+const onQtyInput = () => {
+  const parsed = Number(sellQtyText.value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    sellQty.value = 0
+    sellPct.value = 0
+    return
+  }
+  const clamped = Math.min(props.block.qty, parsed)
+  sellQty.value = clamped
+  sellPct.value = props.block.qty > 0 ? Math.min(100, Math.max(0, (clamped / props.block.qty) * 100)) : 0
+}
+
+const normalizeQtyInput = () => {
+  const clamped = Math.min(props.block.qty, Math.max(0, sellQty.value))
+  sellQty.value = clamped
+  syncQtyText(clamped)
+}
+
+watch(
+  () => props.block.qty,
+  (nextQty) => {
+    const clamped = Math.min(nextQty, nextQty * (sellPct.value / 100))
+    sellQty.value = sellPct.value >= 100 ? nextQty : clamped
+    syncQtyText(sellQty.value)
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.autoRule,
+  (rule) => {
+    if (!rule) return
+    autoMode.value = rule.mode
+    profitPct.value = rule.profitPct
+    if (rule.trailPct && rule.trailPct > 0) trailPct.value = rule.trailPct
+  }
+)
+
+const estimatedMarketUsdt = computed(() => {
+  const price = props.currentPrice > 0 ? props.currentPrice : props.block.entryPrice
+  return sellQty.value * price
+})
+
+const targetSellPrice = computed(() => calculateAutoSellTargetPrice(props.block.entryPrice, Number(profitPct.value) || 0))
+
+const isAutoTargetAlreadyReached = computed(() => {
+  return autoMode.value === 'auto' && props.currentPrice > 0 && targetSellPrice.value <= props.currentPrice
+})
+
+const estimatedTargetProfitUsd = computed(() => {
+  return Math.max(0, (targetSellPrice.value - props.block.entryPrice) * sellQty.value)
+})
+
+const sellValidationBlocking = computed(() => {
+  const rules = props.instrumentRules
+  if (!rules || sellQty.value <= 0) return ''
+  if (rules.minOrderQty > 0 && sellQty.value < rules.minOrderQty) {
+    return `Ниже минимума Bybit: мин. ${formatQty(rules.minOrderQty)} ${props.baseCoin}`
+  }
+  if (rules.minOrderAmt > 0 && estimatedMarketUsdt.value > 0 && estimatedMarketUsdt.value < rules.minOrderAmt) {
+    return `Ниже минимума Bybit: мин. $${trimFixed(rules.minOrderAmt, 2)}`
+  }
+  return ''
+})
+
+const sellValidationWarning = computed(() => {
+  if (sellValidationBlocking.value) return sellValidationBlocking.value
+  if (
+    typeof props.availableBaseBalance === 'number'
+    && props.availableBaseBalance >= 0
+    && sellQty.value > props.availableBaseBalance + 1e-8
+  ) {
+    return `Внимание: свободный баланс ${formatQty(props.availableBaseBalance)} ${props.baseCoin}`
+  }
+  return ''
+})
+
+const rulePillLabel = computed(() => {
+  const rule = props.autoRule
+  if (!rule?.enabled) return ''
+  if (rule.mode === 'trailing') {
+    return rule.armed ? `TRL ★` : `TRL +${trimFixed(rule.profitPct, 1)}%`
+  }
+  return `${rule.mode === 'auto' ? 'AUTO' : 'LIM'} +${trimFixed(rule.profitPct, 1)}%`
+})
+
+const rulePillClass = computed(() => {
+  const rule = props.autoRule
+  if (!rule?.enabled) return ''
+  if (rule.mode === 'trailing') return rule.armed ? 'buy-block-pill-trail-armed' : 'buy-block-pill-trail'
+  return rule.mode === 'auto' ? 'buy-block-pill-auto' : 'buy-block-pill-limit'
+})
+
+const rulePillTitle = computed(() => {
+  const rule = props.autoRule
+  if (!rule?.enabled) return ''
+  if (rule.mode === 'trailing') {
+    return rule.armed
+      ? `Трейлинг активен: стоп @ ${formatPrice(rule.trailStopPrice ?? 0)}`
+      : `Трейлинг: активация +${rule.profitPct}%, откат −${rule.trailPct ?? 1.5}%`
+  }
+  return rule.mode === 'auto' ? 'Серверный авто-триггер 24/7' : 'Лимитка на Bybit'
+})
+
+const applyBtnClass = computed(() => {
+  if (autoMode.value === 'trailing') return 'is-trail-mode'
+  return autoMode.value === 'auto' ? 'is-auto-mode' : 'is-limit-mode'
+})
+
+watch(
+  () => props.expanded,
+  (isOpen) => {
+    if (!isOpen || props.autoRule?.enabled) return
+    if (props.block.pnlPct > 0) {
+      const safeDefault = Math.max(3, Math.ceil(props.block.pnlPct) + 1)
+      if (profitPct.value <= props.block.pnlPct) {
+        profitPct.value = safeDefault
+      }
+    }
+  }
+)
+
+const handleMarketSell = () => {
+  if (sellQty.value <= 0 || sellValidationBlocking.value) return
+  emit('market-sell', { block: props.block, qty: sellQty.value })
+}
+
+const handleAutoSellApply = () => {
+  const pct = Number(profitPct.value)
+  if (sellQty.value <= 0 || !Number.isFinite(pct) || pct <= 0 || isAutoTargetAlreadyReached.value || sellValidationBlocking.value) return
+  emit('apply-auto-sell', {
+    block: props.block,
+    mode: autoMode.value,
+    profitPct: pct,
+    trailPct: autoMode.value === 'trailing' ? Number(trailPct.value) || 1.5 : undefined,
+    qty: sellQty.value,
+    targetPrice: targetSellPrice.value,
+  })
+}
+</script>
+
+<style scoped>
+.buy-block-root {
+  position: relative;
+  width: 100%;
+  pointer-events: auto;
+}
+
+.buy-block-root.is-expanded {
+  z-index: 45;
+}
+
+.buy-block-root.is-drag-source {
+  opacity: 0.55;
+}
+
+.buy-block-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 5px 0 3px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left-width: 3px;
+  background: rgba(20, 23, 28, 0.96);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.buy-block-bar > :not(.coverage-bg-track):not(.coverage-bottom-strip) {
+  position: relative;
+  z-index: 2;
+}
+
+.buy-block-bar.is-fully-ordered {
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
+.coverage-bg-track {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  pointer-events: none;
+}
+
+.coverage-bg-limit {
+  height: 100%;
+  background: rgba(245, 158, 11, 0.13);
+  transition: width 220ms ease;
+}
+
+.coverage-bg-trigger {
+  height: 100%;
+  background: rgba(168, 85, 247, 0.14);
+  transition: width 220ms ease;
+}
+
+.coverage-bottom-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  height: 2px;
+  pointer-events: none;
+}
+
+.coverage-strip-limit {
+  height: 100%;
+  background: rgba(245, 158, 11, 0.85);
+  transition: width 220ms ease;
+}
+
+.coverage-strip-trigger {
+  height: 100%;
+  background: rgba(168, 85, 247, 0.85);
+  transition: width 220ms ease;
+}
+
+.buy-block-pill-ordered {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.buy-block-pill-ordered.is-full {
+  background: rgba(245, 158, 11, 0.28);
+  color: #fde68a;
+}
+
+.coverage-drawer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  background: rgba(245, 158, 11, 0.06);
+}
+
+.coverage-drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.coverage-drawer-text {
+  color: var(--color-text-dim);
+}
+
+.coverage-drawer-text strong {
+  color: #fcd34d;
+}
+
+.coverage-free-btn {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(32, 178, 108, 0.45);
+  background: rgba(32, 178, 108, 0.14);
+  color: var(--color-brand-green);
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.coverage-free-btn:hover {
+  background: rgba(32, 178, 108, 0.26);
+}
+
+.coverage-done-label {
+  font-size: 9px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.coverage-drawer-bar {
+  display: flex;
+  height: 4px;
+  width: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.buy-block-root.is-profit .buy-block-bar {
+  border-left-color: var(--color-brand-green);
+}
+
+.buy-block-root.is-loss .buy-block-bar {
+  border-left-color: var(--color-brand-red);
+}
+
+.buy-block-root.is-selected .buy-block-bar,
+.buy-block-root.is-drop-target .buy-block-bar {
+  border-color: var(--color-brand-blue);
+  background: rgba(59, 130, 246, 0.18);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.45);
+}
+
+.buy-block-root.is-linked-hover .buy-block-bar {
+  border-color: #fbbf24;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.35);
+}
+
+.buy-block-root.is-expanded .buy-block-bar {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: #1a1e24;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.buy-block-root.is-expand-up .buy-block-bar {
+  border-radius: 0 0 5px 5px;
+}
+
+.buy-block-bar:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: #1b1f26;
+}
+
+.buy-block-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 18px;
+  flex-shrink: 0;
+  color: rgba(255, 255, 255, 0.28);
+  cursor: grab;
+}
+
+.buy-block-grip:hover {
+  color: var(--color-brand-blue);
+}
+
+.buy-block-grip:active {
+  cursor: grabbing;
+}
+
+.buy-block-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.3);
+  color: #fff;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.buy-block-check:hover {
+  border-color: var(--color-brand-blue);
+}
+
+.buy-block-check.is-checked {
+  border-color: var(--color-brand-blue);
+  background: var(--color-brand-blue);
+}
+
+.buy-block-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.buy-block-left,
+.buy-block-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.buy-block-price {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.buy-block-qty {
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.buy-block-pnl {
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.buy-block-pill {
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.buy-block-pill-merge {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.buy-block-pill-auto {
+  background: rgba(59, 130, 246, 0.22);
+  color: #60a5fa;
+}
+
+.buy-block-pill-limit {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.buy-block-pill-trail {
+  background: rgba(168, 85, 247, 0.24);
+  color: #d8b4fe;
+}
+
+.buy-block-pill-trail-armed {
+  background: rgba(32, 178, 108, 0.28);
+  color: #6ee7b7;
+}
+
+.buy-block-drawer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  background: #14171c;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+}
+
+.buy-block-root.is-expand-up .buy-block-drawer {
+  top: auto;
+  bottom: 100%;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.drawer-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.drawer-metrics strong {
+  color: var(--color-text-primary);
+}
+
+.drawer-metrics .text-brand-green strong {
+  color: var(--color-brand-green);
+}
+
+.drawer-metrics .text-brand-red strong {
+  color: var(--color-brand-red);
+}
+
+.drawer-sep {
+  opacity: 0.4;
+}
+
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.drawer-unmerge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drawer-unmerge-btn:hover {
+  background: rgba(59, 130, 246, 0.25);
+}
+
+.drawer-close-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.drawer-close-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text-primary);
+}
+
+.drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auto-section {
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.drawer-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.drawer-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-text-dim);
+}
+
+.drawer-hint {
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.volume-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.volume-slider {
+  flex: 1 1 auto;
+  height: 4px;
+  accent-color: var(--color-brand-green);
+  cursor: pointer;
+}
+
+.volume-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: 102px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-hover);
+  background: var(--color-bg-base);
+}
+
+.volume-input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  text-align: right;
+}
+
+.volume-unit {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+}
+
+.quick-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.quick-chip {
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text-dim);
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.quick-chip:hover {
+  border-color: var(--color-border-hover);
+  color: var(--color-text-primary);
+}
+
+.quick-chip.is-active {
+  border-color: rgba(32, 178, 108, 0.55);
+  background: rgba(32, 178, 108, 0.16);
+  color: var(--color-brand-green);
+}
+
+.validation-warn {
+  margin: 0;
+  font-size: 9px;
+  font-weight: 600;
+  color: #fbbf24;
+}
+
+.market-sell-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--color-brand-red);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 140ms ease, opacity 140ms ease;
+}
+
+.market-sell-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.market-sell-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mode-toggle {
+  display: flex;
+  padding: 2px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-base);
+  gap: 2px;
+}
+
+.mode-btn {
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.mode-btn.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--color-text-primary);
+}
+
+.profit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.profit-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 72px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-hover);
+  background: var(--color-bg-base);
+}
+
+.profit-prefix,
+.profit-suffix {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+}
+
+.profit-input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+  text-align: center;
+}
+
+.profit-chips {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.trail-armed-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(32, 178, 108, 0.35);
+  background: rgba(32, 178, 108, 0.1);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-dim);
+}
+
+.trail-armed-box strong {
+  color: var(--color-text-primary);
+}
+
+.target-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-dim);
+}
+
+.target-preview strong {
+  color: var(--color-text-primary);
+}
+
+.target-preview .text-brand-green strong {
+  color: var(--color-brand-green);
+}
+
+.auto-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.auto-apply-btn {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 140ms ease, opacity 140ms ease;
+}
+
+.auto-apply-btn.is-limit-mode {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.auto-apply-btn.is-auto-mode {
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+.auto-apply-btn.is-trail-mode {
+  border: 1px solid rgba(168, 85, 247, 0.48);
+  background: rgba(168, 85, 247, 0.18);
+  color: #e9d5ff;
+}
+
+.auto-apply-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+
+.auto-apply-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.auto-cancel-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(246, 70, 93, 0.35);
+  background: rgba(246, 70, 93, 0.12);
+  color: var(--color-brand-red);
+  cursor: pointer;
+}
+
+.auto-note {
+  margin: 0;
+  font-size: 9px;
+  color: var(--color-text-muted);
+}
+
+.auto-note.is-warn {
+  color: #fbbf24;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+</style>

@@ -20,7 +20,7 @@ const indexPath = path.join(publicDir, 'index.html');
 const backgroundPath = path.join(publicDir, 'background.js');
 
 if (!existsSync(publicDir)) {
-  fail('Missing .output/public. Run `pnpm run build:extension` first.');
+  fail('Missing .output/public. Run `bun run build:extension` first.');
 }
 
 if (!existsFile(manifestPath)) fail('Missing manifest.json in .output/public.');

@@ -10,13 +10,43 @@ export const compactNumberFormatter = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 0,
 })
 
+const fixedNumberFormatters = new Map<number, Intl.NumberFormat>()
+
+export const formatFixedNumber = (value: number, decimals: number) => {
+  if (!Number.isFinite(value)) return '0'
+  const clamped = Math.max(0, Math.min(10, Math.floor(decimals)))
+  let formatter = fixedNumberFormatters.get(clamped)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: clamped,
+      maximumFractionDigits: clamped,
+    })
+    fixedNumberFormatters.set(clamped, formatter)
+  }
+  return formatter.format(value)
+}
+
+const shortDateTimeFormatter = new Intl.DateTimeFormat('ru-RU', {
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
+export const formatShortDateTime = (timestamp: number) => {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return ''
+  return shortDateTimeFormatter.format(timestamp)
+}
+
 export const getStepDecimals = (step?: string, fallback = DEFAULT_DECIMALS) => {
-  const normalized = step?.trim()
+  const normalized = step?.trim().toLowerCase()
   if (!normalized) return fallback
 
-  if (normalized.toLowerCase().includes('e-')) {
-    const exponent = Number(normalized.toLowerCase().split('e-')[1])
-    return Number.isFinite(exponent) ? exponent : fallback
+  const expMatch = normalized.match(/^(\d+(?:\.(\d+))?)e([+-]?\d+)$/)
+  if (expMatch) {
+    const fracLen = expMatch[2]?.replace(/0+$/, '').length ?? 0
+    const exp = Number(expMatch[3])
+    return Number.isFinite(exp) ? Math.max(0, fracLen - exp) : fallback
   }
 
   const [, decimalPart = ''] = normalized.split('.')

@@ -1,0 +1,779 @@
+import { OrderSide } from '~/utils/constants'
+import {
+  MATCHING_QTY_EPSILON,
+  matchTradeHistory,
+  type TradeMatchingMethod,
+} from '~/utils/tradeMatchingEngine'
+
+export const LADDER_QTY_EPSILON = MATCHING_QTY_EPSILON
+
+export type AutoSellMode = 'limit' | 'auto' | 'trailing'
+
+export interface LadderTradeLike {
+  id: string
+  orderId?: string
+  orderLinkId?: string
+  type: string
+  price: number
+  qty: number
+  amount?: number
+  timestamp: number
+}
+
+export interface LadderOrderLike {
+  id: string
+  type: OrderSide | string
+  price: number
+  qty: number
+}
+
+export interface LadderOpenLot {
+  sourceOrderId: string
+  entryPrice: number
+  qty: number
+  timestamp: number
+}
+
+export interface LadderMergedGroup {
+  id: string
+  sourceOrderIds: string[]
+  createdAt: number
+}
+
+export interface LadderSellAttribution {
+  id: string
+  sourceOrderIds: string[]
+  qty: number
+  createdAt: number
+}
+
+export interface LadderAutoSellRule {
+  blockId: string
+  mode: AutoSellMode
+  profitPct: number
+  trailPct?: number
+  qty: number
+  targetPrice: number
+  armed?: boolean
+  highWater?: number
+  trailStopPrice?: number
+  status?: 'active' | 'triggered' | 'failed'
+  lastError?: string
+  enabled: boolean
+  createdAt: number
+}
+
+export interface GridBuyLevel {
+  index: number
+  price: number
+  qty: number
+  usdt: number
+}
+
+export interface BlockOrderCoverage {
+  blockId: string
+  limitOrderQty: number
+  triggerQty: number
+  totalCoveredQty: number
+  freeQty: number
+  limitPct: number
+  triggerPct: number
+  coveredPct: number
+  linkedOrderIds: string[]
+}
+
+/**
+ * Allocates active Bybit SELL limit orders and active server Auto/Trailing triggers
+ * across open buy blocks so each block visually shows how much of its volume is already
+ * covered by orders vs free.
+ */
+export const computeBlockOrderCoverage = ({
+  blocks,
+  orders,
+  autoSellRules = {},
+}: {
+  blocks: LadderBuyBlock[]
+  orders: LadderOrderLike[]
+  autoSellRules?: Record<string, LadderAutoSellRule>
+}): Record<string, BlockOrderCoverage> => {
+  const stateById = new Map<string, {
+    block: LadderBuyBlock
+    limitOrderQty: number
+    triggerQty: number
+    linkedOrderIds: Set<string>
+  }>()
+
+  for (const block of blocks) {
+    stateById.set(block.id, {
+      block,
+      limitOrderQty: 0,
+      triggerQty: 0,
+      linkedOrderIds: new Set<string>(),
+    })
+  }
+
+  const realSellOrders = orders
+    .filter(order => (order.type === OrderSide.SELL || order.type === 'SELL') && order.qty > LADDER_QTY_EPSILON && order.price > 0)
+    .map(order => ({ ...order, remainingQty: order.qty }))
+    .sort((a, b) => a.price - b.price)
+
+  // 1. Allocate active server Auto / Trailing triggers directly to their owning block
+  for (const block of blocks) {
+    const rule = autoSellRules[block.id]
+    if (!rule?.enabled || (rule.mode !== 'auto' && rule.mode !== 'trailing')) continue
+    const entry = stateById.get(block.id)!
+    const take = Math.min(block.qty, Math.max(0, rule.qty))
+    entry.triggerQty = take
+  }
+
+  const remainingCapacity = (blockId: string) => {
+    const entry = stateById.get(blockId)
+    if (!entry) return 0
+    return Math.max(0, entry.block.qty - entry.limitOrderQty - entry.triggerQty)
+  }
+
+  // 2. First match real SELL orders to blocks that have an explicit limit rule targeting that price
+  for (const sellOrder of realSellOrders) {
+    if (sellOrder.remainingQty <= LADDER_QTY_EPSILON) continue
+
+    let bestBlockId: string | null = null
+    let bestRelDiff = 0.015
+
+    for (const block of blocks) {
+      const rule = autoSellRules[block.id]
+      if (!rule?.enabled || rule.mode !== 'limit' || rule.targetPrice <= 0) continue
+      if (remainingCapacity(block.id) <= LADDER_QTY_EPSILON) continue
+
+      const relDiff = Math.abs(sellOrder.price - rule.targetPrice) / Math.max(rule.targetPrice, 1e-8)
+      if (relDiff <= bestRelDiff) {
+        bestRelDiff = relDiff
+        bestBlockId = block.id
+      }
+    }
+
+    if (bestBlockId) {
+      const entry = stateById.get(bestBlockId)!
+      const cap = remainingCapacity(bestBlockId)
+      const take = Math.min(sellOrder.remainingQty, cap)
+      if (take > LADDER_QTY_EPSILON) {
+        entry.limitOrderQty += take
+        entry.linkedOrderIds.add(sellOrder.id)
+        sellOrder.remainingQty -= take
+      }
+    }
+  }
+
+  // 3. Allocate remaining real SELL orders to uncovered blocks:
+  // prefer blocks below the sell order price (profitable sells), nearest entryPrice first
+  for (const sellOrder of realSellOrders) {
+    while (sellOrder.remainingQty > LADDER_QTY_EPSILON) {
+      const candidates = blocks.filter(block => remainingCapacity(block.id) > LADDER_QTY_EPSILON)
+      if (candidates.length === 0) break
+
+      const belowOrder = candidates.filter(block => block.entryPrice <= sellOrder.price + 1e-8)
+      const pool = belowOrder.length > 0 ? belowOrder : candidates
+
+      pool.sort((a, b) => {
+        const distA = Math.abs(sellOrder.price - a.entryPrice)
+        const distB = Math.abs(sellOrder.price - b.entryPrice)
+        return distA - distB
+      })
+
+      const chosen = pool[0]
+      if (!chosen) break
+
+      const entry = stateById.get(chosen.id)!
+      const cap = remainingCapacity(chosen.id)
+      const take = Math.min(sellOrder.remainingQty, cap)
+      if (take <= LADDER_QTY_EPSILON) break
+
+      entry.limitOrderQty += take
+      entry.linkedOrderIds.add(sellOrder.id)
+      sellOrder.remainingQty -= take
+    }
+  }
+
+  const result: Record<string, BlockOrderCoverage> = {}
+  for (const [blockId, entry] of stateById.entries()) {
+    const qty = entry.block.qty
+    const totalCoveredQty = Math.min(qty, entry.limitOrderQty + entry.triggerQty)
+    const freeQty = Math.max(0, qty - totalCoveredQty)
+    const limitPct = qty > LADDER_QTY_EPSILON ? Math.min(100, (entry.limitOrderQty / qty) * 100) : 0
+    const triggerPct = qty > LADDER_QTY_EPSILON ? Math.min(100 - limitPct, (entry.triggerQty / qty) * 100) : 0
+    const coveredPct = Math.min(100, limitPct + triggerPct)
+
+    result[blockId] = {
+      blockId,
+      limitOrderQty: entry.limitOrderQty,
+      triggerQty: entry.triggerQty,
+      totalCoveredQty,
+      freeQty,
+      limitPct,
+      triggerPct,
+      coveredPct,
+      linkedOrderIds: [...entry.linkedOrderIds],
+    }
+  }
+
+  return result
+}
+
+export interface OrderLinkEstimate {
+  orderId: string
+  avgEntryPrice: number
+  linkedBlockIds: string[]
+}
+
+/**
+ * Computes the weighted-average buy entry price and linked block IDs for each active SELL order
+ * using the block-to-order coverage map, enabling live expected PnL display and reverse hover highlight.
+ */
+export const computeOrderLinkEstimates = ({
+  blocks,
+  orders,
+  coverage,
+}: {
+  blocks: LadderBuyBlock[]
+  orders: LadderOrderLike[]
+  coverage: Record<string, BlockOrderCoverage>
+}): Record<string, OrderLinkEstimate> => {
+  const blockById = new Map(blocks.map(b => [b.id, b]))
+  const agg = new Map<string, { cost: number; weight: number; blockIds: Set<string> }>()
+
+  for (const [blockId, cov] of Object.entries(coverage)) {
+    const block = blockById.get(blockId)
+    if (!block || block.entryPrice <= 0 || cov.linkedOrderIds.length === 0) continue
+    const weight = Math.max(cov.limitOrderQty, LADDER_QTY_EPSILON) / cov.linkedOrderIds.length
+    for (const orderId of cov.linkedOrderIds) {
+      const existing = agg.get(orderId) ?? { cost: 0, weight: 0, blockIds: new Set<string>() }
+      existing.cost += block.entryPrice * weight
+      existing.weight += weight
+      existing.blockIds.add(blockId)
+      agg.set(orderId, existing)
+    }
+  }
+
+  const result: Record<string, OrderLinkEstimate> = {}
+  for (const order of orders) {
+    if (order.type !== OrderSide.SELL && order.type !== 'SELL') continue
+    const entry = agg.get(order.id)
+    if (!entry || entry.weight <= 0) continue
+    result[order.id] = {
+      orderId: order.id,
+      avgEntryPrice: entry.cost / entry.weight,
+      linkedBlockIds: [...entry.blockIds],
+    }
+  }
+
+  return result
+}
+
+export const computeSimulatedBreakEven = ({
+  currentOpenQty,
+  currentBreakEvenPrice,
+  plannedBuys,
+}: {
+  currentOpenQty: number
+  currentBreakEvenPrice: number
+  plannedBuys: Array<{ price: number; qty: number }>
+}): { nextBePrice: number; deltaPct: number; addedQty: number; addedUsdt: number } | null => {
+  let addedQty = 0
+  let addedUsdt = 0
+  for (const buy of plannedBuys) {
+    if (!Number.isFinite(buy.price) || buy.price <= 0 || !Number.isFinite(buy.qty) || buy.qty <= 0) continue
+    addedQty += buy.qty
+    addedUsdt += buy.price * buy.qty
+  }
+  if (addedQty <= LADDER_QTY_EPSILON || addedUsdt <= 0) return null
+
+  const safeOpenQty = Number.isFinite(currentOpenQty) && currentOpenQty > LADDER_QTY_EPSILON ? currentOpenQty : 0
+  const safeBe = Number.isFinite(currentBreakEvenPrice) && currentBreakEvenPrice > 0 ? currentBreakEvenPrice : 0
+  const currentCost = safeOpenQty * safeBe
+  const totalQty = safeOpenQty + addedQty
+  if (totalQty <= LADDER_QTY_EPSILON) return null
+
+  const nextBePrice = (currentCost + addedUsdt) / totalQty
+  const deltaPct = safeBe > 0 ? ((nextBePrice - safeBe) / safeBe) * 100 : 0
+
+  return {
+    nextBePrice,
+    deltaPct,
+    addedQty,
+    addedUsdt,
+  }
+}
+
+export const buildGridBuyOrders = ({
+  startPrice,
+  stepPct,
+  levels,
+  totalUsdt,
+}: {
+  startPrice: number
+  stepPct: number
+  levels: number
+  totalUsdt: number
+}): GridBuyLevel[] => {
+  if (!Number.isFinite(startPrice) || startPrice <= 0) return []
+  if (!Number.isFinite(totalUsdt) || totalUsdt <= 0) return []
+
+  const count = Math.max(1, Math.min(8, Math.floor(levels)))
+  const clampedStep = Math.max(0.1, Math.min(25, Number.isFinite(stepPct) ? stepPct : 2))
+  const usdtPerLevel = totalUsdt / count
+  const result: GridBuyLevel[] = []
+
+  for (let i = 0; i < count; i++) {
+    const factor = 1 - (clampedStep / 100) * i
+    if (factor <= 0.05) break
+    const price = startPrice * factor
+    const qty = usdtPerLevel / price
+    result.push({
+      index: i + 1,
+      price,
+      qty,
+      usdt: usdtPerLevel,
+    })
+  }
+
+  return result
+}
+
+export interface LadderBuyBlock {
+  id: string
+  sourceOrderIds: string[]
+  entryPrice: number
+  qty: number
+  cost: number
+  currentValue: number
+  pnlUsd: number
+  pnlPct: number
+  timestamp: number
+  isMerged: boolean
+  mergedCount: number
+  constituentLots: LadderOpenLot[]
+}
+
+export interface PriceViewport {
+  minPrice: number
+  maxPrice: number
+  span: number
+  centerPrice: number
+}
+
+export interface PriceTick {
+  price: number
+  yPct: number
+}
+
+export interface BlockLayoutPosition {
+  id: string
+  anchorY: number
+  displayY: number
+  nudged: boolean
+}
+
+export const calculateAutoSellTargetPrice = (entryPrice: number, profitPct: number) => {
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return 0
+  if (!Number.isFinite(profitPct) || profitPct <= 0) return entryPrice
+  return entryPrice * (1 + profitPct / 100)
+}
+
+/**
+ * Extracts open buy lots from trade history using the unified matching engine
+ * (Grid-Match by default, or LIFO / FIFO).
+ */
+export const getAttributedOpenBuyLots = (
+  trades: LadderTradeLike[],
+  attributions: LadderSellAttribution[] = [],
+  method: TradeMatchingMethod = 'grid'
+): LadderOpenLot[] => {
+  return matchTradeHistory({
+    trades,
+    method,
+    sellAttributions: attributions,
+  }).openLots
+}
+
+/**
+ * Builds price ladder blocks from full trade history, applying persisted user merge groups
+ * (moving merged blocks to their weighted average purchase price).
+ */
+export const buildPriceLadderBlocks = ({
+  trades,
+  currentPrice,
+  mergedGroups = [],
+  sellAttributions = [],
+  matchingMethod = 'grid',
+  prematchedOpenLots,
+}: {
+  trades: LadderTradeLike[]
+  currentPrice: number
+  mergedGroups?: LadderMergedGroup[]
+  sellAttributions?: LadderSellAttribution[]
+  matchingMethod?: TradeMatchingMethod
+  prematchedOpenLots?: LadderOpenLot[]
+}): LadderBuyBlock[] => {
+  const openLots = prematchedOpenLots ?? getAttributedOpenBuyLots(trades, sellAttributions, matchingMethod)
+  if (openLots.length === 0) return []
+
+  const lotById = new Map(openLots.map(lot => [lot.sourceOrderId, lot]))
+  const consumedLotIds = new Set<string>()
+  const blocks: LadderBuyBlock[] = []
+
+  const createBlock = (id: string, constituentLots: LadderOpenLot[], isMerged: boolean): LadderBuyBlock => {
+    const qty = constituentLots.reduce((sum, lot) => sum + lot.qty, 0)
+    const cost = constituentLots.reduce((sum, lot) => sum + lot.entryPrice * lot.qty, 0)
+    const entryPrice = qty > 0 ? cost / qty : 0
+    const effectivePrice = currentPrice > 0 ? currentPrice : entryPrice
+    const currentValue = effectivePrice * qty
+    const pnlUsd = (effectivePrice - entryPrice) * qty
+    const pnlPct = entryPrice > 0 ? ((effectivePrice - entryPrice) / entryPrice) * 100 : 0
+    const timestamp = constituentLots.reduce((minTs, lot) => Math.min(minTs, lot.timestamp), constituentLots[0]?.timestamp ?? 0)
+
+    return {
+      id,
+      sourceOrderIds: constituentLots.map(lot => lot.sourceOrderId),
+      entryPrice,
+      qty,
+      cost,
+      currentValue,
+      pnlUsd,
+      pnlPct,
+      timestamp,
+      isMerged,
+      mergedCount: constituentLots.length,
+      constituentLots,
+    }
+  }
+
+  for (const group of mergedGroups) {
+    const matchingLots: LadderOpenLot[] = []
+    for (const sourceOrderId of group.sourceOrderIds) {
+      if (consumedLotIds.has(sourceOrderId)) continue
+      const lot = lotById.get(sourceOrderId)
+      if (!lot) continue
+      matchingLots.push(lot)
+      consumedLotIds.add(sourceOrderId)
+    }
+
+    if (matchingLots.length >= 2) {
+      blocks.push(createBlock(group.id, matchingLots, true))
+    } else if (matchingLots.length === 1 && matchingLots[0]) {
+      // Single remaining open lot from a merged group falls back to normal block
+      blocks.push(createBlock(matchingLots[0].sourceOrderId, [matchingLots[0]], false))
+    }
+  }
+
+  for (const lot of openLots) {
+    if (consumedLotIds.has(lot.sourceOrderId)) continue
+    blocks.push(createBlock(lot.sourceOrderId, [lot], false))
+  }
+
+  // Highest price first (matches top-to-bottom price ladder)
+  return blocks.sort((a, b) => b.entryPrice - a.entryPrice)
+}
+
+/**
+ * Lightweight O(K) live-price update for already-matched blocks so WebSocket
+ * price ticks never re-run 180d trade matching or merge group assembly.
+ */
+export const applyLivePriceToBlocks = (blocks: LadderBuyBlock[], currentPrice: number): LadderBuyBlock[] => {
+  if (blocks.length === 0) return blocks
+  return blocks.map((block) => {
+    const effectivePrice = currentPrice > 0 ? currentPrice : block.entryPrice
+    const currentValue = effectivePrice * block.qty
+    const pnlUsd = (effectivePrice - block.entryPrice) * block.qty
+    const pnlPct = block.entryPrice > 0 ? ((effectivePrice - block.entryPrice) / block.entryPrice) * 100 : 0
+    return {
+      ...block,
+      currentValue,
+      pnlUsd,
+      pnlPct,
+    }
+  })
+}
+
+export const computeMergedPreview = (blocks: LadderBuyBlock[]) => {
+  const qty = blocks.reduce((sum, block) => sum + block.qty, 0)
+  const cost = blocks.reduce((sum, block) => sum + block.entryPrice * block.qty, 0)
+  const avgPrice = qty > 0 ? cost / qty : 0
+  return {
+    count: blocks.length,
+    qty,
+    cost,
+    avgPrice,
+  }
+}
+
+export interface PriceViewportAnchor {
+  baseCenter: number
+  baseSpan: number
+}
+
+export const createPriceViewportAnchor = ({
+  currentPrice,
+  blocks,
+  orders = [],
+}: {
+  currentPrice: number
+  blocks: Array<{ entryPrice: number }>
+  orders?: Array<{ price: number }>
+}): PriceViewportAnchor => {
+  const prices: number[] = []
+  if (currentPrice > 0) prices.push(currentPrice)
+  for (const block of blocks) {
+    if (block.entryPrice > 0) prices.push(block.entryPrice)
+  }
+  for (const order of orders) {
+    if (order.price > 0) prices.push(order.price)
+  }
+
+  const fallbackCenter = currentPrice > 0 ? currentPrice : (prices[0] ?? 100)
+  const dataMin = prices.length > 0 ? Math.min(...prices) : fallbackCenter * 0.92
+  const dataMax = prices.length > 0 ? Math.max(...prices) : fallbackCenter * 1.08
+
+  const minNaturalSpan = fallbackCenter * 0.14
+  const dataSpan = Math.max(dataMax - dataMin, 0)
+  const baseSpan = Math.max(dataSpan * 1.35, minNaturalSpan)
+  const baseCenter = prices.length > 1
+    ? (dataMax + dataMin) / 2
+    : fallbackCenter
+
+  return {
+    baseCenter,
+    baseSpan,
+  }
+}
+
+export const computePriceViewport = ({
+  currentPrice,
+  blocks,
+  orders = [],
+  autoSellTargets = [],
+  anchor,
+  zoom = 1,
+  panOffsetRatio = 0,
+}: {
+  currentPrice: number
+  blocks: Array<{ entryPrice: number }>
+  orders?: Array<{ price: number }>
+  autoSellTargets?: number[]
+  anchor?: PriceViewportAnchor | null
+  zoom?: number
+  panOffsetRatio?: number
+}): PriceViewport => {
+  const resolvedAnchor = anchor && anchor.baseSpan > 0 && anchor.baseCenter > 0
+    ? anchor
+    : createPriceViewportAnchor({
+        currentPrice,
+        blocks,
+        orders: [
+          ...orders,
+          ...autoSellTargets.filter(price => price > 0).map(price => ({ price })),
+        ],
+      })
+
+  const clampedZoom = Math.min(8, Math.max(0.2, zoom))
+  const span = resolvedAnchor.baseSpan / clampedZoom
+  const shiftedCenter = Math.max(span * 0.501, resolvedAnchor.baseCenter + panOffsetRatio * resolvedAnchor.baseSpan)
+  const minPrice = Math.max(0, shiftedCenter - span / 2)
+  const maxPrice = minPrice + span
+
+  return {
+    minPrice,
+    maxPrice,
+    span,
+    centerPrice: (minPrice + maxPrice) / 2,
+  }
+}
+
+export const priceToPercentY = (price: number, minPrice: number, maxPrice: number) => {
+  const span = maxPrice - minPrice
+  if (span <= 0) return 50
+  return ((maxPrice - price) / span) * 100
+}
+
+export const yRatioToPrice = (ratio: number, minPrice: number, maxPrice: number) => {
+  const clamped = Math.min(1, Math.max(0, ratio))
+  return maxPrice - clamped * (maxPrice - minPrice)
+}
+
+export const generateNicePriceTicks = (minPrice: number, maxPrice: number, targetCount = 10): PriceTick[] => {
+  const span = maxPrice - minPrice
+  if (!Number.isFinite(span) || span <= 0) return []
+
+  const roughStep = span / Math.max(2, targetCount)
+  const exponent = Math.floor(Math.log10(roughStep))
+  const magnitude = 10 ** exponent
+  const fraction = roughStep / magnitude
+
+  let niceFraction: number
+  if (fraction <= 1) niceFraction = 1
+  else if (fraction <= 2) niceFraction = 2
+  else if (fraction <= 2.5) niceFraction = 2.5
+  else if (fraction <= 5) niceFraction = 5
+  else niceFraction = 10
+
+  const step = niceFraction * magnitude
+  if (step <= 0) return []
+
+  const firstTick = Math.ceil(minPrice / step) * step
+  const ticks: PriceTick[] = []
+  const maxIterations = 40
+
+  for (let i = 0; i < maxIterations; i++) {
+    const price = Number((firstTick + i * step).toPrecision(12))
+    if (price > maxPrice + step * 1e-6) break
+    if (price < minPrice - step * 1e-6) continue
+
+    const yPct = priceToPercentY(price, minPrice, maxPrice)
+    if (yPct >= 1 && yPct <= 99) {
+      ticks.push({ price, yPct })
+    }
+  }
+
+  return ticks
+}
+
+/**
+ * Prevents collapsed buy blocks at nearly identical prices from overlapping completely
+ * while keeping every block anchored near its true price Y coordinate.
+ */
+export const computeBlockLayoutPositions = (
+  blocks: Array<{ id: string; entryPrice: number }>,
+  minPrice: number,
+  maxPrice: number,
+  canvasHeightPx: number,
+  minGapPx = 30
+): Record<string, BlockLayoutPosition> => {
+  if (blocks.length === 0 || canvasHeightPx <= 0) return {}
+
+  const items = blocks
+    .map((block) => {
+      const yPct = priceToPercentY(block.entryPrice, minPrice, maxPrice)
+      const anchorY = (yPct / 100) * canvasHeightPx
+      return { id: block.id, anchorY, displayY: anchorY }
+    })
+    .sort((a, b) => a.anchorY - b.anchorY)
+
+  // Push overlapping items downward gently
+  for (let i = 1; i < items.length; i++) {
+    const prev = items[i - 1]!
+    const curr = items[i]!
+    if (curr.displayY - prev.displayY < minGapPx) {
+      curr.displayY = prev.displayY + minGapPx
+    }
+  }
+
+  // Pull back up if bottom overflowed canvas while space exists above
+  const maxY = canvasHeightPx - 18
+  for (let i = items.length - 1; i >= 0; i--) {
+    const curr = items[i]!
+    if (curr.displayY > maxY) {
+      curr.displayY = maxY
+    }
+    if (i > 0) {
+      const prev = items[i - 1]!
+      if (curr.displayY - prev.displayY < minGapPx) {
+        prev.displayY = curr.displayY - minGapPx
+      }
+    }
+  }
+
+  return Object.fromEntries(
+    items.map(item => [
+      item.id,
+      {
+        id: item.id,
+        anchorY: item.anchorY,
+        displayY: item.displayY,
+        nudged: Math.abs(item.displayY - item.anchorY) > 2,
+      },
+    ])
+  )
+}
+
+export interface OrderDisplayMeta {
+  showChip: boolean
+  showAxis: boolean
+  chipOffsetY: number
+}
+
+/**
+ * Prevents dense open orders from stacking unreadable chips and axis pills on top of each other
+ * or peeking halfway out from behind Buy Block bars, while keeping every dashed price line exact.
+ */
+export const computeOrderDisplayMeta = ({
+  orders,
+  highlightedIds,
+  priorityOrderId = null,
+  blockYPositions = [],
+  minAxisGapPx = 15,
+  minChipGapPx = 20,
+  blockClearancePx = 22,
+}: {
+  orders: Array<{ id: string; yPx: number }>
+  highlightedIds: Set<string>
+  priorityOrderId?: string | null
+  blockYPositions?: number[]
+  minAxisGapPx?: number
+  minChipGapPx?: number
+  blockClearancePx?: number
+}): Record<string, OrderDisplayMeta> => {
+  const priorityOf = (id: string) => {
+    if (id === priorityOrderId) return 0
+    if (highlightedIds.has(id)) return 1
+    return 2
+  }
+
+  const ordered = [...orders].sort((a, b) => {
+    const pDiff = priorityOf(a.id) - priorityOf(b.id)
+    if (pDiff !== 0) return pDiff
+    return a.yPx - b.yPx
+  })
+
+  const placedAxisYs: number[] = []
+  const placedChipYs: number[] = []
+  const result: Record<string, OrderDisplayMeta> = {}
+
+  for (const item of ordered) {
+    const isPriority = item.id === priorityOrderId
+    const isHighlighted = highlightedIds.has(item.id)
+
+    if (isPriority) {
+      placedAxisYs.push(item.yPx)
+      placedChipYs.push(item.yPx)
+      result[item.id] = { showChip: true, showAxis: true, chipOffsetY: 0 }
+      continue
+    }
+
+    const axisBlocked = placedAxisYs.some(y => Math.abs(y - item.yPx) < minAxisGapPx)
+    const showAxis = !axisBlocked
+    if (showAxis) placedAxisYs.push(item.yPx)
+
+    if (isHighlighted) {
+      let targetY = item.yPx
+      let guard = 0
+      while (placedChipYs.some(y => Math.abs(y - targetY) < minChipGapPx) && guard < 8) {
+        targetY += minChipGapPx
+        guard += 1
+      }
+      placedChipYs.push(targetY)
+      result[item.id] = {
+        showChip: true,
+        showAxis,
+        chipOffsetY: targetY - item.yPx,
+      }
+      continue
+    }
+
+    const chipBlockedByOrder = placedChipYs.some(y => Math.abs(y - item.yPx) < minChipGapPx)
+    const chipBlockedByBlock = blockYPositions.some(y => Math.abs(y - item.yPx) < blockClearancePx)
+    const showChip = !chipBlockedByOrder && !chipBlockedByBlock
+    if (showChip) placedChipYs.push(item.yPx)
+
+    result[item.id] = { showChip, showAxis, chipOffsetY: 0 }
+  }
+
+  return result
+}

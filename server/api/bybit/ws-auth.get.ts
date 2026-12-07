@@ -1,5 +1,5 @@
+import crypto from 'node:crypto';
 import { checkAuth } from '~/server/utils/jwt';
-import crypto from 'crypto';
 
 export default defineEventHandler(async (event) => {
     checkAuth(event);

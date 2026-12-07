@@ -19,6 +19,12 @@ const parseAllowedOrigins = (value: unknown) => {
 export default defineEventHandler((event) => {
     if (!event.path.startsWith('/api/')) return;
 
+    // Prevent browser/proxy caching of sensitive trading/auth responses and harden headers
+    setResponseHeader(event, 'Cache-Control', 'no-store');
+    setResponseHeader(event, 'X-Content-Type-Options', 'nosniff');
+    setResponseHeader(event, 'X-Frame-Options', 'DENY');
+    setResponseHeader(event, 'Referrer-Policy', 'no-referrer');
+
     const origin = getRequestHeader(event, 'origin');
     const config = useRuntimeConfig();
     const allowedOrigins = parseAllowedOrigins(config.corsOrigins);
@@ -29,7 +35,7 @@ export default defineEventHandler((event) => {
         setResponseHeader(event, 'Vary', 'Origin');
         setResponseHeader(event, 'Access-Control-Allow-Credentials', 'false');
         setResponseHeader(event, 'Access-Control-Allow-Headers', 'Authorization, Content-Type');
-        setResponseHeader(event, 'Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        setResponseHeader(event, 'Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     }
 
     if (getMethod(event) === 'OPTIONS') {

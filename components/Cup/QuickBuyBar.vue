@@ -1,0 +1,573 @@
+<template>
+  <div class="quick-buy-bar" @pointerdown.stop @wheel.stop>
+    <div class="quick-buy-header">
+      <div class="quick-buy-title">
+        <div class="buy-mode-toggle">
+          <button
+            type="button"
+            class="buy-mode-btn"
+            :class="{ 'is-active': orderMode === 'single' }"
+            @click="orderMode = 'single'">
+            1 ордер
+          </button>
+          <button
+            type="button"
+            class="buy-mode-btn"
+            :class="{ 'is-active': orderMode === 'grid' }"
+            @click="orderMode = 'grid'">
+            Сетка
+          </button>
+        </div>
+      </div>
+
+      <div class="quick-buy-balance">
+        <span>USDT: <strong>${{ trimFixed(usdtBalance, 2) }}</strong></span>
+        <button type="button" class="quick-buy-close" title="Закрыть" @click="emit('close')">
+          <LucideX class="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Single Order Mode -->
+    <template v-if="orderMode === 'single'">
+      <div class="quick-buy-fields">
+        <label class="quick-field">
+          <span>Цена ({{ quoteCoin }})</span>
+          <input
+            v-model="priceText"
+            type="number"
+            step="any"
+            min="0"
+            placeholder="Цена">
+        </label>
+
+        <label class="quick-field">
+          <span class="field-mode-row">
+            <span>Сумма ({{ inputMode === 'usdt' ? quoteCoin : baseCoin }})</span>
+            <button type="button" class="field-mode-switch" @click="toggleInputMode">
+              ⇄ {{ inputMode === 'usdt' ? baseCoin : quoteCoin }}
+            </button>
+          </span>
+          <input
+            v-model="amountText"
+            type="number"
+            step="any"
+            min="0"
+            :placeholder="inputMode === 'usdt' ? 'USDT' : baseCoin">
+        </label>
+      </div>
+    </template>
+
+    <!-- Grid Buy Mode (Ladder of N Limit Buy Orders) -->
+    <template v-else>
+      <div class="quick-buy-grid-fields">
+        <label class="quick-field">
+          <span>Старт ({{ quoteCoin }})</span>
+          <input v-model="priceText" type="number" step="any" min="0">
+        </label>
+        <label class="quick-field">
+          <span>Шаг (−%)</span>
+          <input v-model.number="gridStepPct" type="number" step="0.5" min="0.2" max="20">
+        </label>
+        <label class="quick-field">
+          <span>Уровней</span>
+          <input v-model.number="gridLevelsCount" type="number" step="1" min="2" max="6">
+        </label>
+        <label class="quick-field">
+          <span>Всего USDT</span>
+          <input v-model="amountText" type="number" step="any" min="0">
+        </label>
+      </div>
+    </template>
+
+    <div class="quick-buy-presets">
+      <button
+        v-for="pct in [10, 25, 50, 100]"
+        :key="pct"
+        type="button"
+        class="preset-chip"
+        @click="applyBalancePercent(pct)">
+        {{ pct }}%
+      </button>
+    </div>
+
+    <p v-if="validationWarning" class="quick-buy-warn">{{ validationWarning }}</p>
+
+    <div v-if="simulatedBe" class="quick-buy-be-sim">
+      <span class="be-sim-label">Новый BE:</span>
+      <span v-if="currentBreakEvenPrice && currentBreakEvenPrice > 0" class="be-sim-old">
+        {{ formatPrice(currentBreakEvenPrice) }} →
+      </span>
+      <strong class="be-sim-new">{{ formatPrice(simulatedBe.nextBePrice) }}</strong>
+      <span
+        v-if="currentBreakEvenPrice && currentBreakEvenPrice > 0 && Math.abs(simulatedBe.deltaPct) >= 0.05"
+        class="be-sim-delta"
+        :class="simulatedBe.deltaPct <= 0 ? 'text-brand-green' : 'text-brand-red'">
+        ({{ formatSignedPercent(simulatedBe.deltaPct, 1) }})
+      </span>
+    </div>
+
+    <div class="quick-buy-footer">
+      <div class="quick-buy-summary">
+        <template v-if="orderMode === 'single'">
+          <span>≈ <strong>{{ formatQty(computedQty) }} {{ baseCoin }}</strong></span>
+          <span class="sep">·</span>
+          <span>${{ trimFixed(computedTotalUsdt, 2) }}</span>
+        </template>
+        <template v-else>
+          <span><strong>{{ gridLevels.length }}</strong> ордера по ~${{ trimFixed(gridPerOrderUsdt, 1) }}</span>
+          <span class="sep">·</span>
+          <span>{{ gridRangeLabel }}</span>
+        </template>
+      </div>
+
+      <button
+        type="button"
+        class="quick-buy-submit"
+        :disabled="busy || !canSubmit"
+        @click="submitBuy">
+        <LucideLoader2 v-if="busy" class="w-3.5 h-3.5 animate-spin" />
+        <span v-else>{{ orderMode === 'grid' ? `Сетка (${gridLevels.length})` : 'Поставить Buy' }}</span>
+      </button>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import type { InstrumentRules } from '~/types'
+import { formatAdaptivePrice, formatAdaptiveQty, formatSignedPercent, getStepDecimals, trimFixed } from '~/utils/numberFormat'
+import { buildGridBuyOrders, computeSimulatedBreakEven, type GridBuyLevel } from '~/utils/priceLadderModel'
+
+const props = defineProps<{
+  initialPrice: number
+  currentPrice: number
+  currentOpenQty?: number
+  currentBreakEvenPrice?: number
+  usdtBalance: number
+  baseCoin: string
+  quoteCoin: string
+  instrumentRules?: InstrumentRules
+  busy?: boolean
+}>()
+
+const emit = defineEmits<{
+  close: []
+  submit: [payload: { price: number; qty: number }]
+  'submit-grid': [levels: GridBuyLevel[]]
+  'preview-levels': [levels: GridBuyLevel[]]
+  'preview-be': [nextBePrice: number]
+}>()
+
+const orderMode = ref<'single' | 'grid'>('single')
+const inputMode = ref<'usdt' | 'coin'>('usdt')
+const priceText = ref('')
+const amountText = ref('25')
+const gridStepPct = ref(2)
+const gridLevelsCount = ref(3)
+
+const qtyDecimals = computed(() => getStepDecimals(props.instrumentRules?.qtyStep, 4))
+
+const formatPrice = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
+const formatQty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
+
+const syncInitialPrice = (price: number) => {
+  const effective = price > 0 ? price : props.currentPrice
+  if (effective > 0) {
+    priceText.value = formatAdaptivePrice(effective, props.instrumentRules?.tickSize)
+  }
+}
+
+watch(() => props.initialPrice, syncInitialPrice, { immediate: true })
+
+const computedPrice = computed(() => {
+  const parsed = Number(priceText.value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+})
+
+const computedUsdtBudget = computed(() => {
+  const amount = Number(amountText.value)
+  if (!Number.isFinite(amount) || amount <= 0) return 0
+  if (orderMode.value === 'grid' || inputMode.value === 'usdt') return amount
+  return amount * computedPrice.value
+})
+
+const computedQty = computed(() => {
+  const amount = Number(amountText.value)
+  if (!Number.isFinite(amount) || amount <= 0 || computedPrice.value <= 0) return 0
+  if (inputMode.value === 'coin' && orderMode.value === 'single') return amount
+  return amount / computedPrice.value
+})
+
+const computedTotalUsdt = computed(() => {
+  return orderMode.value === 'grid' ? computedUsdtBudget.value : computedPrice.value * computedQty.value
+})
+
+const gridLevels = computed<GridBuyLevel[]>(() => {
+  if (orderMode.value !== 'grid') return []
+  return buildGridBuyOrders({
+    startPrice: computedPrice.value,
+    stepPct: Number(gridStepPct.value) || 2,
+    levels: Number(gridLevelsCount.value) || 3,
+    totalUsdt: computedUsdtBudget.value,
+  })
+})
+
+const gridPerOrderUsdt = computed(() => {
+  return gridLevels.value.length > 0 ? computedUsdtBudget.value / gridLevels.value.length : 0
+})
+
+const gridRangeLabel = computed(() => {
+  if (gridLevels.value.length < 2) return ''
+  const first = gridLevels.value[0]!
+  const last = gridLevels.value[gridLevels.value.length - 1]!
+  return `${formatPrice(first.price)}→${formatPrice(last.price)}`
+})
+
+const validationWarning = computed(() => {
+  const minAmt = props.instrumentRules?.minOrderAmt ?? 0
+  if (minAmt > 0) {
+    if (orderMode.value === 'single' && computedTotalUsdt.value > 0 && computedTotalUsdt.value < minAmt) {
+      return `Мин. ордер Bybit: $${trimFixed(minAmt, 2)}`
+    }
+    if (orderMode.value === 'grid' && gridPerOrderUsdt.value > 0 && gridPerOrderUsdt.value < minAmt) {
+      return `Каждый ордер сетки ($${trimFixed(gridPerOrderUsdt.value, 2)}) ниже мин. $${trimFixed(minAmt, 2)}`
+    }
+  }
+  return ''
+})
+
+const canSubmit = computed(() => {
+  if (validationWarning.value) return false
+  if (orderMode.value === 'grid') return gridLevels.value.length >= 2
+  return computedPrice.value > 0 && computedQty.value > 0
+})
+
+const plannedBuys = computed(() => {
+  if (orderMode.value === 'grid') {
+    return gridLevels.value.map(l => ({ price: l.price, qty: l.qty }))
+  }
+  if (computedPrice.value > 0 && computedQty.value > 0) {
+    return [{ price: computedPrice.value, qty: computedQty.value }]
+  }
+  return []
+})
+
+const simulatedBe = computed(() => {
+  return computeSimulatedBreakEven({
+    currentOpenQty: props.currentOpenQty ?? 0,
+    currentBreakEvenPrice: props.currentBreakEvenPrice ?? 0,
+    plannedBuys: plannedBuys.value,
+  })
+})
+
+watch(
+  gridLevels,
+  (levels) => {
+    emit('preview-levels', levels)
+  },
+  { immediate: true }
+)
+
+watch(
+  simulatedBe,
+  (sim) => {
+    emit('preview-be', sim?.nextBePrice ?? 0)
+  },
+  { immediate: true }
+)
+
+onUnmounted(() => {
+  emit('preview-levels', [])
+  emit('preview-be', 0)
+})
+
+const toggleInputMode = () => {
+  if (inputMode.value === 'usdt') {
+    const qty = computedQty.value
+    inputMode.value = 'coin'
+    amountText.value = qty > 0 ? trimFixed(qty, Math.max(qtyDecimals.value, 4)) : ''
+  } else {
+    const usdt = computedTotalUsdt.value
+    inputMode.value = 'usdt'
+    amountText.value = usdt > 0 ? trimFixed(usdt, 2) : ''
+  }
+}
+
+const applyBalancePercent = (pct: number) => {
+  const usdt = Math.max(0, props.usdtBalance * (pct / 100))
+  if (orderMode.value === 'grid' || inputMode.value === 'usdt') {
+    amountText.value = trimFixed(usdt, 2)
+  } else if (computedPrice.value > 0) {
+    amountText.value = trimFixed(usdt / computedPrice.value, Math.max(qtyDecimals.value, 4))
+  }
+}
+
+const submitBuy = () => {
+  if (!canSubmit.value) return
+  if (orderMode.value === 'grid') {
+    emit('submit-grid', gridLevels.value)
+    return
+  }
+  emit('submit', {
+    price: computedPrice.value,
+    qty: computedQty.value,
+  })
+}
+</script>
+
+<style scoped>
+.quick-buy-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(32, 178, 108, 0.38);
+  background: rgba(19, 23, 27, 0.96);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+.quick-buy-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.quick-buy-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.buy-mode-toggle {
+  display: flex;
+  padding: 2px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-base);
+  gap: 2px;
+}
+
+.buy-mode-btn {
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.buy-mode-btn.is-active {
+  background: rgba(32, 178, 108, 0.22);
+  color: var(--color-brand-green);
+}
+
+.quick-buy-balance {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-buy-balance strong {
+  color: var(--color-text-primary);
+}
+
+.quick-buy-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.quick-buy-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text-primary);
+}
+
+.quick-buy-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.quick-buy-grid-fields {
+  display: grid;
+  grid-template-columns: 1.35fr 0.85fr 0.75fr 1.1fr;
+  gap: 5px;
+}
+
+.quick-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--color-text-dim);
+}
+
+.field-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.field-mode-switch {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-text-primary);
+  font-size: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.quick-field input {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-hover);
+  background: var(--color-bg-base);
+  color: var(--color-text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  min-width: 0;
+}
+
+.quick-field input:focus {
+  border-color: var(--color-brand-green);
+}
+
+.quick-buy-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.preset-chip {
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text-dim);
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.preset-chip:hover {
+  border-color: rgba(32, 178, 108, 0.5);
+  color: var(--color-brand-green);
+}
+
+.quick-buy-warn {
+  margin: 0;
+  font-size: 9px;
+  font-weight: 600;
+  color: #fbbf24;
+}
+
+.quick-buy-be-sim {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  background: rgba(8, 145, 178, 0.14);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.be-sim-label {
+  color: #67e8f9;
+  font-weight: 700;
+}
+
+.be-sim-old {
+  color: var(--color-text-dim);
+}
+
+.be-sim-new {
+  color: #ecfeff;
+  font-weight: 800;
+}
+
+.be-sim-delta {
+  font-weight: 700;
+}
+
+.quick-buy-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quick-buy-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-buy-summary strong {
+  color: var(--color-text-primary);
+}
+
+.sep {
+  opacity: 0.4;
+}
+
+.quick-buy-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: var(--color-brand-green);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.quick-buy-submit:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.quick-buy-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+</style>

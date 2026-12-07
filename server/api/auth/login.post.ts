@@ -6,12 +6,23 @@ const WINDOW_MS = 60 * 1000
 const MAX_ATTEMPTS = 5
 const attempts = new Map<string, { count: number, resetAt: number }>()
 
+const MAX_TRACKED_KEYS = 200
+
 const getClientKey = (event: H3Event) => {
-    return getRequestIP(event, { xForwardedFor: true }) || 'unknown'
+    // Do not trust spoofable X-Forwarded-For on a direct local server
+    return getRequestIP(event, { xForwardedFor: false }) || 'unknown'
+}
+
+const pruneExpiredAttempts = (now: number) => {
+    if (attempts.size <= MAX_TRACKED_KEYS) return
+    for (const [k, rec] of attempts.entries()) {
+        if (rec.resetAt <= now) attempts.delete(k)
+    }
 }
 
 const assertNotRateLimited = (key: string) => {
     const now = Date.now()
+    pruneExpiredAttempts(now)
     const record = attempts.get(key)
 
     if (!record || record.resetAt <= now) {
@@ -60,11 +71,11 @@ const getMasterPassword = () => {
 const constantTimeEqual = (candidate: unknown, expected: string) => {
     if (typeof candidate !== 'string') return false
 
-    const candidateBuffer = Buffer.from(candidate)
-    const expectedBuffer = Buffer.from(expected)
+    // Hash to fixed 32-byte digests so comparison never leaks password length
+    const candidateHash = crypto.createHash('sha256').update(candidate).digest()
+    const expectedHash = crypto.createHash('sha256').update(expected).digest()
 
-    if (candidateBuffer.length !== expectedBuffer.length) return false
-    return crypto.timingSafeEqual(candidateBuffer, expectedBuffer)
+    return crypto.timingSafeEqual(candidateHash, expectedHash)
 }
 
 export default defineEventHandler(async (event) => {
