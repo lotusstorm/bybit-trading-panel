@@ -13,7 +13,7 @@
     }"
     :data-block-id="block.id"
     @pointerdown.stop
-    @wheel.stop>
+    @wheel="expanded && $event.stopPropagation()">
     <!-- Collapsed compact rectangular block -->
     <div
       class="buy-block-bar"

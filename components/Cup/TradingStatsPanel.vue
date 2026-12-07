@@ -69,8 +69,8 @@
             <strong class="kpi-value text-text-primary">
               ${{ compactNumberFormatter.format(portfolioTotals.openCost) }}
             </strong>
-            <span class="kpi-sub text-text-dim">
-              USDT: ${{ compactNumberFormatter.format(usdtBalance) }}
+            <span class="kpi-sub text-text-dim" title="Свободный баланс USDT (без учёта средств в открытых ордерах)">
+              Свободно: ${{ compactNumberFormatter.format(usdtBalance) }}
             </span>
           </div>
         </div>

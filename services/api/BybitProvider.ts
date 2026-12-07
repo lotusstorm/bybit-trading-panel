@@ -62,8 +62,9 @@ export class BybitProvider implements ITradingProvider {
     }
   }
 
-  async getBalance(asset: string): Promise<number> {
-    return await useApiFetch<number>(`/api/bybit/balance?coin=${encodeURIComponent(asset)}`, { headers: this.headers })
+  async getBalance(asset: string, mode: 'wallet' | 'available' = 'wallet'): Promise<number> {
+    const modeQuery = mode === 'available' ? '&mode=available' : ''
+    return await useApiFetch<number>(`/api/bybit/balance?coin=${encodeURIComponent(asset)}${modeQuery}`, { headers: this.headers })
   }
 
   async getTradeHistory(pair: string, timeFilter: TimeFilter, force = false): Promise<TradeData[]> {

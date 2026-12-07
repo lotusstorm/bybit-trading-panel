@@ -21,7 +21,7 @@
       </div>
 
       <div class="quick-buy-balance">
-        <span>USDT: <strong>${{ trimFixed(usdtBalance, 2) }}</strong></span>
+        <span title="Свободный баланс USDT (без учёта средств в открытых ордерах)">Доступно: <strong>${{ trimFixed(usdtBalance, 2) }}</strong></span>
         <button type="button" class="quick-buy-close" title="Закрыть" @click="emit('close')">
           <LucideX class="w-3.5 h-3.5" />
         </button>
@@ -224,7 +224,7 @@ const gridRangeLabel = computed(() => {
   return `${formatPrice(first.price)}→${formatPrice(last.price)}`
 })
 
-const validationWarning = computed(() => {
+const blockingValidationWarning = computed(() => {
   const minAmt = props.instrumentRules?.minOrderAmt ?? 0
   if (minAmt > 0) {
     if (orderMode.value === 'single' && computedTotalUsdt.value > 0 && computedTotalUsdt.value < minAmt) {
@@ -237,8 +237,16 @@ const validationWarning = computed(() => {
   return ''
 })
 
+const validationWarning = computed(() => {
+  if (blockingValidationWarning.value) return blockingValidationWarning.value
+  if (props.usdtBalance > 0 && computedTotalUsdt.value > props.usdtBalance + 0.01) {
+    return `Недостаточно свободного USDT (доступно $${trimFixed(props.usdtBalance, 2)})`
+  }
+  return ''
+})
+
 const canSubmit = computed(() => {
-  if (validationWarning.value) return false
+  if (blockingValidationWarning.value) return false
   if (orderMode.value === 'grid') return gridLevels.value.length >= 2
   return computedPrice.value > 0 && computedQty.value > 0
 })

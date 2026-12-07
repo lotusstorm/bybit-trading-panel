@@ -75,6 +75,7 @@
       class="ladder-canvas"
       :class="{
         'is-dragging': isDragging || Boolean(draggingOrder) || Boolean(draggingTrigger) || Boolean(draggingMergeBlockId),
+        'is-axis-zooming': Boolean(draggingAxisZoom),
         'is-block-hovering': Boolean(hoveredBlockId),
       }"
       @wheel.prevent="onWheel"
@@ -101,8 +102,14 @@
       </div>
     </div>
 
-    <!-- Right price axis divider -->
+    <!-- Right price axis divider & TradingView-style vertical drag-to-zoom zone -->
     <div class="ladder-axis-divider" aria-hidden="true" />
+    <div
+      class="ladder-axis-zoom-zone"
+      title="Потяни вверх/вниз для масштаба шкалы · Двойной клик — сбросить"
+      @mouseenter="isHoveringAxis = true"
+      @mouseleave="isHoveringAxis = false"
+      @pointerdown.stop="startAxisZoom" />
 
     <!-- Overall Break-Even (BE) line on the price scale -->
     <div
@@ -149,7 +156,7 @@
 
     <!-- Hover crosshair + quick Buy-at-price hint -->
     <div
-      v-if="hoverPrice !== null && !hoveredBlockId && !hoveredOrderId && !hoveredAxisOrderId && !hoveredTriggerBlockId && !expandedBlockId && !showLayersMenu && !isDragging && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
+      v-if="hoverPrice !== null && !isHoveringAxis && !hoveredBlockId && !hoveredOrderId && !hoveredTriggerBlockId && !expandedBlockId && !showLayersMenu && !isDragging && !draggingAxisZoom && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
       class="ladder-crosshair"
       :style="{ top: `${hoverYPct}%` }">
       <div class="ladder-crosshair-line" />
@@ -215,8 +222,10 @@
         </div>
         <div
           class="ladder-auto-axis"
+          title="Потяни вверх/вниз для масштаба шкалы · Двойной клик — сбросить"
           @mouseenter="onTriggerHoverEnter(rule.blockId)"
-          @mouseleave="onTriggerHoverLeave(rule.blockId)">
+          @mouseleave="onTriggerHoverLeave(rule.blockId)"
+          @pointerdown.stop="startAxisZoom">
           {{ formatAxisPrice(getRuleDisplayPrice(rule)) }}
         </div>
       </div>
@@ -231,7 +240,7 @@
         order.type === OrderSide.BUY ? 'is-buy-order' : 'is-sell-order',
         draggingOrder?.order.id === order.id ? 'is-order-dragging' : '',
         highlightedOrderIdSet.has(order.id) ? 'is-order-highlighted' : '',
-        hoveredOrderId === order.id || hoveredAxisOrderId === order.id ? 'is-order-hovered' : '',
+        hoveredOrderId === order.id ? 'is-order-hovered' : '',
       ]"
       :style="{ top: `${getOrderDisplayYPct(order)}%` }"
       @pointerdown.stop>
@@ -241,8 +250,8 @@
         class="ladder-order-chip"
         :style="orderDisplayMeta[order.id]?.chipOffsetY ? { transform: `translateY(${orderDisplayMeta[order.id]?.chipOffsetY}px)` } : undefined"
         title="Потяни вверх/вниз, чтобы изменить цену ордера на Bybit"
-        @mouseenter="onOrderChipEnter(order.id)"
-        @mouseleave="onOrderChipLeave(order.id)"
+        @mouseenter="onOrderHoverEnter(order.id)"
+        @mouseleave="onOrderHoverLeave(order.id)"
         @pointerdown.stop="startDragOrder(order, $event)">
         <LucideGripVertical class="w-2.5 h-2.5 opacity-60 shrink-0" />
         <span class="order-tag">{{ order.type === OrderSide.BUY ? 'BUY' : 'SELL' }} LIMIT</span>
@@ -267,8 +276,10 @@
       <div
         v-if="orderDisplayMeta[order.id]?.showAxis !== false"
         class="ladder-order-axis"
-        @mouseenter="onOrderAxisEnter(order.id)"
-        @mouseleave="onOrderAxisLeave(order.id)">
+        title="Потяни вверх/вниз для масштаба шкалы · Двойной клик — сбросить"
+        @mouseenter="onOrderHoverEnter(order.id)"
+        @mouseleave="onOrderHoverLeave(order.id)"
+        @pointerdown.stop="startAxisZoom">
         {{ formatAxisPrice(getOrderDisplayPrice(order)) }}
       </div>
       <div v-else class="ladder-order-axis-spacer" aria-hidden="true" />
@@ -472,8 +483,8 @@ const viewportAnchor = ref<PriceViewportAnchor | null>(null)
 const expandedBlockId = ref<string | null>(null)
 const hoveredBlockId = ref<string | null>(null)
 const hoveredOrderId = ref<string | null>(null)
-const hoveredAxisOrderId = ref<string | null>(null)
 const hoveredTriggerBlockId = ref<string | null>(null)
+const isHoveringAxis = ref(false)
 const selectedBlockIds = ref<string[]>([])
 const showLayersMenu = ref(false)
 const batchTpPct = ref(3)
@@ -520,7 +531,6 @@ const toggleLayer = (key: LayerKey) => {
   }
   if ((key === 'buyOrders' && !layers.value.buyOrders) || (key === 'sellOrders' && !layers.value.sellOrders)) {
     hoveredOrderId.value = null
-    hoveredAxisOrderId.value = null
   }
 }
 
@@ -572,6 +582,9 @@ const draggingOrder = ref<{ order: OrderData; startY: number; currentPrice: numb
 
 // Dragging server Auto / Trailing trigger line vertically to amend target price
 const draggingTrigger = ref<{ rule: LadderAutoSellRule; startY: number; currentPrice: number; moved: boolean } | null>(null)
+
+// Dragging on the right price axis vertically to zoom in/out (TradingView-style)
+const draggingAxisZoom = ref<{ startY: number; startZoom: number } | null>(null)
 
 // Dragging a Buy Block onto another Buy Block to merge
 const draggingMergeBlockId = ref<string | null>(null)
@@ -711,9 +724,6 @@ const highlightedOrderIdSet = computed(() => {
       ids.add(orderId)
     }
   }
-  if (hoveredAxisOrderId.value) {
-    ids.add(hoveredAxisOrderId.value)
-  }
   if (hoveredOrderId.value) {
     ids.add(hoveredOrderId.value)
   }
@@ -735,7 +745,7 @@ const highlightedBlockIdSet = computed(() => {
   }
   if (draggingTrigger.value) ids.add(draggingTrigger.value.rule.blockId)
 
-  const orderId = draggingOrder.value?.order.id ?? hoveredOrderId.value ?? hoveredAxisOrderId.value
+  const orderId = draggingOrder.value?.order.id ?? hoveredOrderId.value
   if (orderId && visibleOrders.value.some(o => o.id === orderId)) {
     for (const blockId of orderLinkEstimates.value[orderId]?.linkedBlockIds ?? []) {
       ids.add(blockId)
@@ -810,9 +820,9 @@ const cancelHoverTimers = () => {
 
 const clearHoverStates = () => {
   cancelHoverTimers()
+  isHoveringAxis.value = false
   hoveredBlockId.value = null
   hoveredOrderId.value = null
-  hoveredAxisOrderId.value = null
   hoveredTriggerBlockId.value = null
 }
 
@@ -821,7 +831,6 @@ const onBlockHover = (blockId: string | null) => {
   if (blockId) {
     cancelHoverTimers()
     hoveredOrderId.value = null
-    hoveredAxisOrderId.value = null
     hoveredTriggerBlockId.value = null
   }
 }
@@ -829,7 +838,6 @@ const onBlockHover = (blockId: string | null) => {
 const onTriggerHoverEnter = (blockId: string) => {
   cancelHoverTimers()
   hoveredOrderId.value = null
-  hoveredAxisOrderId.value = null
   hoveredTriggerBlockId.value = blockId
 }
 
@@ -843,37 +851,18 @@ const onTriggerHoverLeave = (blockId: string) => {
   }, HOVER_BRIDGE_DELAY_MS)
 }
 
-const onOrderAxisEnter = (orderId: string) => {
-  cancelHoverTimers()
-  hoveredTriggerBlockId.value = null
-  hoveredAxisOrderId.value = orderId
-}
-
-const onOrderAxisLeave = (orderId: string) => {
-  if (orderHoverLeaveTimer) clearTimeout(orderHoverLeaveTimer)
-  orderHoverLeaveTimer = setTimeout(() => {
-    orderHoverLeaveTimer = undefined
-    if (hoveredAxisOrderId.value === orderId) {
-      hoveredAxisOrderId.value = null
-    }
-  }, HOVER_BRIDGE_DELAY_MS)
-}
-
-const onOrderChipEnter = (orderId: string) => {
+const onOrderHoverEnter = (orderId: string) => {
   cancelHoverTimers()
   hoveredTriggerBlockId.value = null
   hoveredOrderId.value = orderId
 }
 
-const onOrderChipLeave = (orderId: string) => {
+const onOrderHoverLeave = (orderId: string) => {
   if (orderHoverLeaveTimer) clearTimeout(orderHoverLeaveTimer)
   orderHoverLeaveTimer = setTimeout(() => {
     orderHoverLeaveTimer = undefined
     if (hoveredOrderId.value === orderId) {
       hoveredOrderId.value = null
-    }
-    if (hoveredAxisOrderId.value === orderId) {
-      hoveredAxisOrderId.value = null
     }
   }, HOVER_BRIDGE_DELAY_MS)
 }
@@ -1025,12 +1014,27 @@ const handleEscape = (): boolean => {
   return false
 }
 
+const clampPanOffsetRatio = (nextPan: number, targetZoom = zoom.value) => {
+  const anchor = viewportAnchor.value
+  if (!anchor || anchor.baseSpan <= 0 || anchor.baseCenter <= 0) {
+    return Math.min(4, Math.max(-4, nextPan))
+  }
+  const clampedZoom = Math.min(8, Math.max(0.2, targetZoom))
+  const span = anchor.baseSpan / clampedZoom
+  const minPan = Math.max(-4, (span * 0.501 - anchor.baseCenter) / anchor.baseSpan)
+  return Math.min(4, Math.max(minPan, nextPan))
+}
+
 const zoomIn = () => {
-  zoom.value = Math.min(8, Number((zoom.value * 1.25).toFixed(3)))
+  const nextZoom = Math.min(8, Number((zoom.value * 1.25).toFixed(3)))
+  zoom.value = nextZoom
+  panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
 }
 
 const zoomOut = () => {
-  zoom.value = Math.max(0.25, Number((zoom.value / 1.25).toFixed(3)))
+  const nextZoom = Math.max(0.25, Number((zoom.value / 1.25).toFixed(3)))
+  zoom.value = nextZoom
+  panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
 }
 
 const resetViewport = () => {
@@ -1040,13 +1044,54 @@ const resetViewport = () => {
 }
 
 const onWheel = (event: WheelEvent) => {
-  const factor = event.deltaY < 0 ? 1.12 : 0.89
-  zoom.value = Math.min(8, Math.max(0.25, Number((zoom.value * factor).toFixed(3))))
+  const height = Math.max(240, canvasHeight.value)
+  const pixelDeltaY = event.deltaMode === 1
+    ? event.deltaY * 18
+    : event.deltaMode === 2
+      ? event.deltaY * height
+      : event.deltaY
+
+  if (pixelDeltaY === 0) return
+
+  // Modifier + wheel (or macOS trackpad pinch, which sets ctrlKey) zooms; plain scroll pans vertically
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    const factor = Math.exp(-pixelDeltaY * 0.004)
+    const nextZoom = Math.min(8, Math.max(0.25, Number((zoom.value * factor).toFixed(3))))
+    zoom.value = nextZoom
+    panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
+  } else {
+    const panDelta = (-pixelDeltaY / height) / zoom.value
+    panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value + panDelta)
+  }
   clearHoverStates()
+}
+
+let lastAxisDownAt = 0
+let lastAxisDownY = 0
+
+const startAxisZoom = (event: PointerEvent) => {
+  if (event.button !== 0) return
+  const now = performance.now()
+  if (now - lastAxisDownAt < 380 && Math.abs(event.clientY - lastAxisDownY) < 10) {
+    lastAxisDownAt = 0
+    draggingAxisZoom.value = null
+    resetViewport()
+    return
+  }
+  lastAxisDownAt = now
+  lastAxisDownY = event.clientY
+  syncCanvasRect()
+  clearHoverStates()
+  draggingAxisZoom.value = {
+    startY: event.clientY,
+    startZoom: zoom.value,
+  }
+  canvasRef.value?.setPointerCapture?.(event.pointerId)
 }
 
 const startDragOrder = (order: OrderData, event: PointerEvent) => {
   if (event.button !== 0) return
+  cancelHoverTimers()
   syncCanvasRect()
   draggingOrder.value = {
     order,
@@ -1060,6 +1105,7 @@ const startDragOrder = (order: OrderData, event: PointerEvent) => {
 const startDragTrigger = (rule: LadderAutoSellRule, event: PointerEvent) => {
   if (event.button !== 0) return
   if (rule.mode === 'trailing' && rule.armed) return
+  cancelHoverTimers()
   syncCanvasRect()
   draggingTrigger.value = {
     rule,
@@ -1101,6 +1147,49 @@ const onPointerDown = (event: PointerEvent) => {
 
 const onPointerMove = (event: PointerEvent) => {
   const pos = updateHoverFromEvent(event)
+
+  // If cursor moved onto empty canvas or empty right-axis background far from the hovered row, clear hover immediately
+  const targetEl = event.target as HTMLElement | null
+  const isEmptyBackdrop = targetEl === canvasRef.value || Boolean(targetEl?.classList?.contains('ladder-axis-zoom-zone'))
+  if (
+    pos
+    && !draggingAxisZoom.value
+    && !draggingOrder.value
+    && !draggingTrigger.value
+    && !draggingMergeBlockId.value
+    && isEmptyBackdrop
+  ) {
+    if (hoveredOrderId.value) {
+      const hoveredOrder = visibleOrders.value.find(o => o.id === hoveredOrderId.value)
+      const orderY = hoveredOrder ? (getOrderDisplayYPct(hoveredOrder) / 100) * canvasHeight.value : -999
+      if (Math.abs(pos.localY - orderY) > 26) {
+        cancelHoverTimers()
+        hoveredOrderId.value = null
+      }
+    }
+    if (hoveredTriggerBlockId.value) {
+      const hoveredRule = visibleServerTriggerRules.value.find(r => r.blockId === hoveredTriggerBlockId.value)
+      const ruleY = hoveredRule
+        ? (priceToPercentY(getRuleDisplayPrice(hoveredRule), viewport.value.minPrice, viewport.value.maxPrice) / 100) * canvasHeight.value
+        : -999
+      if (Math.abs(pos.localY - ruleY) > 26) {
+        cancelHoverTimers()
+        hoveredTriggerBlockId.value = null
+      }
+    }
+  }
+
+  // 0. Handle TradingView-style vertical drag-to-zoom on right price axis
+  if (draggingAxisZoom.value) {
+    const deltaY = event.clientY - draggingAxisZoom.value.startY
+    if (Math.abs(deltaY) > 4) {
+      lastAxisDownAt = 0
+    }
+    const nextZoom = Math.min(8, Math.max(0.25, Number((draggingAxisZoom.value.startZoom * Math.exp(-deltaY * 0.008)).toFixed(3))))
+    zoom.value = nextZoom
+    panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
+    return
+  }
 
   // 1. Handle vertical drag of open Bybit order
   if (draggingOrder.value && pos) {
@@ -1147,13 +1236,20 @@ const onPointerMove = (event: PointerEvent) => {
   }
 
   const panDelta = (deltaY / canvasHeight.value) / zoom.value
-  panOffsetRatio.value = dragStartPan.value + panDelta
+  panOffsetRatio.value = clampPanOffsetRatio(dragStartPan.value + panDelta)
 }
 
 const onPointerUp = (event: PointerEvent) => {
+  if (draggingAxisZoom.value) {
+    draggingAxisZoom.value = null
+    canvasRef.value?.releasePointerCapture?.(event.pointerId)
+    return
+  }
+
   if (draggingOrder.value) {
     const dragged = draggingOrder.value
     draggingOrder.value = null
+    clearHoverStates()
     canvasRef.value?.releasePointerCapture?.(event.pointerId)
     if (dragged.moved && dragged.currentPrice > 0) {
       emit('edit-order', {
@@ -1169,6 +1265,7 @@ const onPointerUp = (event: PointerEvent) => {
   if (draggingTrigger.value) {
     const dragged = draggingTrigger.value
     draggingTrigger.value = null
+    clearHoverStates()
     canvasRef.value?.releasePointerCapture?.(event.pointerId)
     if (dragged.moved && dragged.currentPrice > 0) {
       emit('edit-auto-rule', {
@@ -1213,6 +1310,7 @@ const onPointerUp = (event: PointerEvent) => {
 
 const onPointerCancel = (event: PointerEvent) => {
   // Never commit live order edits, trigger moves, or block merges on an aborted pointer gesture
+  draggingAxisZoom.value = null
   draggingOrder.value = null
   draggingTrigger.value = null
   draggingMergeBlockId.value = null
@@ -1228,7 +1326,7 @@ const onPointerCancel = (event: PointerEvent) => {
 }
 
 const onPointerLeave = () => {
-  if (!draggingOrder.value && !draggingTrigger.value && !draggingMergeBlockId.value) {
+  if (!draggingAxisZoom.value && !draggingOrder.value && !draggingTrigger.value && !draggingMergeBlockId.value) {
     hoverPrice.value = null
     clearHoverStates()
   }
@@ -1276,17 +1374,11 @@ watch(visibleOrders, (nextOrders) => {
   if (hoveredOrderId.value && !validIds.has(hoveredOrderId.value)) {
     hoveredOrderId.value = null
   }
-  if (hoveredAxisOrderId.value && !validIds.has(hoveredAxisOrderId.value)) {
-    hoveredAxisOrderId.value = null
-  }
 })
 
 watch(orderDisplayMeta, (meta) => {
-  if (hoveredOrderId.value && meta[hoveredOrderId.value]?.showChip === false) {
+  if (hoveredOrderId.value && meta[hoveredOrderId.value]?.showChip === false && meta[hoveredOrderId.value]?.showAxis === false) {
     hoveredOrderId.value = null
-  }
-  if (hoveredAxisOrderId.value && meta[hoveredAxisOrderId.value]?.showAxis === false) {
-    hoveredAxisOrderId.value = null
   }
 })
 
@@ -1368,6 +1460,10 @@ defineExpose({
   cursor: grabbing;
 }
 
+.ladder-canvas.is-axis-zooming {
+  cursor: ns-resize;
+}
+
 /* While tracking over a Buy Block, highlighted order/trigger chips must never steal pointer events or cause hover flicker */
 .ladder-canvas.is-block-hovering .ladder-order-chip,
 .ladder-canvas.is-block-hovering .ladder-auto-badge {
@@ -1426,6 +1522,21 @@ defineExpose({
   width: 1px;
   background: rgba(255, 255, 255, 0.08);
   pointer-events: none;
+}
+
+.ladder-axis-zoom-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 74px;
+  z-index: 13;
+  cursor: ns-resize;
+  pointer-events: auto;
+}
+
+.ladder-axis-zoom-zone:hover {
+  background: rgba(255, 255, 255, 0.025);
 }
 
 .ladder-be-row {
@@ -1757,7 +1868,7 @@ defineExpose({
   font-variant-numeric: tabular-nums;
   text-align: right;
   pointer-events: auto;
-  cursor: pointer;
+  cursor: ns-resize;
 }
 
 .ladder-auto-target.is-trailing .ladder-auto-axis {
@@ -1855,7 +1966,7 @@ defineExpose({
   font-variant-numeric: tabular-nums;
   text-align: right;
   pointer-events: auto;
-  cursor: pointer;
+  cursor: ns-resize;
 }
 
 .ladder-order-axis-spacer {

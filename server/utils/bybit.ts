@@ -35,6 +35,11 @@ export interface BybitWalletAccountItem {
   coin?: Array<{
     coin: string
     walletBalance?: string
+    locked?: string
+    free?: string
+    totalOrderIM?: string
+    totalPositionIM?: string
+    bonus?: string
   }>
 }
 

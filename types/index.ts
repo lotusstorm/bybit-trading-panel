@@ -52,7 +52,7 @@ export interface ITradingProvider {
   editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean>
   cancelOrder(symbol: string, orderId: string): Promise<boolean>
   getTradeHistory(pair: string, timeFilter: TimeFilter, force?: boolean): Promise<TradeData[]>
-  getBalance(asset: string): Promise<number>
+  getBalance(asset: string, mode?: 'wallet' | 'available'): Promise<number>
   createOrder(
     symbol: string,
     side: OrderSide,

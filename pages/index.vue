@@ -93,7 +93,7 @@
           @click="cupDayFilter = '180d'">
           +{{ hiddenOlderBlocksCount }} стар.
         </button>
-        <span :title="`Свободный баланс ${baseCoin}`">{{ formatQty(baseBalance ?? 0) }} {{ baseCoin }}</span>
+        <span :title="`Баланс ${baseCoin} (свободно: ${formatQty(availableBaseBalance ?? baseBalance ?? 0)} ${baseCoin})`">{{ formatQty(baseBalance ?? 0) }} {{ baseCoin }}</span>
         <span class="sep">·</span>
         <span
           class="summary-pnl"
@@ -523,7 +523,7 @@ const fetchBalances = async (pair: string) => {
   const coin = market.availablePairRules[pair]?.baseCoin ?? pair.split('/')[0] ?? ''
   const [coinBal, quoteBal] = await Promise.all([
     coin ? provider.getBalance(coin).catch(() => null) : Promise.resolve(null),
-    provider.getBalance('USDT').catch(() => 0),
+    provider.getBalance('USDT', 'available').catch(() => 0),
   ])
   return { coinBal, quoteBal }
 }
@@ -1114,7 +1114,7 @@ watch(balanceUpdates, (updates) => {
   if (!updates || updates.length === 0) return
   for (const update of updates) {
     if (update.coin === baseCoin.value) baseBalance.value = update.walletBalance
-    if (update.coin === 'USDT') usdtBalance.value = update.walletBalance
+    if (update.coin === 'USDT') usdtBalance.value = update.availableBalance
   }
 }, { flush: 'sync' })
 

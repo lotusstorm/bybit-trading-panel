@@ -11,6 +11,7 @@ import {
 import { getErrorMessage } from '../server/utils/error.ts'
 import { normalizeSpotLimitOrder } from '../server/utils/instrumentRules.ts'
 import { getStepDecimals } from '../utils/numberFormat.ts'
+import { computeAvailableCoinBalance } from '../utils/walletBalance.ts'
 
 describe('native Bybit V5 REST client helpers', () => {
   test('serializes query params omitting undefined/null and URL-encoding cursors without double-encoding', () => {
@@ -140,5 +141,66 @@ describe('native Bybit V5 REST client helpers', () => {
       statusMessage: 'Exact Bybit rejection reason',
     })
     assert.equal(getErrorMessage(h3Err, 'fallback'), 'Exact Bybit rejection reason')
+  })
+
+  test('computes free available spot balance excluding locked open orders and IM/bonus', () => {
+    // UNIFIED account with open spot orders locked
+    assert.equal(
+      computeAvailableCoinBalance({
+        walletBalance: '2857.01',
+        locked: '1950.51',
+        free: '',
+        totalOrderIM: '0',
+        totalPositionIM: '0',
+        bonus: '0',
+      }),
+      906.5
+    )
+
+    // UNIFIED account with margin IM + bonus clamps cleanly at 0
+    assert.equal(
+      computeAvailableCoinBalance({
+        walletBalance: '100',
+        locked: '80',
+        totalOrderIM: '25',
+        bonus: '10',
+      }),
+      0
+    )
+
+    // UNIFIED account with deprecated free="0" must still compute walletBalance - locked
+    assert.equal(
+      computeAvailableCoinBalance(
+        {
+          walletBalance: '2857.01',
+          locked: '2530.15',
+          free: '0',
+        },
+        'UNIFIED'
+      ),
+      326.86
+    )
+
+    // Classic SPOT account provides explicit free field (including 0 when fully locked)
+    assert.equal(
+      computeAvailableCoinBalance(
+        {
+          walletBalance: '500',
+          free: '320.25',
+        },
+        'SPOT'
+      ),
+      320.25
+    )
+    assert.equal(
+      computeAvailableCoinBalance(
+        {
+          walletBalance: '500',
+          free: '0',
+        },
+        'SPOT'
+      ),
+      0
+    )
   })
 })

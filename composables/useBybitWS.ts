@@ -5,6 +5,7 @@ import { createSharedComposable, useIntervalFn, useWebSocket } from '@vueuse/cor
 import { ref, watch } from 'vue'
 import { OrderSide } from '~/utils/constants'
 import { isHttpStatusCode } from '~/utils/httpErrors'
+import { computeAvailableCoinBalance } from '~/utils/walletBalance'
 
 interface BybitWsMessage {
   op?: string
@@ -24,9 +25,15 @@ interface TickerPayload {
 interface WalletCoinPayload {
   coin: string
   walletBalance: string
+  locked?: string
+  free?: string
+  totalOrderIM?: string
+  totalPositionIM?: string
+  bonus?: string
 }
 
 interface WalletPayload {
+  accountType?: string
   coin?: WalletCoinPayload[]
 }
 
@@ -48,7 +55,7 @@ const createBybitWS = () => {
   const market = useMarketStore()
   const orders = useOrdersStore()
 
-  const balanceUpdates = ref<Array<{ coin: string; walletBalance: number }>>([])
+  const balanceUpdates = ref<Array<{ coin: string; walletBalance: number; availableBalance: number }>>([])
   const orderUpdates = ref<OrderPayload[]>([])
 
   const heartbeatScheduler = (cb: () => void) => useIntervalFn(cb, 20_000, { immediate: false })
@@ -122,7 +129,11 @@ const createBybitWS = () => {
         const wallet = Array.isArray(msg.data) ? msg.data[0] as WalletPayload | undefined : undefined
         if (wallet?.coin?.length) {
           balanceUpdates.value = wallet.coin
-            .map(c => ({ coin: c.coin, walletBalance: parseFloat(c.walletBalance) }))
+            .map(c => ({
+              coin: c.coin,
+              walletBalance: parseFloat(c.walletBalance),
+              availableBalance: computeAvailableCoinBalance(c, wallet.accountType),
+            }))
             .filter(c => Number.isFinite(c.walletBalance))
         }
       }

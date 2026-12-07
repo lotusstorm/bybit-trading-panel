@@ -2,16 +2,17 @@ import { useBybitClient } from '~/server/utils/bybit'
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
 import { checkAuth } from '~/server/utils/jwt'
 import { readValidatedCoinQuery } from '~/server/utils/orderValidation'
+import { computeAvailableCoinBalance, type BybitCoinBalanceLike } from '~/utils/walletBalance'
 
-interface WalletCoinBalance {
+interface WalletCoinBalance extends BybitCoinBalanceLike {
   coin: string
-  walletBalance?: string
 }
 
 export default defineEventHandler(async (event) => {
   checkAuth(event)
   const query = getQuery(event)
   const coin = readValidatedCoinQuery(query.coin, 'USDT')
+  const mode = query.mode === 'available' ? 'available' : 'wallet'
   const client = useBybitClient()
 
   try {
@@ -47,6 +48,10 @@ export default defineEventHandler(async (event) => {
     const account = response.result?.list?.[0]
     const coins = account?.coin as WalletCoinBalance[] | undefined
     const asset = coins?.find(c => c.coin.toUpperCase() === coin)
+
+    if (mode === 'available') {
+      return computeAvailableCoinBalance(asset, account?.accountType)
+    }
 
     return Number(asset?.walletBalance || 0)
   } catch (error) {
