@@ -52,7 +52,9 @@ export default defineNuxtConfig({
   },
 
   experimental: {
-    payloadExtraction: false
+    payloadExtraction: false,
+    // Chrome MV3 extension CSP blocks inline <script type="importmap">
+    entryImportMap: false
   },
 
   nitro: {

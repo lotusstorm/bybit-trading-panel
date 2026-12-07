@@ -76,10 +76,17 @@ if (existsFile(indexPath)) {
 
     const typeMatch = attrs.match(/\btype="([^"]+)"/i);
     const type = typeMatch?.[1]?.toLowerCase() ?? 'text/javascript';
-    const isExecutable = ['', 'module', 'text/javascript', 'application/javascript'].includes(type);
+    const isBlockedByMv3Csp = [
+      '',
+      'module',
+      'text/javascript',
+      'application/javascript',
+      'importmap',
+      'speculationrules',
+    ].includes(type);
 
-    if (isExecutable) {
-      fail(`index.html contains an executable inline script: ${scriptTag.slice(0, 80)}...`);
+    if (isBlockedByMv3Csp) {
+      fail(`index.html contains an inline script blocked by Chrome MV3 CSP (type="${type}"): ${scriptTag.slice(0, 100)}...`);
     }
   }
 

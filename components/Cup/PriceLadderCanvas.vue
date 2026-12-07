@@ -189,6 +189,7 @@
           'is-armed': rule.mode === 'trailing' && rule.armed,
           'is-trigger-dragging': draggingTrigger?.rule.blockId === rule.blockId,
           'is-trigger-highlighted': highlightedTriggerBlockId === rule.blockId,
+          'is-trigger-hovered': hoveredTriggerBlockId === rule.blockId,
         }"
         :style="{ top: `${priceToPercentY(getRuleDisplayPrice(rule), viewport.minPrice, viewport.maxPrice)}%` }"
         @pointerdown.stop>
@@ -198,8 +199,8 @@
           class="ladder-auto-badge"
           :class="{ 'is-draggable': !(rule.mode === 'trailing' && rule.armed) }"
           :title="rule.mode === 'trailing' && rule.armed ? 'Трейлинг уже активирован и сопровождает цену' : 'Потяни вверх/вниз, чтобы изменить цель триггера'"
-          @mouseenter="hoveredTriggerBlockId = rule.blockId"
-          @mouseleave="hoveredTriggerBlockId = null"
+          @mouseenter="onTriggerHoverEnter(rule.blockId)"
+          @mouseleave="onTriggerHoverLeave(rule.blockId)"
           @pointerdown.stop="startDragTrigger(rule, $event)">
           <LucideGripVertical v-if="!(rule.mode === 'trailing' && rule.armed)" class="w-2.5 h-2.5 opacity-60 shrink-0" />
           <span>{{ getRuleDisplayLabel(rule) }}</span>
@@ -214,8 +215,8 @@
         </div>
         <div
           class="ladder-auto-axis"
-          @mouseenter="hoveredTriggerBlockId = rule.blockId"
-          @mouseleave="hoveredTriggerBlockId = null">
+          @mouseenter="onTriggerHoverEnter(rule.blockId)"
+          @mouseleave="onTriggerHoverLeave(rule.blockId)">
           {{ formatAxisPrice(getRuleDisplayPrice(rule)) }}
         </div>
       </div>
@@ -230,6 +231,7 @@
         order.type === OrderSide.BUY ? 'is-buy-order' : 'is-sell-order',
         draggingOrder?.order.id === order.id ? 'is-order-dragging' : '',
         highlightedOrderIdSet.has(order.id) ? 'is-order-highlighted' : '',
+        hoveredOrderId === order.id || hoveredAxisOrderId === order.id ? 'is-order-hovered' : '',
       ]"
       :style="{ top: `${getOrderDisplayYPct(order)}%` }"
       @pointerdown.stop>
@@ -239,8 +241,8 @@
         class="ladder-order-chip"
         :style="orderDisplayMeta[order.id]?.chipOffsetY ? { transform: `translateY(${orderDisplayMeta[order.id]?.chipOffsetY}px)` } : undefined"
         title="Потяни вверх/вниз, чтобы изменить цену ордера на Bybit"
-        @mouseenter="hoveredOrderId = order.id"
-        @mouseleave="hoveredOrderId = null"
+        @mouseenter="onOrderChipEnter(order.id)"
+        @mouseleave="onOrderChipLeave(order.id)"
         @pointerdown.stop="startDragOrder(order, $event)">
         <LucideGripVertical class="w-2.5 h-2.5 opacity-60 shrink-0" />
         <span class="order-tag">{{ order.type === OrderSide.BUY ? 'BUY' : 'SELL' }} LIMIT</span>
@@ -265,8 +267,8 @@
       <div
         v-if="orderDisplayMeta[order.id]?.showAxis !== false"
         class="ladder-order-axis"
-        @mouseenter="hoveredAxisOrderId = order.id"
-        @mouseleave="hoveredAxisOrderId = null">
+        @mouseenter="onOrderAxisEnter(order.id)"
+        @mouseleave="onOrderAxisLeave(order.id)">
         {{ formatAxisPrice(getOrderDisplayPrice(order)) }}
       </div>
       <div v-else class="ladder-order-axis-spacer" aria-hidden="true" />
@@ -712,6 +714,9 @@ const highlightedOrderIdSet = computed(() => {
   if (hoveredAxisOrderId.value) {
     ids.add(hoveredAxisOrderId.value)
   }
+  if (hoveredOrderId.value) {
+    ids.add(hoveredOrderId.value)
+  }
   return ids
 })
 
@@ -788,7 +793,23 @@ const shouldShowTriggerBadge = (rule: LadderAutoSellRule) => {
   return !isYBlockedByBlock(yPx)
 }
 
+const HOVER_BRIDGE_DELAY_MS = 160
+let triggerHoverLeaveTimer: ReturnType<typeof setTimeout> | undefined
+let orderHoverLeaveTimer: ReturnType<typeof setTimeout> | undefined
+
+const cancelHoverTimers = () => {
+  if (triggerHoverLeaveTimer) {
+    clearTimeout(triggerHoverLeaveTimer)
+    triggerHoverLeaveTimer = undefined
+  }
+  if (orderHoverLeaveTimer) {
+    clearTimeout(orderHoverLeaveTimer)
+    orderHoverLeaveTimer = undefined
+  }
+}
+
 const clearHoverStates = () => {
+  cancelHoverTimers()
   hoveredBlockId.value = null
   hoveredOrderId.value = null
   hoveredAxisOrderId.value = null
@@ -798,10 +819,63 @@ const clearHoverStates = () => {
 const onBlockHover = (blockId: string | null) => {
   hoveredBlockId.value = blockId
   if (blockId) {
+    cancelHoverTimers()
     hoveredOrderId.value = null
     hoveredAxisOrderId.value = null
     hoveredTriggerBlockId.value = null
   }
+}
+
+const onTriggerHoverEnter = (blockId: string) => {
+  cancelHoverTimers()
+  hoveredOrderId.value = null
+  hoveredAxisOrderId.value = null
+  hoveredTriggerBlockId.value = blockId
+}
+
+const onTriggerHoverLeave = (blockId: string) => {
+  if (triggerHoverLeaveTimer) clearTimeout(triggerHoverLeaveTimer)
+  triggerHoverLeaveTimer = setTimeout(() => {
+    triggerHoverLeaveTimer = undefined
+    if (hoveredTriggerBlockId.value === blockId) {
+      hoveredTriggerBlockId.value = null
+    }
+  }, HOVER_BRIDGE_DELAY_MS)
+}
+
+const onOrderAxisEnter = (orderId: string) => {
+  cancelHoverTimers()
+  hoveredTriggerBlockId.value = null
+  hoveredAxisOrderId.value = orderId
+}
+
+const onOrderAxisLeave = (orderId: string) => {
+  if (orderHoverLeaveTimer) clearTimeout(orderHoverLeaveTimer)
+  orderHoverLeaveTimer = setTimeout(() => {
+    orderHoverLeaveTimer = undefined
+    if (hoveredAxisOrderId.value === orderId) {
+      hoveredAxisOrderId.value = null
+    }
+  }, HOVER_BRIDGE_DELAY_MS)
+}
+
+const onOrderChipEnter = (orderId: string) => {
+  cancelHoverTimers()
+  hoveredTriggerBlockId.value = null
+  hoveredOrderId.value = orderId
+}
+
+const onOrderChipLeave = (orderId: string) => {
+  if (orderHoverLeaveTimer) clearTimeout(orderHoverLeaveTimer)
+  orderHoverLeaveTimer = setTimeout(() => {
+    orderHoverLeaveTimer = undefined
+    if (hoveredOrderId.value === orderId) {
+      hoveredOrderId.value = null
+    }
+    if (hoveredAxisOrderId.value === orderId) {
+      hoveredAxisOrderId.value = null
+    }
+  }, HOVER_BRIDGE_DELAY_MS)
 }
 
 const orderDisplayMeta = computed(() => {
@@ -1233,6 +1307,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
+  cancelHoverTimers()
   if (confirmBatchSellTimer) clearTimeout(confirmBatchSellTimer)
 })
 
@@ -1626,11 +1701,12 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px 1px 4px;
-  margin-right: 2px;
-  border-radius: 3px;
+  padding: 1px 6px 1px 4px;
+  margin-right: 0;
+  border-radius: 3px 0 0 3px;
   background: #15253d;
   border: 1px solid rgba(59, 130, 246, 0.65);
+  border-right: 0;
   color: #93c5fd;
   font-size: 9px;
   font-weight: 700;
@@ -1640,6 +1716,11 @@ defineExpose({
 
 .ladder-auto-badge.is-draggable {
   cursor: ns-resize;
+}
+
+.ladder-auto-target:hover,
+.ladder-auto-target.is-trigger-hovered {
+  z-index: 38;
 }
 
 .ladder-auto-target.is-trigger-dragging {
@@ -1700,7 +1781,8 @@ defineExpose({
   pointer-events: none;
 }
 
-.ladder-order-row:hover {
+.ladder-order-row:hover,
+.ladder-order-row.is-order-hovered {
   z-index: 38;
 }
 
@@ -1740,10 +1822,11 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px 1px 3px;
-  margin-right: 2px;
-  border-radius: 3px;
+  padding: 1px 6px 1px 3px;
+  margin-right: 0;
+  border-radius: 3px 0 0 3px;
   border: 1px dashed;
+  border-right: 0;
   font-size: 9px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
