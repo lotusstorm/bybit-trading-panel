@@ -708,17 +708,23 @@ export const computeOrderDisplayMeta = ({
   highlightedIds,
   priorityOrderId = null,
   blockYPositions = [],
+  avoidY = null,
+  canvasHeightPx = Number.POSITIVE_INFINITY,
   minAxisGapPx = 15,
   minChipGapPx = 20,
   blockClearancePx = 22,
+  avoidClearancePx = 24,
 }: {
   orders: Array<{ id: string; yPx: number }>
   highlightedIds: Set<string>
   priorityOrderId?: string | null
   blockYPositions?: number[]
+  avoidY?: number | null
+  canvasHeightPx?: number
   minAxisGapPx?: number
   minChipGapPx?: number
   blockClearancePx?: number
+  avoidClearancePx?: number
 }): Record<string, OrderDisplayMeta> => {
   const priorityOf = (id: string) => {
     if (id === priorityOrderId) return 0
@@ -735,6 +741,15 @@ export const computeOrderDisplayMeta = ({
   const placedAxisYs: number[] = []
   const placedChipYs: number[] = []
   const result: Record<string, OrderDisplayMeta> = {}
+  const maxChipY = Number.isFinite(canvasHeightPx) && canvasHeightPx > 28
+    ? canvasHeightPx - 14
+    : Number.POSITIVE_INFINITY
+
+  const collidesHighlighted = (y: number) => {
+    if (placedChipYs.some(placed => Math.abs(placed - y) < minChipGapPx)) return true
+    if (avoidY !== null && Math.abs(avoidY - y) < avoidClearancePx) return true
+    return false
+  }
 
   for (const item of ordered) {
     const isPriority = item.id === priorityOrderId
@@ -753,10 +768,19 @@ export const computeOrderDisplayMeta = ({
 
     if (isHighlighted) {
       let targetY = item.yPx
-      let guard = 0
-      while (placedChipYs.some(y => Math.abs(y - targetY) < minChipGapPx) && guard < 8) {
-        targetY += minChipGapPx
-        guard += 1
+      if (collidesHighlighted(targetY)) {
+        const stepBase = avoidY !== null && Math.abs(avoidY - item.yPx) < avoidClearancePx
+          ? avoidClearancePx
+          : minChipGapPx
+        const candidates: number[] = []
+        for (let step = 0; step < 6; step++) {
+          const delta = stepBase + step * minChipGapPx
+          // Prefer nudging upward first when space exists, keeping both directions within canvas bounds
+          if (item.yPx - delta >= 14) candidates.push(item.yPx - delta)
+          if (item.yPx + delta <= maxChipY) candidates.push(item.yPx + delta)
+        }
+        const freeY = candidates.find(candidate => !collidesHighlighted(candidate))
+        if (freeY !== undefined) targetY = freeY
       }
       placedChipYs.push(targetY)
       result[item.id] = {

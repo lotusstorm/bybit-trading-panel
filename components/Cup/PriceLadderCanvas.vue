@@ -73,7 +73,10 @@
     <div
       ref="canvasRef"
       class="ladder-canvas"
-      :class="{ 'is-dragging': isDragging || Boolean(draggingOrder) || Boolean(draggingTrigger) || Boolean(draggingMergeBlockId) }"
+      :class="{
+        'is-dragging': isDragging || Boolean(draggingOrder) || Boolean(draggingTrigger) || Boolean(draggingMergeBlockId),
+        'is-block-hovering': Boolean(hoveredBlockId),
+      }"
       @wheel.prevent="onWheel"
       @pointerdown="onPointerDown"
       @pointerenter="syncCanvasRect"
@@ -146,7 +149,7 @@
 
     <!-- Hover crosshair + quick Buy-at-price hint -->
     <div
-      v-if="hoverPrice !== null && !expandedBlockId && !showLayersMenu && !isDragging && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
+      v-if="hoverPrice !== null && !hoveredBlockId && !hoveredOrderId && !hoveredAxisOrderId && !hoveredTriggerBlockId && !expandedBlockId && !showLayersMenu && !isDragging && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
       class="ladder-crosshair"
       :style="{ top: `${hoverYPct}%` }">
       <div class="ladder-crosshair-line" />
@@ -281,7 +284,10 @@
 
         <div
           class="ladder-block-slot"
-          :class="{ 'is-expanded': expandedBlockId === block.id }"
+          :class="{
+            'is-expanded': expandedBlockId === block.id,
+            'is-hovered': hoveredBlockId === block.id,
+          }"
           :style="{ top: `${blockLayout[block.id]?.displayY ?? 0}px` }">
           <BuyBlockCard
             :block="block"
@@ -300,7 +306,7 @@
             :busy-action="busyBlockId === block.id ? busyBlockAction : ''"
             @toggle-expand="toggleExpand"
             @toggle-select="toggleSelect"
-            @hover-block="hoveredBlockId = $event"
+            @hover-block="onBlockHover"
             @start-drag-merge="startDragMerge"
             @unmerge="emit('unmerge', $event)"
             @market-sell="emit('market-sell', $event)"
@@ -782,7 +788,25 @@ const shouldShowTriggerBadge = (rule: LadderAutoSellRule) => {
   return !isYBlockedByBlock(yPx)
 }
 
+const clearHoverStates = () => {
+  hoveredBlockId.value = null
+  hoveredOrderId.value = null
+  hoveredAxisOrderId.value = null
+  hoveredTriggerBlockId.value = null
+}
+
+const onBlockHover = (blockId: string | null) => {
+  hoveredBlockId.value = blockId
+  if (blockId) {
+    hoveredOrderId.value = null
+    hoveredAxisOrderId.value = null
+    hoveredTriggerBlockId.value = null
+  }
+}
+
 const orderDisplayMeta = computed(() => {
+  const activeBlockId = hoveredBlockId.value ?? expandedBlockId.value
+  const avoidY = activeBlockId ? (blockLayout.value[activeBlockId]?.displayY ?? null) : null
   return computeOrderDisplayMeta({
     orders: visibleOrders.value.map(order => ({
       id: order.id,
@@ -792,6 +816,8 @@ const orderDisplayMeta = computed(() => {
     // Never pass hoveredOrderId here: reprioritizing on hover would shift a nudged chip out from under the cursor!
     priorityOrderId: draggingOrder.value?.order.id ?? null,
     blockYPositions: visibleBlockYs.value,
+    avoidY,
+    canvasHeightPx: canvasHeight.value,
   })
 })
 
@@ -942,6 +968,7 @@ const resetViewport = () => {
 const onWheel = (event: WheelEvent) => {
   const factor = event.deltaY < 0 ? 1.12 : 0.89
   zoom.value = Math.min(8, Math.max(0.25, Number((zoom.value * factor).toFixed(3))))
+  clearHoverStates()
 }
 
 const startDragOrder = (order: OrderData, event: PointerEvent) => {
@@ -1129,6 +1156,7 @@ const onPointerCancel = (event: PointerEvent) => {
 const onPointerLeave = () => {
   if (!draggingOrder.value && !draggingTrigger.value && !draggingMergeBlockId.value) {
     hoverPrice.value = null
+    clearHoverStates()
   }
 }
 
@@ -1137,7 +1165,7 @@ watch(
   () => {
     showLayersMenu.value = false
     expandedBlockId.value = null
-    hoveredBlockId.value = null
+    clearHoverStates()
     selectedBlockIds.value = []
     viewportAnchor.value = null
     zoom.value = 1
@@ -1163,8 +1191,36 @@ watch(
     if (expandedBlockId.value && !validIds.has(expandedBlockId.value)) {
       expandedBlockId.value = null
     }
+    if (hoveredBlockId.value && !validIds.has(hoveredBlockId.value)) {
+      hoveredBlockId.value = null
+    }
   }
 )
+
+watch(visibleOrders, (nextOrders) => {
+  const validIds = new Set(nextOrders.map(order => order.id))
+  if (hoveredOrderId.value && !validIds.has(hoveredOrderId.value)) {
+    hoveredOrderId.value = null
+  }
+  if (hoveredAxisOrderId.value && !validIds.has(hoveredAxisOrderId.value)) {
+    hoveredAxisOrderId.value = null
+  }
+})
+
+watch(orderDisplayMeta, (meta) => {
+  if (hoveredOrderId.value && meta[hoveredOrderId.value]?.showChip === false) {
+    hoveredOrderId.value = null
+  }
+  if (hoveredAxisOrderId.value && meta[hoveredAxisOrderId.value]?.showAxis === false) {
+    hoveredAxisOrderId.value = null
+  }
+})
+
+watch(visibleServerTriggerRules, (nextRules) => {
+  if (hoveredTriggerBlockId.value && !nextRules.some(rule => rule.blockId === hoveredTriggerBlockId.value)) {
+    hoveredTriggerBlockId.value = null
+  }
+})
 
 onMounted(() => {
   if (!canvasRef.value) return
@@ -1235,6 +1291,12 @@ defineExpose({
 
 .ladder-canvas.is-dragging {
   cursor: grabbing;
+}
+
+/* While tracking over a Buy Block, highlighted order/trigger chips must never steal pointer events or cause hover flicker */
+.ladder-canvas.is-block-hovering .ladder-order-chip,
+.ladder-canvas.is-block-hovering .ladder-auto-badge {
+  pointer-events: none;
 }
 
 .ladder-vgrid {
@@ -1800,6 +1862,10 @@ defineExpose({
   right: 8px;
   transform: translateY(-50%);
   z-index: 26;
+}
+
+.ladder-block-slot.is-hovered {
+  z-index: 36;
 }
 
 .ladder-block-slot.is-expanded {

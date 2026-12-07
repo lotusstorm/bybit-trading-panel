@@ -283,7 +283,7 @@ describe('price ladder model', () => {
 
     assert.equal(meta.o2.showChip, true)
     assert.equal(meta.o2.showAxis, false)
-    assert.equal(meta.o2.chipOffsetY, 20)
+    assert.ok(Math.abs(meta.o2.chipOffsetY) >= 20)
 
     assert.equal(meta.o3.showChip, false)
     assert.equal(meta.o3.showAxis, false)
@@ -296,5 +296,29 @@ describe('price ladder model', () => {
 
     assert.equal(meta.o6.showChip, true)
     assert.equal(meta.o6.showAxis, true)
+
+    // Highlighted order at the exact same Y as the hovered Buy Block must nudge clear of the block
+    const samePriceMeta = computeOrderDisplayMeta({
+      orders: [{ id: 'sell-at-block', yPx: 180 }],
+      highlightedIds: new Set(['sell-at-block']),
+      blockYPositions: [180],
+      avoidY: 180,
+      canvasHeightPx: 480,
+    })
+    assert.equal(samePriceMeta['sell-at-block'].showChip, true)
+    assert.ok(Math.abs(samePriceMeta['sell-at-block'].chipOffsetY) >= 24)
+
+    // Bottom-edge highlighted order stays inside canvas bounds instead of overflowing below canvasHeightPx
+    const bottomEdgeMeta = computeOrderDisplayMeta({
+      orders: [
+        { id: 'b1', yPx: 468 },
+        { id: 'b2', yPx: 472 },
+      ],
+      highlightedIds: new Set(['b1', 'b2']),
+      avoidY: 470,
+      canvasHeightPx: 480,
+    })
+    assert.ok(468 + bottomEdgeMeta.b1.chipOffsetY <= 466)
+    assert.ok(472 + bottomEdgeMeta.b2.chipOffsetY <= 466)
   })
 })

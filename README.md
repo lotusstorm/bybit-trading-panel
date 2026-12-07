@@ -1,68 +1,124 @@
 # Bybit Trading Panel
 
-Nuxt 4 + Bun Bybit spot trading panel (Price Ladder + Trading Statistics + 24/7 Server Auto/Trailing Triggers) running as a local web app or Chrome Side Panel extension.
+Компактная спотовая торговая панель для **Bybit** с визуальным ценовым стаканом, серверными 24/7 авто- и трейлинг-триггерами и аналитикой PnL. Работает как локальное веб-приложение (`400px`) или как **Chrome Side Panel Extension**.
 
-## Setup
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/price-ladder.png" alt="Визуальный стакан покупок и ордеров" width="250" /><br />
+      <sub><b>Стакан</b> — блоки покупок, ордера и BE</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/block-drawer.png" alt="Карточка блока с продажей и трейлингом" width="250" /><br />
+      <sub><b>Управление блоком</b> — рынок, лимит, трейлинг</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/stats-pair.png" alt="Статистика сделок и кривая PnL" width="250" /><br />
+      <sub><b>Статистика</b> — PnL, кривая и Grid-матчинг</sub>
+    </td>
+  </tr>
+</table>
 
-Install dependencies with [Bun](https://bun.sh):
+> Подробное руководство по всем функциям, примерам сценариев, формулам, горячим клавишам и API: **[docs/guide.md](docs/guide.md)**.
+
+---
+
+## Основные возможности
+
+- **Визуальный ценовой стакан (`Стакан`)**: открытые покупки отображаются блоками прямо на своих ценовых уровнях с живым PnL, полосой покрытия лимитками/триггерами (`орд 45%`, `орд 100%`) и линией безубытка (`BE`).
+- **Перетаскивание ордеров и триггеров**: перенос открытых Limit-ордеров Bybit и серверных триггеров прямо по шкале цены с мгновенной пересборкой PnL и безопасной отменой при прерывании жеста.
+- **Быстрая покупка и сетка (`+ Buy` / `Сетка`)**: выставление одиночного ордера или сетки из 2–6 лимиток вниз по шагу (`−%`) с живым превью уровней `GRID` и симуляцией новой цены безубытка **`NEW BE`**.
+- **Серверные триггеры 24/7 (`Авто` и `Трейлинг`)**: исполняют рыночную продажу на локальном Nitro-сервере по достижении цели `+X%` или откате `−Y%` от максимума — даже при закрытом браузере.
+- **Объединение блоков и пакетные действия**: объединение нескольких покупок в один блок по средневзвешенной цене (чекбоксы или drag-to-merge), пакетный `+X% Тейк` и пакетная продажа по рынку с защитой от случайного клика.
+- **Статистика и портфель (`Статистика`)**: учёт комиссий Bybit (в базовой и котируемой валюте), три алгоритма сопоставления (`Grid` / `LIFO` / `FIFO`) + точная связка по `orderLinkId`, SVG-кривая реализованного PnL, дневная гистограмма, сверка с кошельком, экспорт в CSV и сводка **«Все пары»** по закреплённым инструментам.
+- **Лёгкий и быстрый стек**: **Bun 1.4** + **Nuxt 4.7** + **Vue 3.5** + **Pinia 4** + **Tailwind CSS v4**. Нативные клиенты Bybit V5 REST (`fetch` + `node:crypto`) и HS256 JWT без тяжёлых внешних SDK.
+
+---
+
+## Быстрый старт
+
+### 1. Требования
+
+- [Bun](https://bun.sh) `>= 1.3` (проверено на `1.4.4`)
+- API-ключ Bybit Spot (права чтения баланса/истории + торговля Spot)
+
+### 2. Установка и настройка `.env`
 
 ```bash
 bun install
-```
-
-Copy the env example and fill local secrets:
-
-```bash
 cp .env.example .env
 ```
 
-## Development Server
+Заполните `.env`:
 
-Start the development server on `http://localhost:3000`:
+| Переменная | Обязательна | Описание |
+| --- | :---: | --- |
+| `BYBIT_API_KEY` | Да | API-ключ Bybit (хранится только на сервере) |
+| `BYBIT_API_SECRET` | Да | Секрет API Bybit (хранится только на сервере) |
+| `BYBIT_TESTNET` | Нет | `true` для работы с `api-testnet.bybit.com` (по умолчанию `false`) |
+| `JWT_SECRET` | Да | Секрет подписи JWT-токенов сессии (минимум 32 символа) |
+| `MASTER_PASSWORD` | Да | Мастер-пароль входа в панель (минимум 16 символов) |
+| `API_BASE` | Для расширения | Базовый URL локального сервера, например `http://localhost:3000` |
+| `CORS_ORIGINS` | Для расширения | Список разрешённых origin через запятую (включая `chrome-extension://<ID>`) |
+
+### 3. Запуск
 
 ```bash
 bun run dev
 ```
 
-## Checks & Tests
+Панель откроется на `http://localhost:3000`. Введите `MASTER_PASSWORD` на экране входа — токен сохранится в `localStorage` на 12 часов.
 
-```bash
-bun run lint
-bun run typecheck
-bun run test:logic
-```
+---
 
-## Chrome Extension Build
+## Сборка Chrome Side Panel Extension
 
-Set an absolute API URL before building the extension:
+Панель поддерживает работу в боковой панели Chrome, обращаясь к локально запущенному Nitro-серверу (`bun run dev` или `bun run preview`).
 
-```env
-API_BASE=http://localhost:3000
-CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,chrome-extension://your-extension-id
-```
+1. Укажите в `.env`:
+   ```env
+   API_BASE=http://localhost:3000
+   CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,chrome-extension://your-extension-id
+   ```
+2. Соберите и проверьте расширение:
+   ```bash
+   bun run build:extension
+   ```
+3. Откройте `chrome://extensions`, включите **Режим разработчика (Developer mode)** и нажмите **Загрузить распакованное расширение** → выберите папку `.output/public`.
+4. Скопируйте выданный Chrome ID расширения, подставьте его в `CORS_ORIGINS` в `.env`, перезапустите сервер (`bun run dev`) и пересоберите расширение.
+5. Для упаковки в архив (`.output/bybit-trading-panel-extension.zip`):
+   ```bash
+   bun run package:extension
+   ```
 
-Build the unpacked extension:
+---
 
-```bash
-bun run build:extension
-```
+## Команды разработки и проверки
 
-Load `.output/public` in Chrome via `chrome://extensions` with Developer mode enabled.
-After Chrome assigns the extension ID, replace `chrome-extension://your-extension-id` in `.env`, restart `bun run dev`, and rebuild the extension.
+| Команда | Назначение |
+| --- | --- |
+| `bun run dev` | Локальный dev-сервер (Nuxt + Nitro API + 24/7 вотчер триггеров) |
+| `bun test` | Все юнит-тесты (`tests/`, 33 теста) |
+| `bun run lint` | Проверка ESLint |
+| `bun run typecheck` | Полная проверка типов TypeScript / Vue (`vue-tsc`) |
+| `bun run build` | Production-сборка сервера (`.output/server`) |
+| `bun run preview` | Запуск production-сборки |
+| `bun run build:extension` | Генерация и валидация Chrome Extension (`.output/public`) |
+| `bun run package:extension` | Сборка и упаковка Chrome Extension в `.zip` |
+| `bun audit` | Аудит безопасности зависимостей |
 
-Create a zip archive for distribution:
+---
 
-```bash
-bun run package:extension
-```
+## Безопасность
 
-The archive is written to `.output/bybit-trading-panel-extension.zip`.
+- API-ключи Bybit, `JWT_SECRET` и `MASTER_PASSWORD` читаются только в `server/` и никогда не попадают в клиентский бандл.
+- Вход защищён constant-time проверкой SHA-256 хеша пароля и rate-limit по IP (`5` попыток / минута).
+- JWT реализован на нативном `node:crypto` по схеме **Verify-Then-Parse** (строго `HS256`, защита от `alg: none` и подмены подписи).
+- Все API-ответы отдаются с заголовками `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` и строгим allowlist CORS.
+- Локальный кэш истории сделок и база серверных триггеров хранятся в `.data/` (исключено из git).
 
-## Production
+---
 
-Build and preview:
+## Документация
 
-```bash
-bun run build
-bun run preview
-```
+- **[Полное руководство пользователя и архитектура (docs/guide.md)](docs/guide.md)** — разбор всех экранов со скриншотами, примеры торговых сценариев, формулы расчёта BE/триггеров, горячие клавиши и справочник API.

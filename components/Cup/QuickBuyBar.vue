@@ -402,8 +402,8 @@ const submitBuy = () => {
 
 .quick-buy-grid-fields {
   display: grid;
-  grid-template-columns: 1.35fr 0.85fr 0.75fr 1.1fr;
-  gap: 5px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 6px;
 }
 
 .quick-field {
