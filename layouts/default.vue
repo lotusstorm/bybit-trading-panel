@@ -1,6 +1,6 @@
 <template>
   <div
-    class="w-[400px] max-w-full h-[100dvh] min-h-0 bg-bg-base text-text-primary px-2 py-2 font-sans select-none border border-border-subtle overflow-hidden flex flex-col gap-2 relative">
+    class="w-[400px] max-w-full h-full min-h-0 bg-bg-base text-text-primary px-2 py-2 font-sans select-none border border-border-subtle overflow-hidden flex flex-col gap-2 relative">
 
     <!-- Login Overlay -->
     <div

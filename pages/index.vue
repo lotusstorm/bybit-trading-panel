@@ -1207,7 +1207,9 @@ onUnmounted(() => {
 
 <style scoped>
 .terminal-page {
+  flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
 }
 
 .terminal-header {
