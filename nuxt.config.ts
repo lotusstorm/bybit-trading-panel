@@ -47,7 +47,8 @@ export default defineNuxtConfig({
     corsOrigins: process.env.CORS_ORIGINS || '',
     // Public keys (client & server)
     public: {
-      apiBase: process.env.API_BASE || ''
+      apiBase: process.env.API_BASE || '',
+      bybitTestnet: process.env.BYBIT_TESTNET === 'true'
     }
   },
 

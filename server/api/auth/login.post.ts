@@ -18,6 +18,12 @@ const pruneExpiredAttempts = (now: number) => {
     for (const [k, rec] of attempts.entries()) {
         if (rec.resetAt <= now) attempts.delete(k)
     }
+    // Hard cap against memory growth under IP-spray flood
+    while (attempts.size > MAX_TRACKED_KEYS) {
+        const oldestKey = attempts.keys().next().value
+        if (oldestKey === undefined) break
+        attempts.delete(oldestKey)
+    }
 }
 
 const assertNotRateLimited = (key: string) => {

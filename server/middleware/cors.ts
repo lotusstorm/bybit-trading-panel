@@ -11,7 +11,7 @@ const parseAllowedOrigins = (value: unknown) => {
     return new Set(
         value
             .split(',')
-            .map(origin => origin.trim())
+            .map(origin => origin.trim().replace(/\/+$/, ''))
             .filter(Boolean)
     );
 };

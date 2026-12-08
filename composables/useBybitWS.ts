@@ -173,7 +173,10 @@ const createBybitWS = () => {
     }
   }
 
-  const { status: publicStatus, send: publicSend } = useWebSocket('wss://stream.bybit.com/v5/public/spot', {
+  const config = useRuntimeConfig()
+  const wsHost = config.public.bybitTestnet ? 'wss://stream-testnet.bybit.com' : 'wss://stream.bybit.com'
+
+  const { status: publicStatus, send: publicSend } = useWebSocket(`${wsHost}/v5/public/spot`, {
     autoReconnect: {
       delay: 3_000,
     },
@@ -191,7 +194,7 @@ const createBybitWS = () => {
     },
   })
 
-  const { status: privateStatus, open: privateOpen, close: privateClose } = useWebSocket('wss://stream.bybit.com/v5/private', {
+  const { status: privateStatus, open: privateOpen, close: privateClose } = useWebSocket(`${wsHost}/v5/private`, {
     autoReconnect: {
       delay: 3_000,
     },

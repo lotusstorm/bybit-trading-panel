@@ -296,6 +296,21 @@ export class BybitRestClient {
 }
 
 let cachedClient: { cacheKey: string; client: BybitRestClient } | null = null
+let cachedPublicClient: { testnet: boolean; client: BybitRestClient } | null = null
+
+export const usePublicBybitClient = (): BybitRestClient => {
+  const config = useRuntimeConfig()
+  const testnet = Boolean(config.bybitTestnet)
+  if (config.bybitApiKey && config.bybitApiSecret) {
+    return useBybitClient()
+  }
+  if (cachedPublicClient && cachedPublicClient.testnet === testnet) {
+    return cachedPublicClient.client
+  }
+  const client = new BybitRestClient({ key: '', secret: '', testnet })
+  cachedPublicClient = { testnet, client }
+  return client
+}
 
 export const useBybitClient = (): BybitRestClient => {
   const config = useRuntimeConfig()

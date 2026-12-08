@@ -253,7 +253,8 @@
       <button
         type="button"
         class="market-sell-btn"
-        :disabled="busy || sellQty <= 0 || currentPrice <= 0 || Boolean(sellValidationBlocking)"
+        :title="marketSellBlocking || undefined"
+        :disabled="busy || sellQty <= 0 || currentPrice <= 0 || Boolean(marketSellBlocking)"
         @click="handleMarketSell">
         <LucideLoader2 v-if="busyAction === 'market'" class="w-3.5 h-3.5 animate-spin" />
         <LucideZap v-else class="w-3.5 h-3.5" />
@@ -364,7 +365,8 @@
             type="button"
             class="auto-apply-btn"
             :class="applyBtnClass"
-            :disabled="busy || sellQty <= 0 || profitPct <= 0 || isAutoTargetAlreadyReached || Boolean(sellValidationBlocking)"
+            :title="autoSellBlocking || undefined"
+            :disabled="busy || sellQty <= 0 || profitPct <= 0 || isAutoTargetAlreadyReached || Boolean(autoSellBlocking)"
             @click="handleAutoSellApply">
             <LucideLoader2 v-if="busyAction === 'auto'" class="w-3.5 h-3.5 animate-spin" />
             <template v-else-if="autoMode === 'limit'">
@@ -590,20 +592,30 @@ const estimatedTargetProfitUsd = computed(() => {
   return Math.max(0, (targetSellPrice.value - props.block.entryPrice) * sellQty.value)
 })
 
-const sellValidationBlocking = computed(() => {
+const validateSellAmount = (usdtValue: number) => {
   const rules = props.instrumentRules
   if (!rules || sellQty.value <= 0) return ''
   if (rules.minOrderQty > 0 && sellQty.value < rules.minOrderQty) {
     return `Ниже минимума Bybit: мин. ${formatQty(rules.minOrderQty)} ${props.baseCoin}`
   }
-  if (rules.minOrderAmt > 0 && estimatedMarketUsdt.value > 0 && estimatedMarketUsdt.value < rules.minOrderAmt) {
+  if (rules.minOrderAmt > 0 && usdtValue > 0 && usdtValue < rules.minOrderAmt) {
     return `Ниже минимума Bybit: мин. $${trimFixed(rules.minOrderAmt, 2)}`
   }
   return ''
+}
+
+const marketSellBlocking = computed(() => validateSellAmount(estimatedMarketUsdt.value))
+const autoSellBlocking = computed(() => {
+  const effectivePrice = autoMode.value === 'trailing'
+    ? targetSellPrice.value * (1 - Math.max(0.2, Math.min(30, Number(trailPct.value) || 1.5)) / 100)
+    : targetSellPrice.value
+  return validateSellAmount(sellQty.value * effectivePrice)
 })
 
 const sellValidationWarning = computed(() => {
-  if (sellValidationBlocking.value) return sellValidationBlocking.value
+  if (marketSellBlocking.value && autoSellBlocking.value) return marketSellBlocking.value
+  if (marketSellBlocking.value) return `${marketSellBlocking.value} (по рынку — продажа по цели доступна)`
+  if (autoSellBlocking.value) return `${autoSellBlocking.value} (по цели)`
   if (hasCoverage.value && sellQty.value > (props.coverage?.freeQty ?? props.block.qty) + 1e-8) {
     return `Внимание: свободный остаток блока ${formatQty(props.coverage?.freeQty ?? 0)} ${props.baseCoin}`
   }
@@ -669,13 +681,13 @@ watch(
 )
 
 const handleMarketSell = () => {
-  if (sellQty.value <= 0 || sellValidationBlocking.value) return
+  if (sellQty.value <= 0 || marketSellBlocking.value) return
   emit('market-sell', { block: props.block, qty: sellQty.value })
 }
 
 const handleAutoSellApply = () => {
   const pct = Number(profitPct.value)
-  if (sellQty.value <= 0 || !Number.isFinite(pct) || pct <= 0 || isAutoTargetAlreadyReached.value || sellValidationBlocking.value) return
+  if (sellQty.value <= 0 || !Number.isFinite(pct) || pct <= 0 || isAutoTargetAlreadyReached.value || autoSellBlocking.value) return
   emit('apply-auto-sell', {
     block: props.block,
     mode: autoMode.value,

@@ -1,4 +1,4 @@
-import { useBybitClient } from '~/server/utils/bybit'
+import { usePublicBybitClient } from '~/server/utils/bybit'
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
 import { normalizeLegacySymbol } from '~/utils/constants'
 
@@ -24,7 +24,7 @@ const fetchAllSpotTickers = async (): Promise<Record<string, SpotTickerPrice>> =
 
   inFlightTickers = (async () => {
     try {
-      const client = useBybitClient()
+      const client = usePublicBybitClient()
       const response = await client.getTickers({ category: 'spot' })
       if (response.retCode !== 0) {
         throw createError({ statusCode: 400, statusMessage: response.retMsg })

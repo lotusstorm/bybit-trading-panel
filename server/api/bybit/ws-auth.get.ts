@@ -15,7 +15,7 @@ export default defineEventHandler(async (event) => {
         });
     }
 
-    const expires = Date.now() + 10000; // 10 seconds from now
+    const expires = Date.now() + 30_000; // 30s window handles minor local clock skew
     const signature = crypto
         .createHmac('sha256', apiSecret)
         .update(`GET/realtime${expires}`)

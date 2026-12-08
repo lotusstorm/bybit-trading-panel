@@ -110,7 +110,7 @@
       @wheel="onStageWheel"
       @touchstart.passive="onStageTouchStart"
       @touchend.passive="onStageTouchEnd"
-      @touchcancel.passive="touchStartState = null">
+      @touchcancel.passive="onStageTouchCancel">
       <PriceLadderCanvas
         v-show="activeView === 'ladder'"
         ref="ladderCanvasRef"
@@ -207,6 +207,8 @@ import PriceLadderCanvas from '~/components/Cup/PriceLadderCanvas.vue'
 import QuickBuyBar from '~/components/Cup/QuickBuyBar.vue'
 import TradingStatsPanel, { type PortfolioPairRow } from '~/components/Cup/TradingStatsPanel.vue'
 import { useBybitWS } from '~/composables/useBybitWS'
+import { usePairSwipe } from '~/composables/usePairSwipe'
+import { useServerTriggers } from '~/composables/useServerTriggers'
 import { useTradeAlerts } from '~/composables/useTradeAlerts'
 import { useTradingProvider } from '~/services/api'
 import { useAuthStore } from '~/stores/auth'
@@ -215,7 +217,6 @@ import { useOrdersStore } from '~/stores/orders'
 import { usePriceLadderStore } from '~/stores/priceLadder'
 import type { TradeData } from '~/types'
 import { UI_SIZE, UI_VARIANT } from '~/types/ui'
-import type { ServerAutoTriggerRule } from '~/utils/autoTriggerMath'
 import {
   CUP_DAY_FILTERS,
   CUP_HISTORY_FILTER,
@@ -256,7 +257,20 @@ const { publicStatus, balanceUpdates, orderUpdates } = useBybitWS()
 const { soundEnabled, toggleSound, notifyTradeEvent } = useTradeAlerts()
 
 const ladderCanvasRef = ref<InstanceType<typeof PriceLadderCanvas> | null>(null)
-const serverOnline = ref(true)
+const {
+  serverTriggers,
+  serverOnline,
+  fetchServerTriggers,
+  saveServerTriggerRule,
+  deleteServerTriggerById,
+  deleteServerTriggersForBlock,
+  startTriggerPolling,
+  stopTriggerPolling,
+} = useServerTriggers({
+  onToast: (tone, message) => showToast(tone, message),
+  onTradeAlert: notifyTradeEvent,
+  onTriggerExecuted: () => schedulePostExecutionRefresh(),
+})
 
 const connectionStatusClass = computed(() => {
   if (!serverOnline.value) return 'is-offline'
@@ -280,7 +294,6 @@ const loadedPair = ref('')
 const trades = ref<TradeData[]>([])
 const baseBalance = ref<number | null>(null)
 const usdtBalance = ref<number | null>(null)
-const serverTriggers = ref<ServerAutoTriggerRule[]>([])
 
 const showQuickBuy = ref(false)
 const quickBuyPrice = ref(0)
@@ -297,15 +310,26 @@ const portfolioRows = ref<PortfolioPairRow[]>([])
 const portfolioLoading = ref(false)
 const portfolioLoadedKey = ref('')
 
-const seenFinishedTriggerIds = new Set<string>()
 const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
-let triggerPollTimer: ReturnType<typeof setInterval> | undefined
 let refreshRequestId = 0
 
 const activePair = computed({
   get: () => market.activePair,
   set: (val) => market.setActivePair(val),
+})
+
+const {
+  onStageWheel,
+  onStageTouchStart,
+  onStageTouchEnd,
+  onStageTouchCancel,
+} = usePairSwipe({
+  getPinnedPairs: () => market.pinnedPairs,
+  getActivePair: () => activePair.value,
+  setActivePair: (pair) => {
+    activePair.value = pair
+  },
 })
 
 const baseCoin = computed(() => market.activePairRules?.baseCoin ?? activePair.value.split('/')[0] ?? '')
@@ -486,53 +510,6 @@ const closeQuickBuy = () => {
   showQuickBuy.value = false
   gridPreviewLevels.value = []
   simulatedBePrice.value = 0
-}
-
-const fetchServerTriggers = async () => {
-  if (!auth.isAuthenticated || !auth.token) return
-  try {
-    const list = await useApiFetch<ServerAutoTriggerRule[]>('/api/triggers', {
-      headers: { Authorization: `Bearer ${auth.token}` },
-    })
-    serverOnline.value = true
-    serverTriggers.value = list
-
-    let hasNewFinished = false
-    for (const rule of list) {
-      if (rule.status === 'active') continue
-      const key = `${rule.id}:${rule.triggeredAt ?? rule.updatedAt}`
-      if (seenFinishedTriggerIds.has(key)) continue
-      seenFinishedTriggerIds.add(key)
-      hasNewFinished = true
-
-      if (rule.status === 'triggered') {
-        if (rule.sourceOrderIds.length > 1) {
-          ladderStore.recordBlockSellAttribution(rule.pair, rule.sourceOrderIds, rule.qty)
-        }
-        const msg = `${rule.mode === 'trailing' ? 'Трейлинг' : 'Автопродажа'} ${rule.pair}: ${rule.qty} @ ${rule.triggeredPrice ?? rule.targetPrice}`
-        showToast('success', msg)
-        notifyTradeEvent('Bybit: автопродажа сработала', msg, 'success')
-      } else if (rule.status === 'failed') {
-        const msg = `Ошибка триггера ${rule.pair}: ${rule.lastError || 'отклонён биржей'}`
-        showToast('error', msg)
-        notifyTradeEvent('Bybit: ошибка триггера', msg, 'error')
-      }
-    }
-
-    if (hasNewFinished) {
-      void useApiFetch('/api/triggers?clearFinished=true', {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${auth.token}` },
-      }).catch(() => undefined)
-      schedulePostExecutionRefresh()
-    }
-  } catch (error) {
-    if (isHttpStatusCode(error, 401)) {
-      auth.logout()
-    } else {
-      serverOnline.value = false
-    }
-  }
 }
 
 const fetchBalances = async (pair: string) => {
@@ -756,7 +733,7 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
     }
     if (qty >= block.qty * 0.995) {
       ladderStore.removeAutoSellRule(pair, block.id)
-      void deleteServerTriggerSilent(pair, block.id).catch(() => undefined)
+      void deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
     }
 
     showToast('success', `Продано по рынку: ${formatQty(qty)} ${baseCoin.value}`)
@@ -834,19 +811,15 @@ const handleApplyAutoSell = async ({
     }
 
     // Server-side 24/7 Auto or Trailing trigger
-    await useApiFetch('/api/triggers', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${auth.token}` },
-      body: {
-        pair,
-        blockId: block.id,
-        sourceOrderIds: block.sourceOrderIds,
-        mode,
-        entryPrice: block.entryPrice,
-        qty,
-        profitPct,
-        trailPct: mode === 'trailing' ? (trailPct ?? 1.5) : 0,
-      },
+    await saveServerTriggerRule({
+      pair,
+      blockId: block.id,
+      sourceOrderIds: block.sourceOrderIds,
+      mode,
+      entryPrice: block.entryPrice,
+      qty,
+      profitPct,
+      trailPct: mode === 'trailing' ? (trailPct ?? 1.5) : 0,
     })
 
     await fetchServerTriggers()
@@ -894,20 +867,16 @@ const handleEditAutoRule = async ({
   }
 
   try {
-    await useApiFetch('/api/triggers', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${auth.token}` },
-      body: {
-        id: existing.id,
-        pair,
-        blockId: existing.blockId,
-        sourceOrderIds: existing.sourceOrderIds,
-        mode: existing.mode,
-        entryPrice: existing.entryPrice,
-        qty: existing.qty,
-        profitPct: Math.max(0.1, nextProfitPct),
-        trailPct: existing.mode === 'trailing' ? (existing.trailPct || 1.5) : 0,
-      },
+    await saveServerTriggerRule({
+      id: existing.id,
+      pair,
+      blockId: existing.blockId,
+      sourceOrderIds: existing.sourceOrderIds,
+      mode: existing.mode,
+      entryPrice: existing.entryPrice,
+      qty: existing.qty,
+      profitPct: Math.max(0.1, nextProfitPct),
+      trailPct: existing.mode === 'trailing' ? (existing.trailPct || 1.5) : 0,
     })
     await fetchServerTriggers()
     showToast('success', `Триггер перенесён на ${formatPrice(newTargetPrice)} (+${Math.max(0.1, nextProfitPct)}%)`)
@@ -916,67 +885,130 @@ const handleEditAutoRule = async ({
   }
 }
 
-const handleBatchTakeProfit = async ({ blocks, profitPct }: { blocks: LadderBuyBlock[]; profitPct: number }) => {
+const handleBatchTakeProfit = async ({
+  blocks,
+  mode,
+  profitPct,
+  trailPct,
+}: {
+  blocks: LadderBuyBlock[]
+  mode: AutoSellMode
+  profitPct: number
+  trailPct?: number
+}) => {
   const pair = activePair.value
   if (blocks.length === 0 || profitPct <= 0) return
 
   batchBusy.value = true
   let placed = 0
-  let skipped = 0
+  let skippedNoFree = 0
+  let skippedBelowMarket = 0
+  let skippedBelowMin = 0
   let lastErr = ''
+  const effectiveTrailPct = Math.max(0.2, Math.min(30, trailPct ?? 1.5))
+  const minQty = market.activePairRules?.minOrderQty ?? 0
+  const minAmt = market.activePairRules?.minOrderAmt ?? 0
 
   try {
     for (const block of blocks) {
       const freeQty = blockOrderCoverage.value[block.id]?.freeQty ?? block.qty
       if (freeQty <= 1e-8) {
-        skipped += 1
+        skippedNoFree += 1
         continue
       }
       const targetPrice = calculateAutoSellTargetPrice(block.entryPrice, profitPct)
-      const linkId = encodeBlockOrderLinkId(block.sourceOrderIds)
-      const ok = await provider.createOrder(
-        pair,
-        OrderSide.SELL,
-        freeQty,
-        targetPrice,
-        undefined,
-        undefined,
-        'Limit',
-        linkId
-      )
-      if (ok) {
-        placed += 1
-        if (provider.lastCreatedOrderId) {
-          ordersStore.upsertOrder({
-            id: provider.lastCreatedOrderId,
-            type: OrderSide.SELL,
-            price: targetPrice,
+      const effectiveFloorPrice = mode === 'trailing'
+        ? targetPrice * (1 - effectiveTrailPct / 100)
+        : targetPrice
+
+      if ((minQty > 0 && freeQty < minQty) || (minAmt > 0 && freeQty * effectiveFloorPrice < minAmt)) {
+        skippedBelowMin += 1
+        continue
+      }
+
+      if (mode === 'limit') {
+        const linkId = encodeBlockOrderLinkId(block.sourceOrderIds)
+        const ok = await provider.createOrder(
+          pair,
+          OrderSide.SELL,
+          freeQty,
+          targetPrice,
+          undefined,
+          undefined,
+          'Limit',
+          linkId
+        )
+        if (ok) {
+          placed += 1
+          if (provider.lastCreatedOrderId) {
+            ordersStore.upsertOrder({
+              id: provider.lastCreatedOrderId,
+              type: OrderSide.SELL,
+              price: targetPrice,
+              qty: freeQty,
+              estProfit: 0,
+              status: 'New',
+              orderLinkId: linkId,
+            })
+          }
+          ladderStore.setAutoSellRule(pair, {
+            blockId: block.id,
+            mode: 'limit',
+            entryPrice: block.entryPrice,
+            profitPct,
             qty: freeQty,
-            estProfit: 0,
-            status: 'New',
-            orderLinkId: linkId,
+            enabled: true,
           })
+        } else {
+          lastErr = provider.lastError || 'ошибка Bybit'
         }
-        ladderStore.setAutoSellRule(pair, {
+        continue
+      }
+
+      if (mode === 'auto' && livePrice.value > 0 && targetPrice <= livePrice.value) {
+        skippedBelowMarket += 1
+        continue
+      }
+
+      try {
+        await saveServerTriggerRule({
+          pair,
           blockId: block.id,
-          mode: 'limit',
+          sourceOrderIds: block.sourceOrderIds,
+          mode,
           entryPrice: block.entryPrice,
-          profitPct,
           qty: freeQty,
-          enabled: true,
+          profitPct,
+          trailPct: mode === 'trailing' ? effectiveTrailPct : 0,
         })
-      } else {
-        lastErr = provider.lastError || 'ошибка Bybit'
+        placed += 1
+      } catch (error) {
+        lastErr = getStatusMessage(error, 'ошибка сохранения триггера')
       }
     }
 
+    const totalSkipped = skippedNoFree + skippedBelowMarket + skippedBelowMin
     if (placed > 0) {
-      showToast('success', `Выставлено ${placed} лимиток Sell (+${profitPct}%)${skipped > 0 ? `, пропущено ${skipped}` : ''}`)
-      scheduleOrdersRefresh()
-    } else if (skipped === blocks.length) {
-      showToast('error', 'Весь объём выбранных блоков уже выставлен в ордерах')
+      const skippedSuffix = totalSkipped > 0 ? `, пропущено ${totalSkipped}` : ''
+      if (mode === 'limit') {
+        showToast('success', `Выставлено ${placed} лимиток Sell (+${profitPct}%)${skippedSuffix}`)
+        scheduleOrdersRefresh()
+      } else {
+        await fetchServerTriggers()
+        const label = mode === 'trailing'
+          ? `Включено ${placed} трейлингов (+${profitPct}%, −${effectiveTrailPct}%)`
+          : `Включено ${placed} автопродаж (+${profitPct}%)`
+        showToast('success', `${label}${skippedSuffix}`)
+      }
+    } else if (skippedBelowMin > 0 && skippedBelowMin + skippedNoFree === blocks.length) {
+      showToast('error', `Свободный объём выбранных блоков меньше минимума Bybit (${minAmt > 0 ? `$${minAmt}` : minQty})`)
+    } else if (skippedBelowMarket > 0 && skippedBelowMarket + skippedNoFree + skippedBelowMin === blocks.length) {
+      showToast('error', 'Цели автопродажи для выбранных блоков ниже текущей цены — увеличь %')
+    } else if (skippedNoFree === blocks.length) {
+      showToast('error', 'Весь объём выбранных блоков уже распределён в ордерах и триггерах')
     } else {
-      showToast('error', `Не удалось выставить тейки: ${lastErr}`)
+      const errLabel = mode === 'limit' ? 'Не удалось выставить лимитки' : 'Не удалось создать триггеры'
+      showToast('error', `${errLabel}: ${lastErr}`)
     }
   } finally {
     batchBusy.value = false
@@ -1023,10 +1055,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
 
     for (const srv of triggersToCancel) {
       try {
-        await useApiFetch(`/api/triggers?id=${encodeURIComponent(srv.id)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${auth.token}` },
-        })
+        await deleteServerTriggerById(srv.id)
         cancelledTriggers += 1
       } catch (err) {
         lastErr = getStatusMessage(err, 'ошибка отмены триггера')
@@ -1062,15 +1091,22 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
 
   batchBusy.value = true
   let sold = 0
-  let skipped = 0
+  let skippedNoFree = 0
+  let skippedBelowMin = 0
   let lastErr = ''
+  const minQty = market.activePairRules?.minOrderQty ?? 0
+  const minAmt = market.activePairRules?.minOrderAmt ?? 0
 
   try {
     for (const block of blocks) {
       const lockedInLimit = blockOrderCoverage.value[block.id]?.limitOrderQty ?? 0
       const freeQty = Math.max(0, block.qty - lockedInLimit)
       if (freeQty <= 1e-8) {
-        skipped += 1
+        skippedNoFree += 1
+        continue
+      }
+      if ((minQty > 0 && freeQty < minQty) || (minAmt > 0 && freeQty * sellPrice < minAmt)) {
+        skippedBelowMin += 1
         continue
       }
       const ok = await provider.createOrder(
@@ -1090,17 +1126,20 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
         }
         if (freeQty >= block.qty * 0.995) {
           ladderStore.removeAutoSellRule(pair, block.id)
-          void deleteServerTriggerSilent(pair, block.id).catch(() => undefined)
+          void deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
         }
       } else {
         lastErr = provider.lastError || 'ошибка Bybit'
       }
     }
 
+    const totalSkipped = skippedNoFree + skippedBelowMin
     if (sold > 0) {
-      showToast('success', `Продано по рынку: ${sold} бл.${skipped > 0 ? `, пропущено ${skipped}` : ''}`)
+      showToast('success', `Продано по рынку: ${sold} бл.${totalSkipped > 0 ? `, пропущено ${totalSkipped}` : ''}`)
       schedulePostExecutionRefresh()
-    } else if (skipped === blocks.length) {
+    } else if (skippedBelowMin > 0 && skippedBelowMin + skippedNoFree === blocks.length) {
+      showToast('error', `Свободный объём выбранных блоков меньше минимума Bybit (${minAmt > 0 ? `$${minAmt}` : minQty})`)
+    } else if (skippedNoFree === blocks.length) {
       showToast('error', 'Свободного объёма для продажи нет (всё в лимитках)')
     } else {
       showToast('error', `Не удалось продать блоки: ${lastErr}`)
@@ -1114,26 +1153,16 @@ const handleCancelAutoRule = async ({ blockId, ruleId }: { blockId: string; rule
   const pair = activePair.value
   ladderStore.removeAutoSellRule(pair, blockId, ruleId)
   try {
-    const query = ruleId
-      ? `id=${encodeURIComponent(ruleId)}`
-      : `pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`
-    await useApiFetch(`/api/triggers?${query}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${auth.token}` },
-    })
+    if (ruleId) {
+      await deleteServerTriggerById(ruleId)
+    } else {
+      await deleteServerTriggersForBlock(pair, blockId)
+    }
     await fetchServerTriggers()
     showToast('success', 'Серверный триггер отключён')
   } catch (error) {
     showToast('error', getStatusMessage(error, 'Не удалось отключить триггер'))
   }
-}
-
-const deleteServerTriggerSilent = async (pair: string, blockId: string) => {
-  if (!auth.token) return
-  await useApiFetch(`/api/triggers?pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${auth.token}` },
-  })
 }
 
 const handleMergeBlocks = async (sourceOrderIds: string[]) => {
@@ -1153,12 +1182,7 @@ const handleMergeBlocks = async (sourceOrderIds: string[]) => {
 
   if (staleServerTriggers.length > 0) {
     await Promise.all(
-      staleServerTriggers.map(srv =>
-        useApiFetch(`/api/triggers?id=${encodeURIComponent(srv.id)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${auth.token}` },
-        }).catch(() => undefined)
-      )
+      staleServerTriggers.map(srv => deleteServerTriggerById(srv.id).catch(() => undefined))
     )
     await fetchServerTriggers()
     showToast('success', `Блоки объединены (${created.sourceOrderIds.length}), старые триггеры сняты`)
@@ -1175,7 +1199,7 @@ const handleUnmergeBlock = async (blockId: string) => {
     srv => srv.status === 'active' && srv.pair.toUpperCase() === pair.toUpperCase() && srv.blockId === blockId
   )
   if (hasActiveServerTrigger) {
-    await deleteServerTriggerSilent(pair, blockId).catch(() => undefined)
+    await deleteServerTriggersForBlock(pair, blockId).catch(() => undefined)
     await fetchServerTriggers()
     showToast('success', 'Блок разъединён, его триггер снят')
   } else {
@@ -1355,14 +1379,6 @@ watch(() => market.activePair, async (nextPair) => {
   void refreshData({ blocking: !hadCache })
 })
 
-const startTriggerPolling = () => {
-  if (triggerPollTimer) clearInterval(triggerPollTimer)
-  triggerPollTimer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.hidden) return
-    void fetchServerTriggers()
-  }, 5_000)
-}
-
 const handleVisibilityChange = () => {
   if (typeof document !== 'undefined' && !document.hidden && auth.isAuthenticated) {
     void fetchServerTriggers()
@@ -1376,111 +1392,11 @@ watch(
       const hadCache = await hydratePairFromCache(activePair.value)
       void refreshData({ blocking: !hadCache })
       startTriggerPolling()
-    } else if (triggerPollTimer) {
-      clearInterval(triggerPollTimer)
-      triggerPollTimer = undefined
+    } else {
+      stopTriggerPolling()
     }
   }
 )
-
-const SWIPE_BLOCKED_SELECTOR = 'input, textarea, select, .buy-block-grip, .buy-block-drawer, .quick-buy-bar, .ladder-order-chip, .ladder-auto-badge, .ladder-axis-zoom-zone'
-const SWIPE_WHEEL_THRESHOLD_PX = 55
-const SWIPE_TOUCH_THRESHOLD_PX = 55
-const SWIPE_COOLDOWN_MS = 500
-
-let swipeAccumX = 0
-let swipeResetTimer: ReturnType<typeof setTimeout> | undefined
-let lastSwipeSwitchAt = 0
-let touchStartState: { x: number; y: number; at: number } | null = null
-
-const switchPinnedPair = (direction: 1 | -1) => {
-  const pinned = market.pinnedPairs
-  if (pinned.length < 2) return
-  const currentIdx = pinned.indexOf(activePair.value)
-  const nextIdx = currentIdx === -1
-    ? (direction > 0 ? 0 : pinned.length - 1)
-    : (currentIdx + direction + pinned.length) % pinned.length
-  const nextPair = pinned[nextIdx]
-  if (nextPair && nextPair !== activePair.value) {
-    activePair.value = nextPair
-  }
-}
-
-const isSwipeBlockedTarget = (target: EventTarget | null): boolean => {
-  return target instanceof Element && Boolean(target.closest(SWIPE_BLOCKED_SELECTOR))
-}
-
-const onStageWheel = (event: WheelEvent) => {
-  if (event.ctrlKey || event.metaKey || event.altKey || market.pinnedPairs.length < 2) return
-  if (isSwipeBlockedTarget(event.target)) return
-
-  const pixelDeltaX = event.deltaMode === 1
-    ? event.deltaX * 24
-    : event.deltaMode === 2
-      ? event.deltaX * 320
-      : event.deltaX
-  const pixelDeltaY = event.deltaMode === 1
-    ? event.deltaY * 18
-    : event.deltaMode === 2
-      ? event.deltaY * 320
-      : event.deltaY
-
-  const absX = Math.abs(pixelDeltaX)
-  const absY = Math.abs(pixelDeltaY)
-  if (absX <= absY * 1.5 || absX < 4) return
-
-  event.preventDefault()
-
-  const now = performance.now()
-  if (now - lastSwipeSwitchAt < SWIPE_COOLDOWN_MS) {
-    swipeAccumX = 0
-    return
-  }
-
-  swipeAccumX += pixelDeltaX
-  if (swipeResetTimer) clearTimeout(swipeResetTimer)
-  swipeResetTimer = setTimeout(() => {
-    swipeAccumX = 0
-    swipeResetTimer = undefined
-  }, 160)
-
-  if (Math.abs(swipeAccumX) >= SWIPE_WHEEL_THRESHOLD_PX) {
-    const dir: 1 | -1 = swipeAccumX > 0 ? 1 : -1
-    swipeAccumX = 0
-    lastSwipeSwitchAt = now
-    switchPinnedPair(dir)
-  }
-}
-
-const onStageTouchStart = (event: TouchEvent) => {
-  if (event.touches.length !== 1 || market.pinnedPairs.length < 2) {
-    touchStartState = null
-    return
-  }
-  if (isSwipeBlockedTarget(event.target)) {
-    touchStartState = null
-    return
-  }
-  const touch = event.touches[0]
-  if (!touch) return
-  touchStartState = { x: touch.clientX, y: touch.clientY, at: performance.now() }
-}
-
-const onStageTouchEnd = (event: TouchEvent) => {
-  if (!touchStartState) return
-  const start = touchStartState
-  touchStartState = null
-  const touch = event.changedTouches[0]
-  if (!touch) return
-
-  const dx = touch.clientX - start.x
-  const dy = touch.clientY - start.y
-  const elapsed = performance.now() - start.at
-  if (elapsed > 600) return
-  if (Math.abs(dx) >= SWIPE_TOUCH_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
-    switchPinnedPair(dx < 0 ? 1 : -1)
-  }
-}
 
 const handleKeyDown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
@@ -1532,8 +1448,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
   if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
   if (ordersRefreshTimer) clearTimeout(ordersRefreshTimer)
-  if (swipeResetTimer) clearTimeout(swipeResetTimer)
-  if (triggerPollTimer) clearInterval(triggerPollTimer)
+  stopTriggerPolling()
   for (const timer of notificationTimers.values()) clearTimeout(timer)
   notificationTimers.clear()
   provider.destroy()

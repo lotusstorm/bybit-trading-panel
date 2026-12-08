@@ -1,9 +1,9 @@
-import { useBybitClient } from '~/server/utils/bybit';
+import { usePublicBybitClient } from '~/server/utils/bybit';
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error';
 import { getAllSpotInstrumentRules } from '~/server/utils/instrumentRules';
 
 export default defineEventHandler(async (event) => {
-    const client = useBybitClient();
+    const client = usePublicBybitClient();
     const includeDetails = getQuery(event).details === 'true';
 
     try {

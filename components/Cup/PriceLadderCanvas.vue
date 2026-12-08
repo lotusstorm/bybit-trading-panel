@@ -339,61 +339,19 @@
     </div>
 
     <!-- Floating Batch / Merge Bar when 2+ blocks selected -->
-    <div v-if="selectedBlocks.length >= 2" class="ladder-merge-bar" @pointerdown.stop @wheel.stop>
-      <div class="merge-top-row">
-        <div class="merge-info">
-          <strong>{{ selectedBlocks.length }} бл.</strong>
-          <span>· {{ formatQty(mergePreview.qty) }} {{ baseCoin }}</span>
-          <span>· Ср. <strong>{{ formatAxisPrice(mergePreview.avgPrice) }}</strong></span>
-        </div>
-        <button type="button" class="merge-clear-btn" title="Снять выбор (Esc)" @click="clearSelection">
-          <LucideX class="w-3 h-3" />
-        </button>
-      </div>
-      <div class="merge-actions">
-        <button type="button" class="merge-confirm-btn" :disabled="batchBusy" @click="confirmMerge">
-          <LucideMerge class="w-3 h-3" />
-          <span>Объединить</span>
-        </button>
-
-        <div class="batch-tp-group" title="Выставить лимитки Sell +X% на свободный объём каждого выбранного блока">
-          <span class="batch-tp-prefix">+</span>
-          <input
-            v-model.number="batchTpPct"
-            type="number"
-            min="0.2"
-            max="200"
-            step="0.5"
-            class="batch-tp-input">
-          <span class="batch-tp-suffix">%</span>
-          <button type="button" class="batch-tp-btn" :disabled="batchBusy || batchTpPct <= 0" @click="confirmBatchTp">
-            Тейк
-          </button>
-        </div>
-
-        <button
-          type="button"
-          class="batch-cancel-btn"
-          :disabled="batchBusy || selectedCancellableCount === 0"
-          :title="selectedCancellableCount > 0 ? 'Снять все открытые Sell-ордера и триггеры у выбранных блоков' : 'У выбранных блоков нет открытых ордеров и триггеров'"
-          @click="confirmBatchCancel">
-          <LucideXCircle class="w-3 h-3" />
-          <span>Снять{{ selectedCancellableCount > 0 ? ` (${selectedCancellableCount})` : '' }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="batch-sell-btn"
-          :class="{ 'is-armed': confirmBatchSellArmed }"
-          :disabled="batchBusy"
-          title="Продать свободный объём выбранных блоков по рынку"
-          @click="confirmBatchSell">
-          <LucideLoader2 v-if="batchBusy" class="w-3 h-3 animate-spin" />
-          <LucideZap v-else class="w-3 h-3" />
-          <span>{{ confirmBatchSellArmed ? 'Точно?' : 'Продать' }}</span>
-        </button>
-      </div>
-    </div>
+    <LadderBatchBar
+      v-if="selectedBlocks.length >= 2"
+      :selected-count="selectedBlocks.length"
+      :formatted-qty="formatQty(mergePreview.qty)"
+      :base-coin="baseCoin"
+      :formatted-avg-price="formatAxisPrice(mergePreview.avgPrice)"
+      :cancellable-count="selectedCancellableCount"
+      :batch-busy="batchBusy"
+      @clear="clearSelection"
+      @merge="confirmMerge"
+      @take-profit="confirmBatchTp"
+      @cancel="confirmBatchCancel"
+      @market-sell="confirmBatchSell" />
     </div>
   </div>
 </template>
@@ -402,6 +360,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import BuyBlockCard from '~/components/Cup/BuyBlockCard.vue'
+import LadderBatchBar from '~/components/Cup/LadderBatchBar.vue'
 import type { InstrumentRules, OrderData } from '~/types'
 import { OrderSide } from '~/utils/constants'
 import {
@@ -474,7 +433,7 @@ const emit = defineEmits<{
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
   'edit-order': [payload: { orderId: string; newPrice: number; qty: number; side: OrderSide }]
-  'batch-take-profit': [payload: { blocks: LadderBuyBlock[]; profitPct: number }]
+  'batch-take-profit': [payload: { blocks: LadderBuyBlock[]; mode: AutoSellMode; profitPct: number; trailPct?: number }]
   'batch-cancel': [blocks: LadderBuyBlock[]]
   'batch-market-sell': [blocks: LadderBuyBlock[]]
 }>()
@@ -553,9 +512,6 @@ const hoveredTriggerId = ref<string | null>(null)
 const isHoveringAxis = ref(false)
 const selectedBlockIds = ref<string[]>([])
 const showLayersMenu = ref(false)
-const batchTpPct = ref(3)
-const confirmBatchSellArmed = ref(false)
-let confirmBatchSellTimer: ReturnType<typeof setTimeout> | undefined
 
 interface LadderLayerVisibility {
   blocks: boolean
@@ -1083,8 +1039,6 @@ const toggleSelect = (blockId: string) => {
 
 const clearSelection = () => {
   selectedBlockIds.value = []
-  confirmBatchSellArmed.value = false
-  if (confirmBatchSellTimer) clearTimeout(confirmBatchSellTimer)
 }
 
 const confirmMerge = () => {
@@ -1095,10 +1049,14 @@ const confirmMerge = () => {
   expandedBlockId.value = null
 }
 
-const confirmBatchTp = () => {
-  const pct = Number(batchTpPct.value)
-  if (selectedBlocks.value.length < 2 || !Number.isFinite(pct) || pct <= 0) return
-  emit('batch-take-profit', { blocks: [...selectedBlocks.value], profitPct: pct })
+const confirmBatchTp = (payload: { mode: AutoSellMode; profitPct: number; trailPct?: number }) => {
+  if (selectedBlocks.value.length < 2) return
+  emit('batch-take-profit', {
+    blocks: [...selectedBlocks.value],
+    mode: payload.mode,
+    profitPct: payload.profitPct,
+    trailPct: payload.trailPct,
+  })
   clearSelection()
 }
 
@@ -1110,14 +1068,6 @@ const confirmBatchCancel = () => {
 
 const confirmBatchSell = () => {
   if (selectedBlocks.value.length < 2) return
-  if (!confirmBatchSellArmed.value) {
-    confirmBatchSellArmed.value = true
-    if (confirmBatchSellTimer) clearTimeout(confirmBatchSellTimer)
-    confirmBatchSellTimer = setTimeout(() => {
-      confirmBatchSellArmed.value = false
-    }, 3500)
-    return
-  }
   emit('batch-market-sell', [...selectedBlocks.value])
   clearSelection()
 }
@@ -1561,7 +1511,6 @@ onBeforeUnmount(() => {
   }
   resizeObserver?.disconnect()
   cancelHoverTimers()
-  if (confirmBatchSellTimer) clearTimeout(confirmBatchSellTimer)
 })
 
 defineExpose({
@@ -2437,182 +2386,5 @@ defineExpose({
 .ladder-empty-overlay small {
   font-size: 10px;
   color: var(--color-text-muted);
-}
-
-.ladder-merge-bar {
-  position: absolute;
-  left: 8px;
-  right: 80px;
-  bottom: 8px;
-  z-index: 55;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid rgba(59, 130, 246, 0.5);
-  background: rgba(16, 22, 34, 0.96);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
-}
-
-.merge-top-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.merge-info {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-dim);
-}
-
-.merge-info strong {
-  color: var(--color-text-primary);
-}
-
-.merge-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.merge-confirm-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  background: var(--color-brand-blue);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.merge-confirm-btn:hover:not(:disabled) {
-  filter: brightness(1.1);
-}
-
-.batch-tp-group {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding-left: 4px;
-  border-radius: 5px;
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  background: rgba(245, 158, 11, 0.12);
-  overflow: hidden;
-}
-
-.batch-tp-prefix,
-.batch-tp-suffix {
-  font-size: 9px;
-  font-weight: 700;
-  color: #fcd34d;
-}
-
-.batch-tp-input {
-  width: 28px;
-  height: 100%;
-  background: transparent;
-  color: #fef3c7;
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  outline: none;
-}
-
-.batch-tp-btn {
-  height: 100%;
-  margin-left: 2px;
-  padding: 0 6px;
-  background: rgba(245, 158, 11, 0.28);
-  color: #fde68a;
-  font-size: 9px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.batch-tp-btn:hover:not(:disabled) {
-  background: rgba(245, 158, 11, 0.42);
-}
-
-.batch-cancel-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  border: 1px solid rgba(251, 191, 36, 0.45);
-  background: rgba(251, 191, 36, 0.14);
-  color: #fde68a;
-  font-size: 10px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.batch-cancel-btn:hover:not(:disabled) {
-  filter: brightness(1.12);
-}
-
-.batch-sell-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  border: 1px solid rgba(246, 70, 93, 0.5);
-  background: rgba(246, 70, 93, 0.16);
-  color: #fda4af;
-  font-size: 10px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.batch-sell-btn.is-armed {
-  background: var(--color-brand-red);
-  border-color: var(--color-brand-red);
-  color: #fff;
-}
-
-.batch-sell-btn:hover:not(:disabled) {
-  filter: brightness(1.1);
-}
-
-.merge-confirm-btn:disabled,
-.batch-tp-btn:disabled,
-.batch-cancel-btn:disabled,
-.batch-sell-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.merge-clear-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: var(--color-text-dim);
-  cursor: pointer;
-}
-
-.merge-clear-btn:hover {
-  color: var(--color-text-primary);
-  background: rgba(255, 255, 255, 0.08);
 }
 </style>
