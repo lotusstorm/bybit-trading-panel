@@ -11,6 +11,25 @@ const DATA_DIR = path.join(process.cwd(), '.data')
 const TRIGGERS_FILE = path.join(DATA_DIR, 'auto-triggers.json')
 
 let cache: ServerAutoTriggerRule[] | null = null
+let deferredPersistTimer: ReturnType<typeof setTimeout> | undefined
+const mutationListeners = new Set<() => void>()
+
+export const onServerTriggersMutated = (listener: () => void): (() => void) => {
+  mutationListeners.add(listener)
+  return () => {
+    mutationListeners.delete(listener)
+  }
+}
+
+const notifyMutated = () => {
+  for (const listener of mutationListeners) {
+    try {
+      listener()
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
 
 const ensureLoaded = (): ServerAutoTriggerRule[] => {
   if (cache !== null) return cache
@@ -32,18 +51,48 @@ const ensureLoaded = (): ServerAutoTriggerRule[] => {
   return cache
 }
 
-const persist = (rules: ServerAutoTriggerRule[]) => {
-  cache = rules
+const writeDiskNow = (rules: ServerAutoTriggerRule[]) => {
+  let tmpFile = ''
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true })
     }
-    const tmpFile = `${TRIGGERS_FILE}.tmp`
+    tmpFile = `${TRIGGERS_FILE}.${process.pid}.${Date.now()}.tmp`
     fs.writeFileSync(tmpFile, JSON.stringify(rules, null, 2), 'utf8')
     fs.renameSync(tmpFile, TRIGGERS_FILE)
   } catch (error) {
+    if (tmpFile) {
+      try { fs.rmSync(tmpFile, { force: true }) } catch { /* ignore */ }
+    }
     console.error('[auto-triggers] Failed to persist triggers store:', error)
   }
+}
+
+const persist = (rules: ServerAutoTriggerRule[], deferMs = 0) => {
+  cache = rules
+  if (deferMs > 0) {
+    if (!deferredPersistTimer) {
+      deferredPersistTimer = setTimeout(() => {
+        deferredPersistTimer = undefined
+        if (cache) writeDiskNow(cache)
+      }, deferMs)
+      deferredPersistTimer.unref?.()
+    }
+    return
+  }
+  if (deferredPersistTimer) {
+    clearTimeout(deferredPersistTimer)
+    deferredPersistTimer = undefined
+  }
+  writeDiskNow(rules)
+}
+
+export const flushServerTriggersStore = () => {
+  if (deferredPersistTimer) {
+    clearTimeout(deferredPersistTimer)
+    deferredPersistTimer = undefined
+  }
+  if (cache) writeDiskNow(cache)
 }
 
 export const listServerTriggers = (pair?: string): ServerAutoTriggerRule[] => {
@@ -105,14 +154,21 @@ export const upsertServerTrigger = (input: {
 
   const others = current.filter(item => item.id !== id)
   persist([rule, ...others])
+  notifyMutated()
   return rule
 }
 
-export const saveServerTrigger = (updated: ServerAutoTriggerRule) => {
+export const saveServerTrigger = (
+  updated: ServerAutoTriggerRule,
+  options?: { deferPersistMs?: number }
+) => {
   const current = ensureLoaded()
   if (!current.some(item => item.id === updated.id)) return
   const list = current.map(item => (item.id === updated.id ? updated : item))
-  persist(list)
+  persist(list, options?.deferPersistMs ?? 0)
+  if (!options?.deferPersistMs) {
+    notifyMutated()
+  }
 }
 
 export const removeServerTriggerById = (id: string): boolean => {
@@ -122,6 +178,7 @@ export const removeServerTriggerById = (id: string): boolean => {
   const next = current.filter(item => item.id !== targetId)
   if (next.length === current.length) return false
   persist(next)
+  notifyMutated()
   return true
 }
 
@@ -133,6 +190,7 @@ export const removeServerTrigger = (pair: string, blockId: string): boolean => {
   )
   if (next.length === current.length) return false
   persist(next)
+  notifyMutated()
   return true
 }
 

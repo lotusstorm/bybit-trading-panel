@@ -400,4 +400,21 @@ describe('price ladder model', () => {
     assert.equal(b2.limitOrderQty, 0)
     assert.equal(b2.freeQty, 5)
   })
+
+  test('ignores far-away moonbag outlier orders when computing default viewport anchor', () => {
+    const anchor = createPriceViewportAnchor({
+      currentPrice: 0.79,
+      blocks: [{ entryPrice: 0.63 }, { entryPrice: 0.85 }],
+      orders: [
+        { price: 0.52 },
+        { price: 1.05 },
+        { price: 2.206 },
+        { price: 8.0 },
+      ],
+    })
+
+    // Default span stays tightly focused around active range (0.52..1.05), NOT stretched to 8.0!
+    assert.ok(anchor.baseSpan < 1.2, `expected tight span < 1.2, got ${anchor.baseSpan}`)
+    assert.ok(anchor.baseCenter > 0.6 && anchor.baseCenter < 1.0, `expected center near 0.79, got ${anchor.baseCenter}`)
+  })
 })

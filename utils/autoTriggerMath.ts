@@ -103,3 +103,16 @@ export const evaluateTriggerRule = (
 
   return { rule, changed: false, shouldExecute: false }
 }
+
+const PERMANENT_ERROR_RE = /insufficient|balance|invalid api|permission|10003|10004|10005|110072|170131|170137|170140|minOrder|too small|exceeds maximum|not available for spot/i
+const TRANSIENT_ERROR_RE = /timeout|timed out|abort|econn|enotfound|fetch failed|network|socket|http 5\d\d|http 429|10002|10006|10016|too many|rate limit|temporarily|service unavailable/i
+
+/**
+ * Classifies Bybit order execution errors so transient network/rate-limit glitches
+ * are retried quickly while permanent balance/validation errors fail fast.
+ */
+export const isTransientExecutionError = (message: string): boolean => {
+  if (!message) return false
+  if (PERMANENT_ERROR_RE.test(message)) return false
+  return TRANSIENT_ERROR_RE.test(message)
+}

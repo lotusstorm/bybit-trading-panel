@@ -1,11 +1,13 @@
 <template>
-  <div class="ui-chip-row scrollbar-hide no-scrollbar">
+  <div ref="rowRef" class="ui-chip-row scrollbar-hide no-scrollbar">
     <div
-v-for="pair in pinned" :key="pair"
+      v-for="pair in pinned"
+      :key="pair"
+      :data-pinned-pair="pair"
       class="ui-pair-chip group"
       :class="pair === activePair ? 'bg-bg-base' : 'bg-bg-surface'">
       <span
-class="cursor-pointer mr-1.5 transition-colors"
+        class="cursor-pointer mr-1.5 transition-colors"
         :class="pair === activePair ? 'text-text-primary' : 'text-text-dim group-hover:text-text-primary'"
         @click="emit('update:activePair', pair)">
         {{ pair }}
@@ -18,7 +20,9 @@ class="cursor-pointer mr-1.5 transition-colors"
 </template>
 
 <script setup lang="ts">
-defineProps<{
+import { nextTick, ref, watch } from 'vue'
+
+const props = defineProps<{
   pinned: string[],
   activePair: string
 }>()
@@ -27,6 +31,23 @@ const emit = defineEmits<{
   'update:activePair': [val: string],
   unpin: [val: string]
 }>()
+
+const rowRef = ref<HTMLElement | null>(null)
+
+watch(
+  () => props.activePair,
+  async (pair) => {
+    await nextTick()
+    const chips = rowRef.value?.querySelectorAll<HTMLElement>('[data-pinned-pair]')
+    if (!chips) return
+    for (const el of chips) {
+      if (el.dataset.pinnedPair === pair) {
+        el.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+        break
+      }
+    }
+  }
+)
 
 const unpin = (pair: string) => {
   emit('unpin', pair)

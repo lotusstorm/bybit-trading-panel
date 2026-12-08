@@ -410,9 +410,12 @@ import {
   formatFixedNumber,
   formatSignedCurrency,
   formatSignedPercent,
+  getStepDecimals,
   trimFixed,
 } from '~/utils/numberFormat'
 import {
+  LADDER_MAX_ZOOM,
+  LADDER_MIN_ZOOM,
   computeBlockLayoutPositions,
   computeBlockOrderCoverage,
   computeMergedPreview,
@@ -501,13 +504,15 @@ const savedViewportByPair = useLocalStorage<Record<string, SavedViewportState>>(
   {}
 )
 
+const MAX_PAN_RATIO = 12
+
 const loadSavedViewport = (pair: string): SavedViewportState => {
   const saved = savedViewportByPair.value[pair]
   const z = Number(saved?.zoom)
   const p = Number(saved?.panOffsetRatio)
   return {
-    zoom: Number.isFinite(z) ? Math.min(8, Math.max(0.25, z)) : 1,
-    panOffsetRatio: Number.isFinite(p) ? Math.min(4, Math.max(-4, p)) : 0,
+    zoom: Number.isFinite(z) ? Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, z)) : 1,
+    panOffsetRatio: Number.isFinite(p) ? Math.min(MAX_PAN_RATIO, Math.max(-MAX_PAN_RATIO, p)) : 0,
   }
 }
 
@@ -641,6 +646,7 @@ const layerOptions = computed<Array<{ key: LayerKey; label: string; count: strin
 
 const isDragging = ref(false)
 const pointerMoved = ref(false)
+const dragStartX = ref(0)
 const dragStartY = ref(0)
 const dragStartPan = ref(0)
 const hoverPrice = ref<number | null>(null)
@@ -1047,7 +1053,11 @@ const getOrderDisplayYPct = (order: OrderData) => {
 
 const formatAxisPrice = (value: number) => {
   if (!Number.isFinite(value) || value <= 0) return '0'
-  const decimals = value >= 1000 ? 1 : adaptivePriceDecimals(value, props.instrumentRules?.tickSize)
+  if (value >= 1000) return formatFixedNumber(value, 1)
+  const tickSize = props.instrumentRules?.tickSize
+  const decimals = tickSize
+    ? Math.max(2, Math.min(8, getStepDecimals(tickSize, 2)))
+    : adaptivePriceDecimals(value)
   return formatFixedNumber(value, decimals)
 }
 
@@ -1131,23 +1141,23 @@ const handleEscape = (): boolean => {
 const clampPanOffsetRatio = (nextPan: number, targetZoom = zoom.value) => {
   const anchor = viewportAnchor.value
   if (!anchor || anchor.baseSpan <= 0 || anchor.baseCenter <= 0) {
-    return Math.min(4, Math.max(-4, nextPan))
+    return Math.min(MAX_PAN_RATIO, Math.max(-MAX_PAN_RATIO, nextPan))
   }
-  const clampedZoom = Math.min(8, Math.max(0.2, targetZoom))
+  const clampedZoom = Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, targetZoom))
   const span = anchor.baseSpan / clampedZoom
-  const minPan = Math.max(-4, (span * 0.501 - anchor.baseCenter) / anchor.baseSpan)
-  return Math.min(4, Math.max(minPan, nextPan))
+  const minPan = Math.max(-MAX_PAN_RATIO, (span * 0.501 - anchor.baseCenter) / anchor.baseSpan)
+  return Math.min(MAX_PAN_RATIO, Math.max(minPan, nextPan))
 }
 
 const zoomIn = () => {
-  const nextZoom = Math.min(8, Number((zoom.value * 1.25).toFixed(3)))
+  const nextZoom = Math.min(LADDER_MAX_ZOOM, Number((zoom.value * 1.25).toFixed(3)))
   zoom.value = nextZoom
   panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
   persistCurrentViewport(true)
 }
 
 const zoomOut = () => {
-  const nextZoom = Math.max(0.25, Number((zoom.value / 1.25).toFixed(3)))
+  const nextZoom = Math.max(LADDER_MIN_ZOOM, Number((zoom.value / 1.25).toFixed(3)))
   zoom.value = nextZoom
   panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
   persistCurrentViewport(true)
@@ -1162,18 +1172,28 @@ const resetViewport = () => {
 
 const onWheel = (event: WheelEvent) => {
   const height = Math.max(240, canvasHeight.value)
+  const pixelDeltaX = event.deltaMode === 1
+    ? event.deltaX * 24
+    : event.deltaMode === 2
+      ? event.deltaX * 320
+      : event.deltaX
   const pixelDeltaY = event.deltaMode === 1
     ? event.deltaY * 18
     : event.deltaMode === 2
       ? event.deltaY * height
       : event.deltaY
 
+  // Let intentional horizontal trackpad swipes bubble up to switch pinned pairs without nudging the ladder
+  if (Math.abs(pixelDeltaX) > Math.abs(pixelDeltaY) * 1.5 && Math.abs(pixelDeltaX) >= 4) {
+    return
+  }
+
   if (pixelDeltaY === 0) return
 
   // Modifier + wheel (or macOS trackpad pinch, which sets ctrlKey) zooms; plain scroll pans vertically
   if (event.ctrlKey || event.metaKey || event.altKey) {
     const factor = Math.exp(-pixelDeltaY * 0.004)
-    const nextZoom = Math.min(8, Math.max(0.25, Number((zoom.value * factor).toFixed(3))))
+    const nextZoom = Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, Number((zoom.value * factor).toFixed(3))))
     zoom.value = nextZoom
     panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
   } else {
@@ -1263,6 +1283,7 @@ const onPointerDown = (event: PointerEvent) => {
   syncCanvasRect()
   isDragging.value = true
   pointerMoved.value = false
+  dragStartX.value = event.clientX
   dragStartY.value = event.clientY
   dragStartPan.value = panOffsetRatio.value
   ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
@@ -1308,7 +1329,7 @@ const onPointerMove = (event: PointerEvent) => {
     if (Math.abs(deltaY) > 4) {
       lastAxisDownAt = 0
     }
-    const nextZoom = Math.min(8, Math.max(0.25, Number((draggingAxisZoom.value.startZoom * Math.exp(-deltaY * 0.008)).toFixed(3))))
+    const nextZoom = Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, Number((draggingAxisZoom.value.startZoom * Math.exp(-deltaY * 0.008)).toFixed(3))))
     zoom.value = nextZoom
     panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
     return
@@ -1350,12 +1371,16 @@ const onPointerMove = (event: PointerEvent) => {
     return
   }
 
-  // 3. Handle canvas vertical pan
+  // 3. Handle canvas vertical pan (ignore predominantly horizontal swipes so touch pair-switching never triggers tap-to-buy)
   if (!isDragging.value || canvasHeight.value <= 0) return
 
+  const deltaX = event.clientX - dragStartX.value
   const deltaY = event.clientY - dragStartY.value
-  if (Math.abs(deltaY) > 4) {
+  if (Math.abs(deltaY) > 4 || Math.abs(deltaX) > 6) {
     pointerMoved.value = true
+  }
+  if (Math.abs(deltaX) > Math.abs(deltaY) * 1.5 && Math.abs(deltaX) > 8) {
+    return
   }
 
   const panDelta = (deltaY / canvasHeight.value) / zoom.value

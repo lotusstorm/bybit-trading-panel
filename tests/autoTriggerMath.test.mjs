@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
-import { createTriggerId, evaluateTriggerRule } from '../utils/autoTriggerMath.ts'
+import {
+  createTriggerId,
+  evaluateTriggerRule,
+  isTransientExecutionError,
+} from '../utils/autoTriggerMath.ts'
 
 describe('server auto-trigger and trailing math', () => {
   const baseRule = {
@@ -75,5 +79,19 @@ describe('server auto-trigger and trailing math', () => {
     assert.notEqual(idAuto, idTrail)
     assert.ok(idAuto.startsWith('SOL/USDT::order-1::auto::'))
     assert.ok(idTrail.startsWith('SOL/USDT::order-1::trailing::'))
+  })
+
+  test('isTransientExecutionError retries network/rate-limit glitches but fails fast on balance/auth errors', () => {
+    assert.equal(isTransientExecutionError('Bybit HTTP 502 Bad Gateway'), true)
+    assert.equal(isTransientExecutionError('Bybit HTTP 429 Too Many Requests'), true)
+    assert.equal(isTransientExecutionError('10006: Too many visits'), true)
+    assert.equal(isTransientExecutionError('fetch failed: ECONNRESET'), true)
+    assert.equal(isTransientExecutionError('The operation was aborted due to timeout'), true)
+
+    assert.equal(isTransientExecutionError('170131: Insufficient balance'), false)
+    assert.equal(isTransientExecutionError('110072: OrderLinkedID is duplicate'), false)
+    assert.equal(isTransientExecutionError('10005: Invalid API-key, IP, or permissions for action.'), false)
+    assert.equal(isTransientExecutionError('qty is too small for Bybit step 0.01'), false)
+    assert.equal(isTransientExecutionError(''), false)
   })
 })

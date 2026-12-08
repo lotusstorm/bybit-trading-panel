@@ -550,6 +550,9 @@ export interface PriceViewportAnchor {
   baseSpan: number
 }
 
+export const LADDER_MIN_ZOOM = 0.15
+export const LADDER_MAX_ZOOM = 16
+
 export const createPriceViewportAnchor = ({
   currentPrice,
   blocks,
@@ -559,25 +562,45 @@ export const createPriceViewportAnchor = ({
   blocks: Array<{ entryPrice: number }>
   orders?: Array<{ price: number }>
 }): PriceViewportAnchor => {
-  const prices: number[] = []
-  if (currentPrice > 0) prices.push(currentPrice)
-  for (const block of blocks) {
-    if (block.entryPrice > 0) prices.push(block.entryPrice)
-  }
-  for (const order of orders) {
-    if (order.price > 0) prices.push(order.price)
+  const validBlocks = blocks.map(b => b.entryPrice).filter(p => Number.isFinite(p) && p > 0)
+  const validOrders = orders.map(o => o.price).filter(p => Number.isFinite(p) && p > 0)
+
+  const refPrice = currentPrice > 0
+    ? currentPrice
+    : (validBlocks[0] ?? validOrders[0] ?? 100)
+
+  // Build core range from live price + open buy blocks (excluding extreme >4x historical outliers when nearby blocks exist)
+  const nearBlocks = currentPrice > 0
+    ? validBlocks.filter(p => p >= currentPrice * 0.25 && p <= currentPrice * 4)
+    : validBlocks
+  const corePrices: number[] = []
+  if (currentPrice > 0) corePrices.push(currentPrice)
+  corePrices.push(...(nearBlocks.length > 0 ? nearBlocks : validBlocks))
+
+  const coreMin = corePrices.length > 0 ? Math.min(...corePrices) : refPrice * 0.92
+  const coreMax = corePrices.length > 0 ? Math.max(...corePrices) : refPrice * 1.08
+  const coreSpan = Math.max(coreMax - coreMin, refPrice * 0.12)
+
+  // Only include nearby orders in the default anchor so far-away moonbag orders (e.g. +200%)
+  // do not crush the active trading range into a tiny sliver of the canvas
+  const bandLow = Math.max(refPrice * 0.45, coreMin - coreSpan * 1.2)
+  const bandHigh = Math.min(refPrice * 1.75, coreMax + coreSpan * 1.2)
+  const includedOrders = validOrders.filter(p => p >= bandLow && p <= bandHigh)
+
+  const prices = [...corePrices, ...includedOrders]
+  if (prices.length === 0 && validOrders.length > 0) {
+    prices.push(...validOrders)
   }
 
-  const fallbackCenter = currentPrice > 0 ? currentPrice : (prices[0] ?? 100)
-  const dataMin = prices.length > 0 ? Math.min(...prices) : fallbackCenter * 0.92
-  const dataMax = prices.length > 0 ? Math.max(...prices) : fallbackCenter * 1.08
+  const dataMin = prices.length > 0 ? Math.min(...prices) : refPrice * 0.92
+  const dataMax = prices.length > 0 ? Math.max(...prices) : refPrice * 1.08
 
-  const minNaturalSpan = fallbackCenter * 0.14
+  const minNaturalSpan = refPrice * 0.14
   const dataSpan = Math.max(dataMax - dataMin, 0)
   const baseSpan = Math.max(dataSpan * 1.35, minNaturalSpan)
   const baseCenter = prices.length > 1
     ? (dataMax + dataMin) / 2
-    : fallbackCenter
+    : refPrice
 
   return {
     baseCenter,
@@ -613,7 +636,7 @@ export const computePriceViewport = ({
         ],
       })
 
-  const clampedZoom = Math.min(8, Math.max(0.2, zoom))
+  const clampedZoom = Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, zoom))
   const span = resolvedAnchor.baseSpan / clampedZoom
   const shiftedCenter = Math.max(span * 0.501, resolvedAnchor.baseCenter + panOffsetRatio * resolvedAnchor.baseSpan)
   const minPrice = Math.max(0, shiftedCenter - span / 2)

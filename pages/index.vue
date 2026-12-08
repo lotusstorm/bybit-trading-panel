@@ -105,7 +105,12 @@
     </div>
 
     <!-- Fixed Stage: v-show keeps canvas zoom/pan preserved; notifications & QuickBuy are floating overlays -->
-    <div class="terminal-stage">
+    <div
+      class="terminal-stage"
+      @wheel="onStageWheel"
+      @touchstart.passive="onStageTouchStart"
+      @touchend.passive="onStageTouchEnd"
+      @touchcancel.passive="touchStartState = null">
       <PriceLadderCanvas
         v-show="activeView === 'ladder'"
         ref="ladderCanvasRef"
@@ -1341,6 +1346,10 @@ watch(balanceUpdates, (updates) => {
 
 watch(() => market.activePair, async (nextPair) => {
   closeQuickBuy()
+  // Clear previous pair's orders & base balance immediately so stale prices never contaminate the new pair's viewport scale
+  ordersRefreshSeq += 1
+  ordersStore.setOrders([])
+  baseBalance.value = null
   const hadCache = await hydratePairFromCache(nextPair)
   if (nextPair !== activePair.value) return
   void refreshData({ blocking: !hadCache })
@@ -1373,6 +1382,105 @@ watch(
     }
   }
 )
+
+const SWIPE_BLOCKED_SELECTOR = 'input, textarea, select, .buy-block-grip, .buy-block-drawer, .quick-buy-bar, .ladder-order-chip, .ladder-auto-badge, .ladder-axis-zoom-zone'
+const SWIPE_WHEEL_THRESHOLD_PX = 55
+const SWIPE_TOUCH_THRESHOLD_PX = 55
+const SWIPE_COOLDOWN_MS = 500
+
+let swipeAccumX = 0
+let swipeResetTimer: ReturnType<typeof setTimeout> | undefined
+let lastSwipeSwitchAt = 0
+let touchStartState: { x: number; y: number; at: number } | null = null
+
+const switchPinnedPair = (direction: 1 | -1) => {
+  const pinned = market.pinnedPairs
+  if (pinned.length < 2) return
+  const currentIdx = pinned.indexOf(activePair.value)
+  const nextIdx = currentIdx === -1
+    ? (direction > 0 ? 0 : pinned.length - 1)
+    : (currentIdx + direction + pinned.length) % pinned.length
+  const nextPair = pinned[nextIdx]
+  if (nextPair && nextPair !== activePair.value) {
+    activePair.value = nextPair
+  }
+}
+
+const isSwipeBlockedTarget = (target: EventTarget | null): boolean => {
+  return target instanceof Element && Boolean(target.closest(SWIPE_BLOCKED_SELECTOR))
+}
+
+const onStageWheel = (event: WheelEvent) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || market.pinnedPairs.length < 2) return
+  if (isSwipeBlockedTarget(event.target)) return
+
+  const pixelDeltaX = event.deltaMode === 1
+    ? event.deltaX * 24
+    : event.deltaMode === 2
+      ? event.deltaX * 320
+      : event.deltaX
+  const pixelDeltaY = event.deltaMode === 1
+    ? event.deltaY * 18
+    : event.deltaMode === 2
+      ? event.deltaY * 320
+      : event.deltaY
+
+  const absX = Math.abs(pixelDeltaX)
+  const absY = Math.abs(pixelDeltaY)
+  if (absX <= absY * 1.5 || absX < 4) return
+
+  event.preventDefault()
+
+  const now = performance.now()
+  if (now - lastSwipeSwitchAt < SWIPE_COOLDOWN_MS) {
+    swipeAccumX = 0
+    return
+  }
+
+  swipeAccumX += pixelDeltaX
+  if (swipeResetTimer) clearTimeout(swipeResetTimer)
+  swipeResetTimer = setTimeout(() => {
+    swipeAccumX = 0
+    swipeResetTimer = undefined
+  }, 160)
+
+  if (Math.abs(swipeAccumX) >= SWIPE_WHEEL_THRESHOLD_PX) {
+    const dir: 1 | -1 = swipeAccumX > 0 ? 1 : -1
+    swipeAccumX = 0
+    lastSwipeSwitchAt = now
+    switchPinnedPair(dir)
+  }
+}
+
+const onStageTouchStart = (event: TouchEvent) => {
+  if (event.touches.length !== 1 || market.pinnedPairs.length < 2) {
+    touchStartState = null
+    return
+  }
+  if (isSwipeBlockedTarget(event.target)) {
+    touchStartState = null
+    return
+  }
+  const touch = event.touches[0]
+  if (!touch) return
+  touchStartState = { x: touch.clientX, y: touch.clientY, at: performance.now() }
+}
+
+const onStageTouchEnd = (event: TouchEvent) => {
+  if (!touchStartState) return
+  const start = touchStartState
+  touchStartState = null
+  const touch = event.changedTouches[0]
+  if (!touch) return
+
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
+  const elapsed = performance.now() - start.at
+  if (elapsed > 600) return
+  if (Math.abs(dx) >= SWIPE_TOUCH_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    switchPinnedPair(dx < 0 ? 1 : -1)
+  }
+}
 
 const handleKeyDown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
@@ -1424,6 +1532,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
   if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
   if (ordersRefreshTimer) clearTimeout(ordersRefreshTimer)
+  if (swipeResetTimer) clearTimeout(swipeResetTimer)
   if (triggerPollTimer) clearInterval(triggerPollTimer)
   for (const timer of notificationTimers.values()) clearTimeout(timer)
   notificationTimers.clear()
