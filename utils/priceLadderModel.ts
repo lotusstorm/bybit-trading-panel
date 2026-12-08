@@ -795,7 +795,7 @@ export const computeOrderDisplayMeta = ({
     return 2
   }
 
-  const ordered = [...orders].sort((a, b) => {
+  const ordered = orders.toSorted((a, b) => {
     const pDiff = priorityOf(a.id) - priorityOf(b.id)
     if (pDiff !== 0) return pDiff
     return a.yPx - b.yPx

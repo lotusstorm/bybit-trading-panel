@@ -35,23 +35,15 @@
 }
 
 @utility custom-scrollbar {
-  &::-webkit-scrollbar {
-    width: 4px;
-    height: 4px;
-  }
-  &::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  &::-webkit-scrollbar-thumb {
-    background: var(--color-border-subtle);
-    border-radius: 10px;
-  }
-  &::-webkit-scrollbar-thumb:hover {
-    background: var(--color-border-hover);
-  }
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 :root {
+  color-scheme: dark;
+  --scrollbar-thumb: #666666;
+  --scrollbar-thumb-hover: #888888;
+  --scrollbar-track: transparent;
   --ui-gap: 6px;
   --ui-gap-tight: 4px;
   --ui-control-xs: 24px;
@@ -153,18 +145,32 @@ body {
   overflow: hidden;
 }
 
-/* Custom scrollbar for dark theme */
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+/* Standard dark-theme scrollbars with legacy WebKit fallback */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--color-border-subtle);
-  border-radius: 10px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #444;
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
 }

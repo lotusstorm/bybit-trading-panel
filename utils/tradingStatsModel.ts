@@ -272,7 +272,7 @@ export const buildTradingStats = ({
     .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
     .slice(-21)
 
-  const allClosedDeals = [...windowClosedDeals].reverse()
+  const allClosedDeals = windowClosedDeals.toReversed()
 
   return {
     matchingMethod,

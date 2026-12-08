@@ -255,6 +255,9 @@ export default defineNitroPlugin((nitroApp) => {
   const syncWsSubscriptions = () => {
     if (closed) return
     const desired = getActiveSymbols()
+    for (const sym of prewarmedAtBySymbol.keys()) {
+      if (!desired.has(sym)) prewarmedAtBySymbol.delete(sym)
+    }
     if (desired.size === 0 || !hasApiKeys()) {
       teardownWs()
       return

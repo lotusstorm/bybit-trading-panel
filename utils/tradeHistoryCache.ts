@@ -11,8 +11,19 @@ interface StoredTradeHistoryEntry {
   trades: TradeData[]
 }
 
+const MAX_MEMORY_PAIRS = 12
 const memoryByPair = new Map<string, TradeData[]>()
 let dbPromise: Promise<IDBDatabase | null> | null = null
+
+const setMemoryCache = (key: string, trades: TradeData[]) => {
+  memoryByPair.delete(key)
+  memoryByPair.set(key, trades)
+  while (memoryByPair.size > MAX_MEMORY_PAIRS) {
+    const oldestKey = memoryByPair.keys().next().value
+    if (oldestKey === undefined) break
+    memoryByPair.delete(oldestKey)
+  }
+}
 
 const openCacheDb = (): Promise<IDBDatabase | null> => {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
@@ -50,13 +61,19 @@ const toPlainTrade = (trade: TradeData): TradeData => ({
 
 export const getCachedPairTradesSync = (pair: string): TradeData[] | null => {
   const key = normalizeLegacyPair(pair)
-  return memoryByPair.get(key) ?? null
+  const hit = memoryByPair.get(key)
+  if (!hit) return null
+  setMemoryCache(key, hit)
+  return hit
 }
 
 export const loadCachedPairTrades = async (pair: string): Promise<TradeData[] | null> => {
   const key = normalizeLegacyPair(pair)
   const mem = memoryByPair.get(key)
-  if (mem) return mem
+  if (mem) {
+    setMemoryCache(key, mem)
+    return mem
+  }
 
   const db = await openCacheDb()
   if (!db) return null
@@ -68,7 +85,7 @@ export const loadCachedPairTrades = async (pair: string): Promise<TradeData[] | 
       req.onsuccess = () => {
         const entry = req.result as StoredTradeHistoryEntry | undefined
         if (entry && Array.isArray(entry.trades)) {
-          memoryByPair.set(key, entry.trades)
+          setMemoryCache(key, entry.trades)
           resolve(entry.trades)
         } else {
           resolve(null)
@@ -84,7 +101,7 @@ export const loadCachedPairTrades = async (pair: string): Promise<TradeData[] | 
 export const saveCachedPairTrades = async (pair: string, trades: TradeData[]): Promise<void> => {
   const key = normalizeLegacyPair(pair)
   const plainTrades = trades.map(toPlainTrade)
-  memoryByPair.set(key, plainTrades)
+  setMemoryCache(key, plainTrades)
 
   const db = await openCacheDb()
   if (!db) return

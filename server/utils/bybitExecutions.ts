@@ -33,8 +33,19 @@ interface SymbolExecutionCache {
   trades: TradeData[]
 }
 
+const MAX_MEMORY_SYMBOLS = 20
 const memoryCache = new Map<string, SymbolExecutionCache>()
 const inFlightFetches = new Map<string, Promise<TradeData[]>>()
+
+const setMemoryCache = (symbol: string, entry: SymbolExecutionCache) => {
+  memoryCache.delete(symbol)
+  memoryCache.set(symbol, entry)
+  while (memoryCache.size > MAX_MEMORY_SYMBOLS) {
+    const oldest = memoryCache.keys().next().value
+    if (oldest === undefined) break
+    memoryCache.delete(oldest)
+  }
+}
 
 const getCacheFilePath = (symbol: string) => {
   const safe = symbol.replace(/[^A-Z0-9_-]/gi, '').toUpperCase()
@@ -43,14 +54,17 @@ const getCacheFilePath = (symbol: string) => {
 
 const readDiskCache = (symbol: string): SymbolExecutionCache | null => {
   const mem = memoryCache.get(symbol)
-  if (mem) return mem
+  if (mem) {
+    setMemoryCache(symbol, mem)
+    return mem
+  }
 
   try {
     const file = getCacheFilePath(symbol)
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as SymbolExecutionCache
       if (parsed && Array.isArray(parsed.trades)) {
-        memoryCache.set(symbol, parsed)
+        setMemoryCache(symbol, parsed)
         return parsed
       }
     }
@@ -61,7 +75,7 @@ const readDiskCache = (symbol: string): SymbolExecutionCache | null => {
 }
 
 const writeDiskCache = (entry: SymbolExecutionCache) => {
-  memoryCache.set(entry.symbol, entry)
+  setMemoryCache(entry.symbol, entry)
   let tmp = ''
   try {
     if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true })

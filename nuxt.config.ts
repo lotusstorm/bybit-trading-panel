@@ -31,7 +31,10 @@ export default defineNuxtConfig({
 
   app: {
     head: {
-      title: 'Bybit Trading Panel'
+      title: 'Bybit Trading Panel',
+      meta: [
+        { name: 'color-scheme', content: 'dark' }
+      ]
     },
     // Required for Chrome Extensions to avoid _nuxt/ prefix issues
     buildAssetsDir: 'assets'

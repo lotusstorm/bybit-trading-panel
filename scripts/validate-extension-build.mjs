@@ -15,6 +15,32 @@ const warn = (message) => warnings.push(message);
 const readText = (filePath) => readFileSync(filePath, 'utf8');
 const existsFile = (filePath) => existsSync(filePath) && statSync(filePath).isFile();
 
+const readPngDimensions = (filePath) => {
+  const buf = readFileSync(filePath);
+  if (buf.length < 24 || buf.toString('hex', 0, 8) !== '89504e470d0a1a0a') return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+};
+
+const validateIconMap = (label, iconMap) => {
+  if (!iconMap || typeof iconMap !== 'object') return;
+  for (const [sizeKey, relPath] of Object.entries(iconMap)) {
+    const expected = Number(sizeKey);
+    const fullPath = path.join(publicDir, String(relPath));
+    if (!existsFile(fullPath)) {
+      fail(`${label}.${sizeKey} points to a missing file: ${relPath}`);
+      continue;
+    }
+    if (String(relPath).toLowerCase().endsWith('.png')) {
+      const dims = readPngDimensions(fullPath);
+      if (!dims) {
+        fail(`${label}.${sizeKey} is not a valid PNG file: ${relPath}`);
+      } else if (Number.isFinite(expected) && (dims.width !== expected || dims.height !== expected)) {
+        fail(`${label}.${sizeKey} has dimensions ${dims.width}x${dims.height}, expected ${expected}x${expected}: ${relPath}`);
+      }
+    }
+  }
+};
+
 const manifestPath = path.join(publicDir, 'manifest.json');
 const indexPath = path.join(publicDir, 'index.html');
 const backgroundPath = path.join(publicDir, 'background.js');
@@ -65,6 +91,9 @@ if (manifest) {
   if (extensionCsp.includes("'unsafe-inline'")) {
     fail('Extension CSP must not allow unsafe-inline scripts.');
   }
+
+  validateIconMap('manifest.icons', manifest.icons);
+  validateIconMap('manifest.action.default_icon', manifest.action?.default_icon);
 }
 
 if (existsFile(indexPath)) {
@@ -98,6 +127,14 @@ if (existsFile(indexPath)) {
   for (const [, assetPath] of assetReferences) {
     if (!existsFile(path.join(publicDir, assetPath))) {
       fail(`index.html references a missing asset: /${assetPath}`);
+    }
+  }
+
+  const inlineConfigScript = path.join(publicDir, 'assets', 'inline-script-0.js');
+  if (existsFile(inlineConfigScript)) {
+    const configJs = readText(inlineConfigScript);
+    if (/apiBase\s*:\s*""/.test(configJs)) {
+      warn('public.apiBase is empty in extension build. Set API_BASE=http://localhost:3000 before building.');
     }
   }
 }

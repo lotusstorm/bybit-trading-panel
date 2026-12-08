@@ -43,21 +43,23 @@ export const useTradeAlerts = () => {
     }
   }
 
-  const sendSystemNotification = (title: string, body: string) => {
+  const sendSystemNotification = async (title: string, body: string) => {
     if (!import.meta.client) return
     try {
       const chromeApi = (globalThis as unknown as {
         chrome?: {
+          runtime?: { getURL?: (path: string) => string }
           notifications?: {
-            create: (opts: { type: string; iconUrl: string; title: string; message: string }) => void
+            create: (opts: { type: string; iconUrl: string; title: string; message: string }) => Promise<string> | undefined
           }
         }
       }).chrome
 
       if (chromeApi?.notifications?.create) {
-        chromeApi.notifications.create({
+        const iconUrl = chromeApi.runtime?.getURL?.('icons/icon-128.png') ?? 'icons/icon-128.png'
+        await chromeApi.notifications.create({
           type: 'basic',
-          iconUrl: 'favicon.ico',
+          iconUrl,
           title,
           message: body,
         })
@@ -68,9 +70,8 @@ export const useTradeAlerts = () => {
         if (Notification.permission === 'granted') {
           new Notification(title, { body })
         } else if (Notification.permission === 'default') {
-          void Notification.requestPermission().then((perm) => {
-            if (perm === 'granted') new Notification(title, { body })
-          })
+          const perm = await Notification.requestPermission()
+          if (perm === 'granted') new Notification(title, { body })
         }
       }
     } catch {
@@ -80,7 +81,7 @@ export const useTradeAlerts = () => {
 
   const notifyTradeEvent = (title: string, body: string, tone: 'success' | 'error' = 'success') => {
     playTone(tone)
-    sendSystemNotification(title, body)
+    void sendSystemNotification(title, body)
   }
 
   const toggleSound = () => {

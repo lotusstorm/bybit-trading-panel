@@ -149,7 +149,7 @@ export const matchTradeHistory = ({
   method?: TradeMatchingMethod
   sellAttributions?: TargetedSellAttribution[]
 }): TradeMatchingResult => {
-  const sorted = [...trades].sort((a, b) => a.timestamp - b.timestamp)
+  const sorted = trades.toSorted((a, b) => a.timestamp - b.timestamp)
   const lots: MatchedOpenLot[] = []
   const closedDeals: MatchedClosedDeal[] = []
 

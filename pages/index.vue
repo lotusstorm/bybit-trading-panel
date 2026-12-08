@@ -338,7 +338,7 @@ const quoteCoin = computed(() => market.activePairRules?.quoteCoin ?? activePair
 const livePrice = computed(() => {
   if (market.currentTicker.price > 0) return market.currentTicker.price
   if (loadedPair.value !== activePair.value) return 0
-  return [...trades.value].sort((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
+  return trades.value.toSorted((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
 })
 
 const lockedRealSellQty = computed(() => {
@@ -606,7 +606,7 @@ const loadPortfolioStats = async (force = false) => {
         pairTrades = await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force)
         void saveCachedPairTrades(pair, pairTrades)
       }
-      const latestTradePrice = [...pairTrades].sort((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
+      const latestTradePrice = pairTrades.toSorted((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
       const tickerPrice = liveTickers[pair.replace('/', '').toUpperCase()]?.price ?? 0
       const refPrice = pair === activePair.value && livePrice.value > 0
         ? livePrice.value
@@ -1399,6 +1399,7 @@ watch(
 )
 
 const handleKeyDown = (event: KeyboardEvent) => {
+  if (!auth.isAuthenticated) return
   if (event.key === 'Escape') {
     if (showQuickBuy.value) {
       closeQuickBuy()

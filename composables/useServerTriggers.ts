@@ -30,7 +30,16 @@ export const useServerTriggers = ({
 
   const serverTriggers = ref<ServerAutoTriggerRule[]>([])
   const serverOnline = ref(true)
+  const MAX_SEEN_FINISHED = 500
   const seenFinishedTriggerIds = new Set<string>()
+  const markFinishedSeen = (key: string) => {
+    seenFinishedTriggerIds.add(key)
+    while (seenFinishedTriggerIds.size > MAX_SEEN_FINISHED) {
+      const oldest = seenFinishedTriggerIds.values().next().value
+      if (oldest === undefined) break
+      seenFinishedTriggerIds.delete(oldest)
+    }
+  }
   let triggerPollTimer: ReturnType<typeof setInterval> | undefined
 
   const authHeaders = () => ({ Authorization: `Bearer ${auth.token}` })
@@ -49,7 +58,7 @@ export const useServerTriggers = ({
         if (rule.status === 'active') continue
         const key = `${rule.id}:${rule.triggeredAt ?? rule.updatedAt}`
         if (seenFinishedTriggerIds.has(key)) continue
-        seenFinishedTriggerIds.add(key)
+        markFinishedSeen(key)
         hasNewFinished = true
 
         if (rule.status === 'triggered') {
