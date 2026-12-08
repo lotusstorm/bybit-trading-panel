@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { describe, test } from 'bun:test'
 
 import {
+  invalidateTradeHistoryCache,
   mapExecutionsToTrades,
   mergeUniqueTrades,
   planExecutionFetchRanges,
@@ -151,5 +154,33 @@ describe('bybit executions mapping and cache merge', () => {
       { start: now - 20_000_000, end: now - 10_000_000 + overlapMs },
       { start: now - 500_000 - overlapMs, end: now },
     ])
+  })
+
+  test('invalidateTradeHistoryCache persists invalidated lastFetchedAt to disk', () => {
+    const cacheDir = path.join(process.cwd(), '.data', 'executions-cache')
+    const symbol = 'ZZTEST_INV_USDT'
+    const cacheFile = path.join(cacheDir, `${symbol}.json`)
+    fs.mkdirSync(cacheDir, { recursive: true })
+    const freshNow = Date.now()
+    try {
+      fs.writeFileSync(
+        cacheFile,
+        JSON.stringify({
+          symbol,
+          coveredDays: 180,
+          coveredFromMs: freshNow - 86_400_000,
+          lastFetchedAt: freshNow,
+          trades: [],
+        }),
+        'utf8'
+      )
+
+      invalidateTradeHistoryCache(symbol)
+
+      const persisted = JSON.parse(fs.readFileSync(cacheFile, 'utf8'))
+      assert.ok(persisted.lastFetchedAt < freshNow - 180_000, 'disk lastFetchedAt should be older than 3m fresh TTL')
+    } finally {
+      fs.rmSync(cacheFile, { force: true })
+    }
   })
 })

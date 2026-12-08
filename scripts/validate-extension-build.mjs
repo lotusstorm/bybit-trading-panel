@@ -133,8 +133,8 @@ if (existsFile(indexPath)) {
   const inlineConfigScript = path.join(publicDir, 'assets', 'inline-script-0.js');
   if (existsFile(inlineConfigScript)) {
     const configJs = readText(inlineConfigScript);
-    if (/apiBase\s*:\s*""/.test(configJs)) {
-      warn('public.apiBase is empty in extension build. Set API_BASE=http://localhost:3000 before building.');
+    if (/apiBase\s*:\s*["']\s*["']/.test(configJs)) {
+      fail('public.apiBase is empty in extension build. Set API_BASE=http://localhost:3000 before building.');
     }
   }
 }

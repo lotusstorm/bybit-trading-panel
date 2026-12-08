@@ -1,5 +1,5 @@
 <template>
-  <div class="stats-panel custom-scrollbar">
+  <div class="stats-panel">
     <!-- Scope toggle + Matching Method (Grid | LIFO | FIFO) -->
     <div class="scope-bar">
       <div class="scope-toggle">

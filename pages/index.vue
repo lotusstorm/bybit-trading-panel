@@ -335,10 +335,22 @@ const {
 const baseCoin = computed(() => market.activePairRules?.baseCoin ?? activePair.value.split('/')[0] ?? '')
 const quoteCoin = computed(() => market.activePairRules?.quoteCoin ?? activePair.value.split('/')[1] ?? 'USDT')
 
+const getLatestTradePrice = (list: TradeData[]): number => {
+  let latestTs = -Infinity
+  let latestPrice = 0
+  for (const trade of list) {
+    if (trade.timestamp >= latestTs) {
+      latestTs = trade.timestamp
+      latestPrice = trade.price
+    }
+  }
+  return latestPrice
+}
+
 const livePrice = computed(() => {
   if (market.currentTicker.price > 0) return market.currentTicker.price
   if (loadedPair.value !== activePair.value) return 0
-  return trades.value.toSorted((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
+  return getLatestTradePrice(trades.value)
 })
 
 const lockedRealSellQty = computed(() => {
@@ -606,7 +618,7 @@ const loadPortfolioStats = async (force = false) => {
         pairTrades = await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force)
         void saveCachedPairTrades(pair, pairTrades)
       }
-      const latestTradePrice = pairTrades.toSorted((a, b) => b.timestamp - a.timestamp)[0]?.price ?? 0
+      const latestTradePrice = getLatestTradePrice(pairTrades)
       const tickerPrice = liveTickers[pair.replace('/', '').toUpperCase()]?.price ?? 0
       const refPrice = pair === activePair.value && livePrice.value > 0
         ? livePrice.value

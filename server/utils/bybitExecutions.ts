@@ -259,7 +259,7 @@ export const invalidateTradeHistoryCache = (symbol: string) => {
   const entry = readDiskCache(normalized)
   if (!entry) return
   entry.lastFetchedAt = Math.max(1, Math.min(entry.lastFetchedAt, Date.now() - CACHE_FRESH_TTL_MS - 1_000))
-  memoryCache.set(normalized, entry)
+  writeDiskCache(entry)
 }
 
 /**
