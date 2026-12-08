@@ -39,10 +39,12 @@ interface WalletPayload {
 
 interface OrderPayload {
   orderId: string
+  orderLinkId?: string
   symbol: string
   side: 'Buy' | 'Sell'
   price: string
   qty: string
+  leavesQty?: string
   avgPrice?: string
   cumExecQty?: string
   orderStatus: string
@@ -144,13 +146,16 @@ const createBybitWS = () => {
         orderDataList.forEach((o) => {
           if (o.symbol === currentSymbol) {
             if (['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)) {
+              const leaves = parseFloat(o.leavesQty ?? '')
+              const remainingQty = Number.isFinite(leaves) && leaves > 0 ? leaves : parseFloat(o.qty)
               orders.upsertOrder({
                 id: o.orderId,
                 type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
                 price: parseFloat(o.price),
-                qty: parseFloat(o.qty),
+                qty: remainingQty,
                 estProfit: 0,
                 status: o.orderStatus,
+                orderLinkId: o.orderLinkId || undefined,
                 takeProfit: o.takeProfit ? parseFloat(o.takeProfit) : undefined,
                 stopLoss: o.stopLoss ? parseFloat(o.stopLoss) : undefined,
               })

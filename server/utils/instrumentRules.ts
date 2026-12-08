@@ -190,6 +190,22 @@ export const getSpotInstrumentRules = async (client: ReturnType<typeof useBybitC
     return rules
 }
 
+export const normalizeSpotPrice = (
+    priceValue: number,
+    side: 'Buy' | 'Sell',
+    rules: SpotInstrumentRules
+): string => {
+    const priceMode = side === 'Sell' ? 'ceil' : 'floor'
+    const price = roundToStep(priceValue, rules.tickSize, priceMode)
+    if (price <= 0) {
+        throw createError({
+            statusCode: 400,
+            statusMessage: `price is too small for Bybit tick ${rules.tickSize}`,
+        })
+    }
+    return formatByStep(price, rules.tickSize)
+}
+
 export const normalizeSpotLimitOrder = (
     order: Omit<ValidatedOrder, 'orderType'> & { orderType?: ValidatedOrder['orderType'] },
     rules: SpotInstrumentRules

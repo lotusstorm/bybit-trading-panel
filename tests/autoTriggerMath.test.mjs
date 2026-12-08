@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
-import { evaluateTriggerRule } from '../utils/autoTriggerMath.ts'
+import { createTriggerId, evaluateTriggerRule } from '../utils/autoTriggerMath.ts'
 
 describe('server auto-trigger and trailing math', () => {
   const baseRule = {
@@ -67,5 +67,13 @@ describe('server auto-trigger and trailing math', () => {
     // Pullback hits 117.5 -> executes market sell!
     const step5 = evaluateTriggerRule(step4.rule, 117.5, 6000)
     assert.equal(step5.shouldExecute, true)
+  })
+
+  test('createTriggerId generates distinct IDs so Auto and Trailing legs coexist on the same block', () => {
+    const idAuto = createTriggerId('SOL/USDT', 'order-1', 'auto')
+    const idTrail = createTriggerId('SOL/USDT', 'order-1', 'trailing')
+    assert.notEqual(idAuto, idTrail)
+    assert.ok(idAuto.startsWith('SOL/USDT::order-1::auto::'))
+    assert.ok(idTrail.startsWith('SOL/USDT::order-1::trailing::'))
   })
 })

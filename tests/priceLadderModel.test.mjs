@@ -321,4 +321,83 @@ describe('price ladder model', () => {
     assert.ok(468 + bottomEdgeMeta.b1.chipOffsetY <= 466)
     assert.ok(472 + bottomEdgeMeta.b2.chipOffsetY <= 466)
   })
+
+  test('supports simultaneous Limit + Auto + Trailing sell allocations on the same block with exact orderLinkId matching', async () => {
+    const { encodeBlockOrderLinkId } = await import('../utils/tradeMatchingEngine.ts')
+    const blocks = [
+      {
+        id: 'order-1234567890',
+        sourceOrderIds: ['order-1234567890'],
+        entryPrice: 60,
+        qty: 10,
+        cost: 600,
+        currentValue: 620,
+        pnlUsd: 20,
+        pnlPct: 3.33,
+        timestamp: 1000,
+        isMerged: false,
+        mergedCount: 1,
+      },
+      {
+        id: 'order-9999999999',
+        sourceOrderIds: ['order-9999999999'],
+        entryPrice: 65,
+        qty: 5,
+        cost: 325,
+        currentValue: 310,
+        pnlUsd: -15,
+        pnlPct: -4.6,
+        timestamp: 2000,
+        isMerged: false,
+        mergedCount: 1,
+      },
+    ]
+
+    const linkId = encodeBlockOrderLinkId(['order-1234567890'])
+    const coverage = computeBlockOrderCoverage({
+      blocks,
+      orders: [
+        // Priced closer to block 2 (65) than block 1 (60), but tagged via orderLinkId to block 1!
+        { id: 'sell-lim-1', type: 'SELL', price: 66, qty: 2.5, orderLinkId: linkId },
+      ],
+      autoSellRules: {
+        'order-1234567890': [
+          {
+            id: 'SOL/USDT::order-1234567890::auto::1',
+            blockId: 'order-1234567890',
+            mode: 'auto',
+            profitPct: 10,
+            qty: 3,
+            targetPrice: 66,
+            enabled: true,
+            createdAt: 1,
+          },
+          {
+            id: 'SOL/USDT::order-1234567890::trailing::2',
+            blockId: 'order-1234567890',
+            mode: 'trailing',
+            profitPct: 15,
+            trailPct: 1.5,
+            qty: 2,
+            targetPrice: 69,
+            enabled: true,
+            createdAt: 2,
+          },
+        ],
+      },
+    })
+
+    const b1 = coverage['order-1234567890']
+    assert.ok(b1)
+    assert.equal(b1.limitOrderQty, 2.5)
+    assert.equal(b1.triggerQty, 5)
+    assert.equal(b1.totalCoveredQty, 7.5)
+    assert.equal(b1.freeQty, 2.5)
+    assert.deepEqual(b1.linkedOrderIds, ['sell-lim-1'])
+
+    const b2 = coverage['order-9999999999']
+    assert.ok(b2)
+    assert.equal(b2.limitOrderQty, 0)
+    assert.equal(b2.freeQty, 5)
+  })
 })

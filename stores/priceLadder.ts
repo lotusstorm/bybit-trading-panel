@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { useLocalStorage } from '@vueuse/core'
+import { normalizeLegacyPair } from '~/utils/constants'
 import {
   calculateAutoSellTargetPrice,
   type AutoSellMode,
@@ -15,7 +16,7 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
     'trading_ladder_merged_groups',
     {}
   )
-  const autoSellRulesByPair = useLocalStorage<Record<string, Record<string, LadderAutoSellRule>>>(
+  const autoSellRulesByPair = useLocalStorage<Record<string, Record<string, LadderAutoSellRule | LadderAutoSellRule[]>>>(
     'trading_ladder_auto_sell_rules',
     {}
   )
@@ -24,12 +25,38 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
     {}
   )
 
+  const migrateLegacyRecordKeys = <T>(record: Record<string, T>): { next: Record<string, T>; changed: boolean } => {
+    let changed = false
+    const next: Record<string, T> = {}
+    for (const [pair, val] of Object.entries(record)) {
+      const canonical = normalizeLegacyPair(pair)
+      if (canonical !== pair) changed = true
+      if (!(canonical in next) || canonical === pair) {
+        next[canonical] = val
+      }
+    }
+    return { next, changed }
+  }
+
+  const migratedMerged = migrateLegacyRecordKeys(mergedGroupsByPair.value)
+  if (migratedMerged.changed) mergedGroupsByPair.value = migratedMerged.next
+  const migratedRules = migrateLegacyRecordKeys(autoSellRulesByPair.value)
+  if (migratedRules.changed) autoSellRulesByPair.value = migratedRules.next
+  const migratedAttrs = migrateLegacyRecordKeys(sellAttributionsByPair.value)
+  if (migratedAttrs.changed) sellAttributionsByPair.value = migratedAttrs.next
+
   const getMergedGroups = (pair: string): LadderMergedGroup[] => {
     return mergedGroupsByPair.value[pair] ?? []
   }
 
-  const getAutoSellRules = (pair: string): Record<string, LadderAutoSellRule> => {
-    return autoSellRulesByPair.value[pair] ?? {}
+  const getAutoSellRules = (pair: string): Record<string, LadderAutoSellRule[]> => {
+    const raw = autoSellRulesByPair.value[pair] ?? {}
+    const out: Record<string, LadderAutoSellRule[]> = {}
+    for (const [blockId, entry] of Object.entries(raw)) {
+      if (!entry) continue
+      out[blockId] = Array.isArray(entry) ? entry : [entry]
+    }
+    return out
   }
 
   const getSellAttributions = (pair: string): LadderSellAttribution[] => {
@@ -116,6 +143,7 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
 
     const targetPrice = calculateAutoSellTargetPrice(input.entryPrice, input.profitPct)
     const rule: LadderAutoSellRule = {
+      id: `local-${input.blockId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       blockId: input.blockId,
       mode: input.mode,
       profitPct: input.profitPct,
@@ -131,20 +159,34 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
       createdAt: Date.now(),
     }
 
+    const currentPairRules = getAutoSellRules(pair)
+    const existingList = currentPairRules[input.blockId] ?? []
     autoSellRulesByPair.value = {
       ...autoSellRulesByPair.value,
       [pair]: {
-        ...getAutoSellRules(pair),
-        [input.blockId]: rule,
+        ...currentPairRules,
+        [input.blockId]: [...existingList, rule].slice(-20),
       },
     }
 
     return rule
   }
 
-  const removeAutoSellRule = (pair: string, blockId: string) => {
+  const removeAutoSellRule = (pair: string, blockId: string, ruleId?: string) => {
     const current = getAutoSellRules(pair)
-    if (!current[blockId]) return
+    const list = current[blockId]
+    if (!list) return
+
+    if (ruleId) {
+      const nextList = list.filter(r => r.id !== ruleId)
+      if (nextList.length > 0) {
+        autoSellRulesByPair.value = {
+          ...autoSellRulesByPair.value,
+          [pair]: { ...current, [blockId]: nextList },
+        }
+        return
+      }
+    }
 
     const { [blockId]: _removed, ...rest } = current
     autoSellRulesByPair.value = {

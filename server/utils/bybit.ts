@@ -22,9 +22,11 @@ export interface BybitTickerItem {
 
 export interface BybitActiveOrderItem {
   orderId: string
+  orderLinkId?: string
   side: 'Buy' | 'Sell' | string
   price: string
   qty: string
+  leavesQty?: string
   orderStatus: string
   takeProfit?: string
   stopLoss?: string

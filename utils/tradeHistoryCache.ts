@@ -1,0 +1,107 @@
+import type { TradeData } from '~/types'
+import { normalizeLegacyPair } from '~/utils/constants'
+
+const DB_NAME = 'bybit_trading_panel_cache'
+const STORE_NAME = 'trade_history'
+const DB_VERSION = 1
+
+interface StoredTradeHistoryEntry {
+  pair: string
+  updatedAt: number
+  trades: TradeData[]
+}
+
+const memoryByPair = new Map<string, TradeData[]>()
+let dbPromise: Promise<IDBDatabase | null> | null = null
+
+const openCacheDb = (): Promise<IDBDatabase | null> => {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  if (dbPromise) return dbPromise
+
+  dbPromise = new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(DB_NAME, DB_VERSION)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'pair' })
+        }
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+
+  return dbPromise
+}
+
+const toPlainTrade = (trade: TradeData): TradeData => ({
+  id: trade.id,
+  orderId: trade.orderId,
+  orderLinkId: trade.orderLinkId,
+  type: trade.type,
+  price: trade.price,
+  qty: trade.qty,
+  amount: trade.amount,
+  timestamp: trade.timestamp,
+})
+
+export const getCachedPairTradesSync = (pair: string): TradeData[] | null => {
+  const key = normalizeLegacyPair(pair)
+  return memoryByPair.get(key) ?? null
+}
+
+export const loadCachedPairTrades = async (pair: string): Promise<TradeData[] | null> => {
+  const key = normalizeLegacyPair(pair)
+  const mem = memoryByPair.get(key)
+  if (mem) return mem
+
+  const db = await openCacheDb()
+  if (!db) return null
+
+  return await new Promise<TradeData[] | null>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const req = tx.objectStore(STORE_NAME).get(key)
+      req.onsuccess = () => {
+        const entry = req.result as StoredTradeHistoryEntry | undefined
+        if (entry && Array.isArray(entry.trades)) {
+          memoryByPair.set(key, entry.trades)
+          resolve(entry.trades)
+        } else {
+          resolve(null)
+        }
+      }
+      req.onerror = () => resolve(null)
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+export const saveCachedPairTrades = async (pair: string, trades: TradeData[]): Promise<void> => {
+  const key = normalizeLegacyPair(pair)
+  const plainTrades = trades.map(toPlainTrade)
+  memoryByPair.set(key, plainTrades)
+
+  const db = await openCacheDb()
+  if (!db) return
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const entry: StoredTradeHistoryEntry = {
+        pair: key,
+        updatedAt: Date.now(),
+        trades: plainTrades,
+      }
+      tx.objectStore(STORE_NAME).put(entry)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+    } catch {
+      resolve()
+    }
+  })
+}

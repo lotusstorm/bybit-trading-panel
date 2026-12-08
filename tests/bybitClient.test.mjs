@@ -203,4 +203,39 @@ describe('native Bybit V5 REST client helpers', () => {
       0
     )
   })
+
+  test('maps renamed Bybit TON tickers to GRAM without touching unrelated symbols', async () => {
+    const {
+      DEFAULT_PINNED_PAIRS,
+      normalizeLegacyCoin,
+      normalizeLegacyPair,
+      normalizeLegacySymbol,
+    } = await import('../utils/constants.ts')
+
+    assert.equal(DEFAULT_PINNED_PAIRS.includes('GRAM/USDT'), true)
+    assert.equal(DEFAULT_PINNED_PAIRS.includes('TON/USDT'), false)
+    assert.equal(normalizeLegacyCoin('ton'), 'GRAM')
+    assert.equal(normalizeLegacyCoin('SOL'), 'SOL')
+    assert.equal(normalizeLegacyPair('TON/USDT'), 'GRAM/USDT')
+    assert.equal(normalizeLegacyPair('ton/usdc'), 'GRAM/USDC')
+    assert.equal(normalizeLegacySymbol('TONUSDT'), 'GRAMUSDT')
+    assert.equal(normalizeLegacySymbol('TON/USDT'), 'GRAMUSDT')
+    assert.equal(normalizeLegacySymbol('TONICUSDT'), 'TONICUSDT')
+    assert.equal(normalizeLegacySymbol('SOLUSDT'), 'SOLUSDT')
+  })
+
+  test('normalizeSpotPrice rounds Sell prices up and Buy prices down for price-only order amends', async () => {
+    const { normalizeSpotPrice } = await import('../server/utils/instrumentRules.ts')
+    const rules = {
+      qtyStep: '0.01',
+      tickSize: '0.01',
+      minOrderQty: 0.01,
+      maxOrderQty: 10000,
+      minOrderAmt: 5,
+      maxOrderAmt: 100000,
+    }
+
+    assert.equal(normalizeSpotPrice(65.321, 'Sell', rules), '65.33')
+    assert.equal(normalizeSpotPrice(65.329, 'Buy', rules), '65.32')
+  })
 })

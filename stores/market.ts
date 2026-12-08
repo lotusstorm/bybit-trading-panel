@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import type { InstrumentRules, TickerData } from '~/types'
-import { DEFAULT_PAIR, DEFAULT_PINNED_PAIRS } from '~/utils/constants'
+import { DEFAULT_PAIR, DEFAULT_PINNED_PAIRS, normalizeLegacyPair } from '~/utils/constants'
 
 export const useMarketStore = defineStore('market', () => {
   const currentTicker = ref<TickerData>({
@@ -17,6 +17,20 @@ export const useMarketStore = defineStore('market', () => {
   const availablePairs = ref<string[]>([])
   const availablePairRules = ref<Record<string, InstrumentRules>>({})
   const pinnedPairs = useLocalStorage<string[]>('trading_pinned_pairs', DEFAULT_PINNED_PAIRS)
+
+  // Migrate persisted legacy Bybit tickers (e.g. TON/USDT -> GRAM/USDT) in localStorage
+  const migratedActive = normalizeLegacyPair(activePair.value)
+  if (migratedActive !== activePair.value) {
+    activePair.value = migratedActive
+  }
+  const migratedPinned = [...new Set(pinnedPairs.value.map(normalizeLegacyPair))]
+  if (
+    migratedPinned.length !== pinnedPairs.value.length
+    || migratedPinned.some((pair, idx) => pair !== pinnedPairs.value[idx])
+  ) {
+    pinnedPairs.value = migratedPinned
+  }
+
   const activePairRules = computed(() => availablePairRules.value[activePair.value])
 
   const updateTicker = (data: Partial<TickerData>) => {
@@ -34,7 +48,8 @@ export const useMarketStore = defineStore('market', () => {
   }
 
   const setActivePair = (pair: string) => {
-    if (activePair.value !== pair) {
+    const normalized = normalizeLegacyPair(pair)
+    if (activePair.value !== normalized) {
       currentTicker.value = {
         price: 0,
         priceUsd: 0,
@@ -43,15 +58,16 @@ export const useMarketStore = defineStore('market', () => {
         low24h: 0,
       }
     }
-    activePair.value = pair
+    activePair.value = normalized
   }
 
   const unpinPair = (pair: string) => {
-    pinnedPairs.value = pinnedPairs.value.filter(p => p !== pair)
+    const normalized = normalizeLegacyPair(pair)
+    pinnedPairs.value = pinnedPairs.value.filter(p => normalizeLegacyPair(p) !== normalized)
   }
 
   const setPinnedPairs = (pairs: string[]) => {
-    pinnedPairs.value = [...new Set(pairs)]
+    pinnedPairs.value = [...new Set(pairs.map(normalizeLegacyPair))]
   }
 
   const fetchAvailablePairs = async () => {

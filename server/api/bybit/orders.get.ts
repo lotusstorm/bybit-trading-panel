@@ -17,9 +17,11 @@ export default defineEventHandler(async (event) => {
     try {
         const allRawOrders: Array<{
             orderId: string
+            orderLinkId?: string
             side: string
             price: string
             qty: string
+            leavesQty?: string
             orderStatus: string
             takeProfit?: string
             stopLoss?: string
@@ -60,15 +62,20 @@ export default defineEventHandler(async (event) => {
             ACTIVE_ORDER_STATUSES.includes(o.orderStatus as typeof ACTIVE_ORDER_STATUSES[number])
         );
 
-        return activeOrders.map(o => ({
-            id: o.orderId,
-            type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-            price: Number(o.price),
-            qty: Number(o.qty),
-            status: o.orderStatus,
-            takeProfit: o.takeProfit ? Number(o.takeProfit) : undefined,
-            stopLoss: o.stopLoss ? Number(o.stopLoss) : undefined,
-        }));
+        return activeOrders.map(o => {
+            const leaves = Number(o.leavesQty)
+            const qty = Number.isFinite(leaves) && leaves > 0 ? leaves : Number(o.qty)
+            return {
+                id: o.orderId,
+                type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
+                price: Number(o.price),
+                qty,
+                status: o.orderStatus,
+                orderLinkId: o.orderLinkId || undefined,
+                takeProfit: o.takeProfit ? Number(o.takeProfit) : undefined,
+                stopLoss: o.stopLoss ? Number(o.stopLoss) : undefined,
+            }
+        });
     } catch (error) {
         throw createError({
             statusCode: getErrorStatusCode(error),

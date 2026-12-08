@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  buildTriggerId,
   calculateTargetPrice,
+  createTriggerId,
   type ServerAutoTriggerRule,
   type ServerTriggerMode,
 } from '~/utils/autoTriggerMath'
@@ -62,6 +62,7 @@ export const getActiveServerTrigger = (id: string): ServerAutoTriggerRule | null
 }
 
 export const upsertServerTrigger = (input: {
+  id?: string
   pair: string
   blockId: string
   sourceOrderIds: string[]
@@ -73,7 +74,9 @@ export const upsertServerTrigger = (input: {
 }): ServerAutoTriggerRule => {
   const pair = input.pair.trim().toUpperCase()
   const symbol = pair.replace('/', '')
-  const id = buildTriggerId(pair, input.blockId)
+  const current = ensureLoaded()
+  const existingItem = input.id ? current.find(item => item.id === input.id) : undefined
+  const id = input.id?.trim() || createTriggerId(pair, input.blockId, input.mode)
   const targetPrice = calculateTargetPrice(input.entryPrice, input.profitPct)
   const trailPct = input.mode === 'trailing'
     ? Math.max(0.2, Math.min(30, Number(input.trailPct) || 1.5))
@@ -96,12 +99,12 @@ export const upsertServerTrigger = (input: {
     highWater: 0,
     trailStopPrice: 0,
     status: 'active',
-    createdAt: now,
+    createdAt: existingItem?.createdAt ?? now,
     updatedAt: now,
   }
 
-  const existing = ensureLoaded().filter(item => item.id !== id)
-  persist([rule, ...existing])
+  const others = current.filter(item => item.id !== id)
+  persist([rule, ...others])
   return rule
 }
 
@@ -112,10 +115,22 @@ export const saveServerTrigger = (updated: ServerAutoTriggerRule) => {
   persist(list)
 }
 
-export const removeServerTrigger = (pair: string, blockId: string): boolean => {
-  const id = buildTriggerId(pair, blockId)
+export const removeServerTriggerById = (id: string): boolean => {
+  const targetId = id.trim()
+  if (!targetId) return false
   const current = ensureLoaded()
-  const next = current.filter(item => item.id !== id)
+  const next = current.filter(item => item.id !== targetId)
+  if (next.length === current.length) return false
+  persist(next)
+  return true
+}
+
+export const removeServerTrigger = (pair: string, blockId: string): boolean => {
+  const normalizedPair = pair.trim().toUpperCase()
+  const current = ensureLoaded()
+  const next = current.filter(
+    item => !(item.pair.toUpperCase() === normalizedPair && item.blockId === blockId)
+  )
   if (next.length === current.length) return false
   persist(next)
   return true

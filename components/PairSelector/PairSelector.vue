@@ -55,6 +55,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import { onClickOutside } from '@vueuse/core'
+import { LEGACY_COIN_ALIASES } from '~/utils/constants'
 
 const props = defineProps<{
   activePair: string
@@ -95,8 +96,12 @@ const allPairs = computed(() => marketStore.availablePairs)
 
 const filteredPairs = computed(() => {
   if (!search.value) return allPairs.value
-  const q = search.value.toLowerCase()
-  return allPairs.value.filter(p => p.toLowerCase().includes(q))
+  const q = search.value.trim().toLowerCase()
+  const aliasTarget = LEGACY_COIN_ALIASES[q.toUpperCase()]?.toLowerCase()
+  return allPairs.value.filter((p) => {
+    const lower = p.toLowerCase()
+    return lower.includes(q) || (aliasTarget ? lower.startsWith(`${aliasTarget}/`) : false)
+  })
 })
 
 const selectPair = (pair: string) => {

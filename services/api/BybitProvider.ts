@@ -5,6 +5,7 @@ import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
 
 export class BybitProvider implements ITradingProvider {
   lastError = ''
+  lastCreatedOrderId = ''
 
   async init(): Promise<void> {}
 
@@ -30,14 +31,16 @@ export class BybitProvider implements ITradingProvider {
     return await useApiFetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers })
   }
 
-  async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean> {
+  async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number | undefined, side: OrderSide): Promise<boolean> {
     const bybitSymbol = symbol.replace('/', '')
     this.lastError = ''
     try {
       await useApiFetch('/api/bybit/edit-order', {
         method: 'POST',
         headers: this.headers,
-        body: { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol, side },
+        body: newQty !== undefined
+          ? { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol, side }
+          : { orderId, price: newPrice, symbol: bybitSymbol, side },
       })
       return true
     } catch (e) {
@@ -100,12 +103,14 @@ export class BybitProvider implements ITradingProvider {
     }
 
     this.lastError = ''
+    this.lastCreatedOrderId = ''
     try {
-      await useApiFetch('/api/bybit/create-order', {
+      const res = await useApiFetch<{ success?: boolean; orderId?: string }>('/api/bybit/create-order', {
         method: 'POST',
         headers: this.headers,
         body,
       })
+      this.lastCreatedOrderId = res?.orderId ?? ''
       return true
     } catch (e) {
       this.handleMutationError(e, 'Bybit отклонил ордер')

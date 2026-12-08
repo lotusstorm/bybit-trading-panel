@@ -9,7 +9,7 @@ const MAX_BYBIT_RANGE = BYBIT_EXECUTION_RANGE_DAYS * MS_PER_DAY
 const EXECUTION_PAGE_LIMIT = 100
 const BYBIT_PAGE_DELAY_MS = 80
 const INCREMENTAL_OVERLAP_MS = 5 * 60_000
-const CACHE_FRESH_TTL_MS = 15_000
+const CACHE_FRESH_TTL_MS = 3 * 60_000
 const CACHE_DIR = path.join(process.cwd(), '.data', 'executions-cache')
 
 export interface BybitExecution {
@@ -166,15 +166,74 @@ export function mapExecutionsToTrades(rawTrades: BybitExecution[]): TradeData[] 
   })
 }
 
-export const mergeUniqueTrades = (existing: TradeData[], incoming: TradeData[], cutoffMs: number): TradeData[] => {
+export const mergeUniqueTrades = (existing: TradeData[], incoming: TradeData[], cutoffMs = 0): TradeData[] => {
   const byId = new Map<string, TradeData>()
   for (const item of existing) {
-    if (item.timestamp >= cutoffMs) byId.set(item.id, item)
+    if (cutoffMs <= 0 || item.timestamp >= cutoffMs) byId.set(item.id, item)
   }
   for (const item of incoming) {
-    if (item.timestamp >= cutoffMs) byId.set(item.id, item)
+    if (cutoffMs <= 0 || item.timestamp >= cutoffMs) byId.set(item.id, item)
   }
   return [...byId.values()].sort((a, b) => b.timestamp - a.timestamp)
+}
+
+export interface ExecutionFetchPlan {
+  ranges: Array<{ start: number; end: number }>
+  isFreshHit: boolean
+}
+
+/**
+ * Computes the minimal missing [start, end] time ranges needed from Bybit.
+ * Past executions are immutable, so we only backfill an older gap (when extending the window)
+ * and/or fetch the forward delta since lastFetchedAt.
+ */
+export const planExecutionFetchRanges = ({
+  cached,
+  requestedStartMs,
+  now,
+  forceRefresh = false,
+  freshTtlMs = CACHE_FRESH_TTL_MS,
+  overlapMs = INCREMENTAL_OVERLAP_MS,
+}: {
+  cached: { coveredFromMs: number; lastFetchedAt: number } | null
+  requestedStartMs: number
+  now: number
+  forceRefresh?: boolean
+  freshTtlMs?: number
+  overlapMs?: number
+}): ExecutionFetchPlan => {
+  if (!cached || cached.lastFetchedAt <= 0 || cached.coveredFromMs <= 0) {
+    return {
+      ranges: [{ start: requestedStartMs, end: now }],
+      isFreshHit: false,
+    }
+  }
+
+  const ranges: Array<{ start: number; end: number }> = []
+  const needsOlderBackfill = requestedStartMs < cached.coveredFromMs - overlapMs
+  const needsForwardDelta = forceRefresh || (now - cached.lastFetchedAt >= freshTtlMs)
+
+  if (needsOlderBackfill) {
+    ranges.push({
+      start: requestedStartMs,
+      end: Math.min(now, cached.coveredFromMs + overlapMs),
+    })
+  }
+
+  if (needsForwardDelta) {
+    const deltaStart = Math.max(requestedStartMs, cached.lastFetchedAt - overlapMs)
+    if (deltaStart < now) {
+      ranges.push({
+        start: deltaStart,
+        end: now,
+      })
+    }
+  }
+
+  return {
+    ranges,
+    isFreshHit: ranges.length === 0,
+  }
 }
 
 /**
@@ -205,46 +264,45 @@ export async function getCachedTradeHistory(
   const requestedStartMs = now - daysBack * MS_PER_DAY
   const cached = readDiskCache(normalizedSymbol)
 
-  if (
-    !forceRefresh
-    && cached
-    && cached.coveredDays >= daysBack
-    && now - cached.lastFetchedAt < CACHE_FRESH_TTL_MS
-  ) {
+  const plan = planExecutionFetchRanges({
+    cached,
+    requestedStartMs,
+    now,
+    forceRefresh,
+  })
+
+  if (plan.isFreshHit && cached) {
     return cached.trades.filter(t => t.timestamp >= requestedStartMs)
   }
 
-  const inflightKey = `${normalizedSymbol}:${daysBack}`
+  const inflightKey = `${normalizedSymbol}:${daysBack}:${forceRefresh ? '1' : '0'}`
   const existingFlight = inFlightFetches.get(inflightKey)
   if (existingFlight) return existingFlight
 
   const task = (async () => {
     try {
-      let mergedTrades: TradeData[]
-      let coveredFromMs = requestedStartMs
-      let coveredDays = daysBack
-
-      if (cached && cached.coveredDays >= daysBack && cached.lastFetchedAt > 0) {
-        // Fast incremental fetch: only pull executions since last fetch (with 5m overlap)
-        const deltaStart = Math.max(requestedStartMs, cached.lastFetchedAt - INCREMENTAL_OVERLAP_MS)
-        const deltaRaw = await fetchExecutionsRange(client, normalizedSymbol, deltaStart, now)
-        const deltaTrades = mapExecutionsToTrades(deltaRaw)
-        const retentionCutoff = now - Math.max(cached.coveredDays, daysBack) * MS_PER_DAY
-        mergedTrades = mergeUniqueTrades(cached.trades, deltaTrades, retentionCutoff)
-        coveredDays = Math.max(cached.coveredDays, daysBack)
-        coveredFromMs = retentionCutoff
-      } else {
-        // Initial full backfill for this window
-        const fullRaw = await fetchExecutionsRange(client, normalizedSymbol, requestedStartMs, now)
-        const fullTrades = mapExecutionsToTrades(fullRaw)
-        mergedTrades = mergeUniqueTrades(cached?.trades ?? [], fullTrades, requestedStartMs)
+      const fetchedRaw: BybitExecution[] = []
+      for (const range of plan.ranges) {
+        const chunk = await fetchExecutionsRange(client, normalizedSymbol, range.start, range.end)
+        if (chunk.length > 0) fetchedRaw.push(...chunk)
       }
+
+      const incomingTrades = mapExecutionsToTrades(fetchedRaw)
+      // Retain all historically fetched executions on disk (immutable append-only log)
+      const mergedTrades = mergeUniqueTrades(cached?.trades ?? [], incomingTrades, 0)
+      const coveredFromMs = cached && cached.coveredFromMs > 0
+        ? Math.min(cached.coveredFromMs, requestedStartMs)
+        : requestedStartMs
+      const coveredDays = Math.max(cached?.coveredDays ?? 0, daysBack)
+      const updatedLastFetchedAt = plan.ranges.some(r => r.end >= now)
+        ? now
+        : (cached?.lastFetchedAt ?? now)
 
       writeDiskCache({
         symbol: normalizedSymbol,
         coveredDays,
         coveredFromMs,
-        lastFetchedAt: now,
+        lastFetchedAt: updatedLastFetchedAt,
         trades: mergedTrades,
       })
 

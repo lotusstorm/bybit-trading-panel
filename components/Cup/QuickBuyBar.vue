@@ -21,7 +21,7 @@
       </div>
 
       <div class="quick-buy-balance">
-        <span title="Свободный баланс USDT (без учёта средств в открытых ордерах)">Доступно: <strong>${{ trimFixed(usdtBalance, 2) }}</strong></span>
+        <span title="Свободный баланс USDT (без учёта средств в открытых ордерах)">Доступно: <strong>${{ trimFixed(usdtBalance ?? 0, 2) }}</strong></span>
         <button type="button" class="quick-buy-close" title="Закрыть" @click="emit('close')">
           <LucideX class="w-3.5 h-3.5" />
         </button>
@@ -144,7 +144,7 @@ const props = defineProps<{
   currentPrice: number
   currentOpenQty?: number
   currentBreakEvenPrice?: number
-  usdtBalance: number
+  usdtBalance: number | null
   baseCoin: string
   quoteCoin: string
   instrumentRules?: InstrumentRules
@@ -239,7 +239,7 @@ const blockingValidationWarning = computed(() => {
 
 const validationWarning = computed(() => {
   if (blockingValidationWarning.value) return blockingValidationWarning.value
-  if (props.usdtBalance > 0 && computedTotalUsdt.value > props.usdtBalance + 0.01) {
+  if (props.usdtBalance !== null && computedTotalUsdt.value > props.usdtBalance + 0.01) {
     return `Недостаточно свободного USDT (доступно $${trimFixed(props.usdtBalance, 2)})`
   }
   return ''
@@ -302,12 +302,18 @@ const toggleInputMode = () => {
   }
 }
 
+const floorToDecimals = (value: number, decimals: number) => {
+  const factor = 10 ** Math.max(0, Math.min(8, Math.floor(decimals)))
+  return Math.floor(value * factor + 1e-9) / factor
+}
+
 const applyBalancePercent = (pct: number) => {
-  const usdt = Math.max(0, props.usdtBalance * (pct / 100))
+  const usdt = Math.max(0, (props.usdtBalance ?? 0) * (pct / 100))
   if (orderMode.value === 'grid' || inputMode.value === 'usdt') {
-    amountText.value = trimFixed(usdt, 2)
+    amountText.value = trimFixed(floorToDecimals(usdt, 2), 2)
   } else if (computedPrice.value > 0) {
-    amountText.value = trimFixed(usdt / computedPrice.value, Math.max(qtyDecimals.value, 4))
+    const decimals = Math.max(qtyDecimals.value, 4)
+    amountText.value = trimFixed(floorToDecimals(usdt / computedPrice.value, decimals), decimals)
   }
 }
 

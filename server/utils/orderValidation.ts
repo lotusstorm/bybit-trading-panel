@@ -1,4 +1,4 @@
-import { OrderSide } from '~/utils/constants'
+import { OrderSide, normalizeLegacyCoin, normalizeLegacyPair, normalizeLegacySymbol } from '~/utils/constants'
 
 type RawOrderSide = OrderSide | 'Buy' | 'Sell' | 'BUY' | 'SELL'
 
@@ -34,7 +34,7 @@ const readSymbol = (value: unknown) => {
         throw createError({ statusCode: 400, statusMessage: 'Symbol is required' })
     }
 
-    const symbol = value.replace('/', '').trim().toUpperCase()
+    const symbol = normalizeLegacySymbol(value)
     if (!SYMBOL_RE.test(symbol)) {
         throw createError({ statusCode: 400, statusMessage: 'Invalid symbol' })
     }
@@ -113,7 +113,7 @@ export const readValidatedOrderEdit = (body: unknown) => {
         orderId: readOrderId(record.orderId),
         symbol: readSymbol(record.symbol),
         side: readSide(record.side as RawOrderSide),
-        qty: readPositiveNumber(record.qty, 'qty'),
+        qty: readOptionalPositiveNumber(record.qty, 'qty'),
         price: readPositiveNumber(record.price, 'price'),
     }
 }
@@ -137,7 +137,7 @@ export const readValidatedCoinQuery = (value: unknown, fallback = 'USDT') => {
     if (typeof raw !== 'string') {
         throw createError({ statusCode: 400, statusMessage: 'Invalid coin' })
     }
-    const coin = raw.trim().toUpperCase()
+    const coin = normalizeLegacyCoin(raw)
     if (!COIN_RE.test(coin)) {
         throw createError({ statusCode: 400, statusMessage: 'Invalid coin' })
     }
@@ -148,7 +148,7 @@ export const readValidatedPair = (value: unknown) => {
     if (typeof value !== 'string') {
         throw createError({ statusCode: 400, statusMessage: 'Invalid pair' })
     }
-    const pair = value.trim().toUpperCase()
+    const pair = normalizeLegacyPair(value)
     if (!PAIR_RE.test(pair)) {
         throw createError({ statusCode: 400, statusMessage: 'Invalid pair format (expected BASE/QUOTE)' })
     }

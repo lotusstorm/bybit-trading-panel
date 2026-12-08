@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
-import { mapExecutionsToTrades, mergeUniqueTrades } from '../server/utils/bybitExecutions.ts'
+import {
+  mapExecutionsToTrades,
+  mergeUniqueTrades,
+  planExecutionFetchRanges,
+} from '../server/utils/bybitExecutions.ts'
 
 describe('bybit executions mapping and cache merge', () => {
   test('deducts base-coin fee from bought qty without adding coins to USDT cost', () => {
@@ -74,5 +78,78 @@ describe('bybit executions mapping and cache merge', () => {
     assert.equal(merged.length, 2)
     assert.equal(merged[0].id, 'new')
     assert.equal(merged[1].id, 'keep')
+
+    // With cutoffMs = 0 (default), all immutable past trades are preserved forever
+    const retained = mergeUniqueTrades(
+      [{ id: 'ancient', type: 'BUY', price: 10, qty: 1, timestamp: 1 }],
+      [{ id: 'recent', type: 'SELL', price: 20, qty: 1, timestamp: 999 }],
+      0
+    )
+    assert.equal(retained.length, 2)
+  })
+
+  test('planExecutionFetchRanges fetches only missing older gap and/or forward delta without re-fetching cached middle', () => {
+    const now = 1_000_000_000
+    const freshTtlMs = 180_000
+    const overlapMs = 300_000
+
+    // 1. Cold start -> single full range
+    const cold = planExecutionFetchRanges({
+      cached: null,
+      requestedStartMs: now - 10_000_000,
+      now,
+      freshTtlMs,
+      overlapMs,
+    })
+    assert.equal(cold.isFreshHit, false)
+    assert.deepEqual(cold.ranges, [{ start: now - 10_000_000, end: now }])
+
+    // 2. Fresh hit inside TTL -> zero API calls
+    const fresh = planExecutionFetchRanges({
+      cached: { coveredFromMs: now - 10_000_000, lastFetchedAt: now - 60_000 },
+      requestedStartMs: now - 5_000_000,
+      now,
+      freshTtlMs,
+      overlapMs,
+    })
+    assert.equal(fresh.isFreshHit, true)
+    assert.deepEqual(fresh.ranges, [])
+
+    // 3. Stale TTL -> forward delta only (never re-fetches old history)
+    const forwardOnly = planExecutionFetchRanges({
+      cached: { coveredFromMs: now - 10_000_000, lastFetchedAt: now - 400_000 },
+      requestedStartMs: now - 10_000_000,
+      now,
+      freshTtlMs,
+      overlapMs,
+    })
+    assert.equal(forwardOnly.isFreshHit, false)
+    assert.deepEqual(forwardOnly.ranges, [{ start: now - 700_000, end: now }])
+
+    // 4. Extending window further into the past while fresh -> older gap only!
+    const olderGapOnly = planExecutionFetchRanges({
+      cached: { coveredFromMs: now - 10_000_000, lastFetchedAt: now - 30_000 },
+      requestedStartMs: now - 20_000_000,
+      now,
+      freshTtlMs,
+      overlapMs,
+    })
+    assert.equal(olderGapOnly.isFreshHit, false)
+    assert.deepEqual(olderGapOnly.ranges, [{ start: now - 20_000_000, end: now - 10_000_000 + overlapMs }])
+
+    // 5. Extending window + forceRefresh -> older gap + forward tail, skipping cached middle
+    const both = planExecutionFetchRanges({
+      cached: { coveredFromMs: now - 10_000_000, lastFetchedAt: now - 500_000 },
+      requestedStartMs: now - 20_000_000,
+      now,
+      forceRefresh: true,
+      freshTtlMs,
+      overlapMs,
+    })
+    assert.equal(both.isFreshHit, false)
+    assert.deepEqual(both.ranges, [
+      { start: now - 20_000_000, end: now - 10_000_000 + overlapMs },
+      { start: now - 500_000 - overlapMs, end: now },
+    ])
   })
 })

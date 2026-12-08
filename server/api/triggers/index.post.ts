@@ -4,6 +4,7 @@ import { readValidatedPair } from '~/server/utils/orderValidation'
 import type { ServerTriggerMode } from '~/utils/autoTriggerMath'
 
 const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
+const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
 
 const readBoundedPositive = (val: unknown, name: string, max: number) => {
   const num = Number(val)
@@ -18,6 +19,10 @@ export default defineEventHandler(async (event) => {
   const body = await readBody<Record<string, unknown>>(event)
 
   const pair = readValidatedPair(body?.pair)
+  const rawId = typeof body?.id === 'string' ? body.id.trim() : ''
+  if (rawId && !TRIGGER_ID_RE.test(rawId)) {
+    throw createError({ statusCode: 400, statusMessage: 'Invalid trigger id' })
+  }
   const blockId = typeof body?.blockId === 'string' ? body.blockId.trim() : ''
   const mode = body?.mode === 'trailing' ? 'trailing' : body?.mode === 'auto' ? 'auto' : null
 
@@ -36,6 +41,7 @@ export default defineEventHandler(async (event) => {
     : []
 
   const rule = upsertServerTrigger({
+    id: rawId || undefined,
     pair,
     blockId,
     sourceOrderIds,

@@ -1,5 +1,6 @@
 import { useBybitClient } from '~/server/utils/bybit'
 import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
+import { normalizeLegacySymbol } from '~/utils/constants'
 
 const TICKERS_CACHE_TTL_MS = 5_000
 
@@ -63,7 +64,12 @@ export default defineEventHandler(async (event) => {
 
     const filtered: Record<string, SpotTickerPrice> = {}
     for (const sym of requested) {
-      if (all[sym]) filtered[sym] = all[sym]
+      const canonical = normalizeLegacySymbol(sym)
+      const ticker = all[canonical] ?? all[sym]
+      if (ticker) {
+        filtered[canonical] = ticker
+        if (sym !== canonical) filtered[sym] = ticker
+      }
     }
     return filtered
   } catch (error) {

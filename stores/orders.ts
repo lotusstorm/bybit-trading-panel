@@ -10,12 +10,10 @@ export const useOrdersStore = defineStore('orders', () => {
     }
 
     const upsertOrder = (order: OrderData) => {
-        const index = activeOrders.value.findIndex(o => o.id === order.id)
-        if (index !== -1) {
-            activeOrders.value[index] = order
-        } else {
-            activeOrders.value.unshift(order)
-        }
+        activeOrders.value = [
+            ...activeOrders.value.filter(o => o.id !== order.id),
+            order,
+        ].sort((a, b) => a.price - b.price)
     }
 
     const removeOrder = (orderId: string) => {

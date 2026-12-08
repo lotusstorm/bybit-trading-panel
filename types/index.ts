@@ -15,6 +15,7 @@ export interface OrderData {
   qty: number
   estProfit: number
   status?: string
+  orderLinkId?: string
   takeProfit?: number
   stopLoss?: number
 }
@@ -46,10 +47,11 @@ export interface InstrumentRules {
 
 export interface ITradingProvider {
   lastError?: string
+  lastCreatedOrderId?: string
   init(): Promise<void>
   destroy(): void
   getOrders(pair: string): Promise<OrderData[]>
-  editOrder(symbol: string, orderId: string, newPrice: number, newQty: number, side: OrderSide): Promise<boolean>
+  editOrder(symbol: string, orderId: string, newPrice: number, newQty: number | undefined, side: OrderSide): Promise<boolean>
   cancelOrder(symbol: string, orderId: string): Promise<boolean>
   getTradeHistory(pair: string, timeFilter: TimeFilter, force?: boolean): Promise<TradeData[]>
   getBalance(asset: string, mode?: 'wallet' | 'available'): Promise<number>

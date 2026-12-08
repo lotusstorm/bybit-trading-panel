@@ -1,5 +1,6 @@
 import { OrderSide } from '~/utils/constants'
 import {
+  decodeBlockOrderLinkId,
   MATCHING_QTY_EPSILON,
   matchTradeHistory,
   type TradeMatchingMethod,
@@ -25,6 +26,7 @@ export interface LadderOrderLike {
   type: OrderSide | string
   price: number
   qty: number
+  orderLinkId?: string
 }
 
 export interface LadderOpenLot {
@@ -48,6 +50,7 @@ export interface LadderSellAttribution {
 }
 
 export interface LadderAutoSellRule {
+  id?: string
   blockId: string
   mode: AutoSellMode
   profitPct: number
@@ -87,6 +90,20 @@ export interface BlockOrderCoverage {
  * across open buy blocks so each block visually shows how much of its volume is already
  * covered by orders vs free.
  */
+const toRuleList = (entry?: LadderAutoSellRule | LadderAutoSellRule[]): LadderAutoSellRule[] => {
+  if (!entry) return []
+  return Array.isArray(entry) ? entry : [entry]
+}
+
+const blockMatchesOrderLink = (block: LadderBuyBlock, orderLinkId?: string): boolean => {
+  const decoded = decodeBlockOrderLinkId(orderLinkId)
+  if (!decoded) return false
+  return block.sourceOrderIds.some((sourceId) => {
+    const clean = sourceId.replace(/^(order|exec)-/, '').replace(/[^A-Za-z0-9]/g, '')
+    return clean.endsWith(decoded.sourceSuffix)
+  })
+}
+
 export const computeBlockOrderCoverage = ({
   blocks,
   orders,
@@ -94,7 +111,7 @@ export const computeBlockOrderCoverage = ({
 }: {
   blocks: LadderBuyBlock[]
   orders: LadderOrderLike[]
-  autoSellRules?: Record<string, LadderAutoSellRule>
+  autoSellRules?: Record<string, LadderAutoSellRule | LadderAutoSellRule[]>
 }): Record<string, BlockOrderCoverage> => {
   const stateById = new Map<string, {
     block: LadderBuyBlock
@@ -117,13 +134,18 @@ export const computeBlockOrderCoverage = ({
     .map(order => ({ ...order, remainingQty: order.qty }))
     .sort((a, b) => a.price - b.price)
 
-  // 1. Allocate active server Auto / Trailing triggers directly to their owning block
+  // 1. Allocate ALL active server Auto / Trailing triggers directly to their owning block
   for (const block of blocks) {
-    const rule = autoSellRules[block.id]
-    if (!rule?.enabled || (rule.mode !== 'auto' && rule.mode !== 'trailing')) continue
-    const entry = stateById.get(block.id)!
-    const take = Math.min(block.qty, Math.max(0, rule.qty))
-    entry.triggerQty = take
+    const rules = toRuleList(autoSellRules[block.id])
+    let triggerSum = 0
+    for (const rule of rules) {
+      if (!rule?.enabled || (rule.mode !== 'auto' && rule.mode !== 'trailing')) continue
+      triggerSum += Math.max(0, rule.qty)
+    }
+    if (triggerSum > LADDER_QTY_EPSILON) {
+      const entry = stateById.get(block.id)!
+      entry.triggerQty = Math.min(block.qty, triggerSum)
+    }
   }
 
   const remainingCapacity = (blockId: string) => {
@@ -132,7 +154,23 @@ export const computeBlockOrderCoverage = ({
     return Math.max(0, entry.block.qty - entry.limitOrderQty - entry.triggerQty)
   }
 
-  // 2. First match real SELL orders to blocks that have an explicit limit rule targeting that price
+  // 2a. Exact match by Bybit orderLinkId tag (100% deterministic for panel-created Limit Sell orders)
+  for (const sellOrder of realSellOrders) {
+    if (sellOrder.remainingQty <= LADDER_QTY_EPSILON || !sellOrder.orderLinkId) continue
+    const matchingBlock = blocks.find(
+      block => remainingCapacity(block.id) > LADDER_QTY_EPSILON && blockMatchesOrderLink(block, sellOrder.orderLinkId)
+    )
+    if (!matchingBlock) continue
+    const entry = stateById.get(matchingBlock.id)!
+    const take = Math.min(sellOrder.remainingQty, remainingCapacity(matchingBlock.id))
+    if (take > LADDER_QTY_EPSILON) {
+      entry.limitOrderQty += take
+      entry.linkedOrderIds.add(sellOrder.id)
+      sellOrder.remainingQty -= take
+    }
+  }
+
+  // 2b. Next match real SELL orders to blocks that have an explicit limit rule targeting that price
   for (const sellOrder of realSellOrders) {
     if (sellOrder.remainingQty <= LADDER_QTY_EPSILON) continue
 
@@ -140,14 +178,16 @@ export const computeBlockOrderCoverage = ({
     let bestRelDiff = 0.015
 
     for (const block of blocks) {
-      const rule = autoSellRules[block.id]
-      if (!rule?.enabled || rule.mode !== 'limit' || rule.targetPrice <= 0) continue
       if (remainingCapacity(block.id) <= LADDER_QTY_EPSILON) continue
-
-      const relDiff = Math.abs(sellOrder.price - rule.targetPrice) / Math.max(rule.targetPrice, 1e-8)
-      if (relDiff <= bestRelDiff) {
-        bestRelDiff = relDiff
-        bestBlockId = block.id
+      const limitRules = toRuleList(autoSellRules[block.id]).filter(
+        rule => rule?.enabled && rule.mode === 'limit' && rule.targetPrice > 0
+      )
+      for (const rule of limitRules) {
+        const relDiff = Math.abs(sellOrder.price - rule.targetPrice) / Math.max(rule.targetPrice, 1e-8)
+        if (relDiff <= bestRelDiff) {
+          bestRelDiff = relDiff
+          bestBlockId = block.id
+        }
       }
     }
 

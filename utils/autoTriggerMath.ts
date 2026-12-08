@@ -33,6 +33,11 @@ export interface TriggerEvaluationResult {
 
 export const buildTriggerId = (pair: string, blockId: string) => `${pair.trim().toUpperCase()}::${blockId}`
 
+export const createTriggerId = (pair: string, blockId: string, mode: ServerTriggerMode) => {
+  const rnd = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  return `${pair.trim().toUpperCase()}::${blockId}::${mode}::${rnd}`
+}
+
 export const calculateTargetPrice = (entryPrice: number, profitPct: number) => {
   if (!Number.isFinite(entryPrice) || entryPrice <= 0) return 0
   if (!Number.isFinite(profitPct) || profitPct <= 0) return entryPrice
