@@ -135,12 +135,14 @@
         :busy-block-action="busyBlockAction"
         :batch-busy="batchBusy"
         :cancelling-order-id="cancellingOrderId"
+        :updating-trail="updatingTriggerTrail"
         @open-buy="openQuickBuyAt"
         @merge="handleMergeBlocks"
         @unmerge="handleUnmergeBlock"
         @market-sell="handleMarketSell"
         @apply-auto-sell="handleApplyAutoSell"
         @edit-auto-rule="handleEditAutoRule"
+        @update-auto-rule-trail="handleUpdateTriggerTrailPct"
         @cancel-auto-rule="handleCancelAutoRule"
         @cancel-order="handleCancelOrder"
         @edit-order="handleEditOrder"
@@ -268,6 +270,7 @@ const {
   serverOnline,
   fetchServerTriggers,
   saveServerTriggerRule,
+  updateServerTriggerTrailPct,
   deleteServerTriggerById,
   deleteServerTriggersForBlock,
   startTriggerPolling,
@@ -317,6 +320,7 @@ const busyBlockId = ref('')
 const busyBlockAction = ref<'' | 'market' | 'auto'>('')
 const batchBusy = ref(false)
 const cancellingOrderId = ref('')
+const updatingTriggerTrail = ref(false)
 const notifications = ref<TerminalNotification[]>([])
 
 const portfolioRows = ref<PortfolioPairRow[]>([])
@@ -1291,6 +1295,62 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
     }
   } finally {
     batchBusy.value = false
+  }
+}
+
+const handleUpdateTriggerTrailPct = async ({
+  ruleIds,
+  trailPct,
+  onSuccess,
+}: {
+  ruleIds: string[]
+  trailPct: number
+  onSuccess?: () => void
+}) => {
+  const uniqueIds = [...new Set(ruleIds.filter(Boolean))]
+  if (updatingTriggerTrail.value || uniqueIds.length === 0) return
+
+  const pair = activePair.value
+  const pairTickSize = market.availablePairRules[pair]?.tickSize ?? market.activePairRules?.tickSize
+  updatingTriggerTrail.value = true
+  let updatedCount = 0
+  let lastUpdatedRule: { mode: string; armed: boolean; trailStopPrice: number; trailPct: number } | null = null
+  let lastErr = ''
+
+  try {
+    for (const ruleId of uniqueIds) {
+      if (!auth.isAuthenticated) break
+      try {
+        const res = await updateServerTriggerTrailPct(ruleId, trailPct)
+        updatedCount += 1
+        if (res?.rule) lastUpdatedRule = res.rule
+      } catch (error) {
+        lastErr = getStatusMessage(error, 'Не удалось обновить % трейлинг-стопа')
+        if (isHttpStatusCode(error, 401)) break
+      }
+    }
+
+    await fetchServerTriggers()
+
+    if (updatedCount === uniqueIds.length && updatedCount > 0) {
+      if (pair === activePair.value) onSuccess?.()
+      const sign = lastUpdatedRule?.mode === 'trailing_buy' ? '+' : '−'
+      const pctText = `${sign}${trimFixed(lastUpdatedRule?.trailPct ?? trailPct, 2)}%`
+      if (uniqueIds.length === 1 && lastUpdatedRule) {
+        const stopSuffix = lastUpdatedRule.armed && lastUpdatedRule.trailStopPrice > 0
+          ? ` → стоп ${formatAdaptivePrice(lastUpdatedRule.trailStopPrice, pairTickSize)}`
+          : ''
+        showToast('success', `Трейлинг обновлён: ${pctText}${stopSuffix}`)
+      } else {
+        showToast('success', `Обновлён трейлинг (${updatedCount} шт.): ${pctText}`)
+      }
+    } else if (updatedCount > 0) {
+      showToast('error', `Обновлено ${updatedCount}/${uniqueIds.length}: ${lastErr}`)
+    } else {
+      showToast('error', lastErr || 'Не удалось обновить % трейлинг-стопа')
+    }
+  } finally {
+    updatingTriggerTrail.value = false
   }
 }
 

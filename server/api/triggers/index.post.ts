@@ -1,12 +1,14 @@
 import { useServerExchange } from '~/server/exchanges'
 import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
-import { getServerTriggerById, listActiveServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
+import { getServerTriggerById, isTriggerExecuting, listActiveServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
 import {
   calculateTargetPrice,
   getBlockSellOverAllocationError,
   getTriggerEditConflict,
+  MAX_TRAIL_PCT,
+  MIN_TRAIL_PCT,
   type ServerTriggerMode,
 } from '~/utils/autoTriggerMath'
 
@@ -15,6 +17,9 @@ const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
 
 const assertEditableTrigger = (triggerId: string, exchangeId: string) => {
   if (!triggerId) return
+  if (isTriggerExecuting(triggerId)) {
+    throw createError({ statusCode: 409, statusMessage: 'Триггер уже исполняется на бирже' })
+  }
   const conflict = getTriggerEditConflict(getServerTriggerById(triggerId, exchangeId))
   if (conflict) {
     throw createError({ statusCode: 409, statusMessage: conflict })
@@ -67,7 +72,7 @@ export default defineEventHandler(async (event) => {
       throw createError({ statusCode: 400, statusMessage: 'Invalid blockId' })
     }
     const targetPrice = readBoundedPositive(body.targetPrice ?? body.entryPrice, 'targetPrice', 1e9)
-    const trailPct = readBoundedRange(body.trailPct ?? 1.5, 'trailPct', 0.2, 30)
+    const trailPct = Math.round(readBoundedRange(body.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100) / 100
     const rawQty = Number(body.qty)
     const rawQuoteAmount = Number(body.quoteAmount)
     const hasQty = Number.isFinite(rawQty) && rawQty > 0
@@ -139,7 +144,9 @@ export default defineEventHandler(async (event) => {
     ? readBoundedPositive(body.blockQty, 'blockQty', 1e12)
     : undefined
   const profitPct = readBoundedPositive(body.profitPct, 'profitPct', 10_000)
-  const trailPct = mode === 'trailing' ? readBoundedRange(body.trailPct ?? 1.5, 'trailPct', 0.2, 30) : 0
+  const trailPct = mode === 'trailing'
+    ? Math.round(readBoundedRange(body.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100) / 100
+    : 0
   const sourceOrderIds = Array.isArray(body.sourceOrderIds)
     ? body.sourceOrderIds
         .filter((id): id is string => typeof id === 'string' && BLOCK_ID_RE.test(id))

@@ -42,6 +42,171 @@ export const isQuoteBuyTrigger = (
   return isBuyTriggerRule(rule) && Number.isFinite(rule.quoteAmount) && (rule.quoteAmount ?? 0) > 0
 }
 
+export const MIN_TRAIL_PCT = 0.2
+export const MAX_TRAIL_PCT = 30
+
+export type TrailPctUpdateResult =
+  | {
+      ok: true
+      rule: ServerAutoTriggerRule
+      newTrailStopPrice: number
+    }
+  | {
+      ok: false
+      statusCode: 400 | 409
+      error: string
+      minSafeTrailPct?: number
+      previewStopPrice?: number
+    }
+
+/**
+ * Computes an in-place trailPct update for an active trailing sell or trailing buy rule.
+ * Preserves armed state and highWater/lowWater, recalculating trailStopPrice while blocking
+ * values that would cross livePrice and fire an unintended immediate market order.
+ */
+export const computeUpdatedTrailPctRule = (
+  rule: ServerAutoTriggerRule | null | undefined,
+  rawTrailPct: number,
+  options?: {
+    livePrice?: number
+    now?: number
+  }
+): TrailPctUpdateResult => {
+  if (!rule || rule.status !== 'active') {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Триггер уже сработал или был удалён',
+    }
+  }
+
+  if (rule.mode !== 'trailing' && rule.mode !== 'trailing_buy') {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Процент трейлинг-стопа можно менять только у TRL триггеров',
+    }
+  }
+
+  if (!Number.isFinite(rawTrailPct) || rawTrailPct < MIN_TRAIL_PCT || rawTrailPct > MAX_TRAIL_PCT) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Откат трейлинга должен быть от ${MIN_TRAIL_PCT}% до ${MAX_TRAIL_PCT}%`,
+    }
+  }
+
+  const trailPct = Math.round(rawTrailPct * 100) / 100
+  const now = options?.now ?? Date.now()
+  const livePrice = options?.livePrice && Number.isFinite(options.livePrice) && options.livePrice > 0
+    ? options.livePrice
+    : 0
+
+  if (!rule.armed) {
+    return {
+      ok: true,
+      newTrailStopPrice: 0,
+      rule: {
+        ...rule,
+        trailPct,
+        updatedAt: now,
+      },
+    }
+  }
+
+  if (rule.mode === 'trailing_buy') {
+    const existingLow = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
+    const lowWater = livePrice > 0 && (existingLow <= 0 || livePrice < existingLow) ? livePrice : existingLow
+    if (!(lowWater > 0)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Некорректная цена минимума трейл-покупки',
+      }
+    }
+
+    const newTrailStopPrice = lowWater * (1 + trailPct / 100)
+    if (livePrice > 0 && newTrailStopPrice <= livePrice) {
+      const recoverable = lowWater * (1 + MAX_TRAIL_PCT / 100) > livePrice
+      let minSafeTrailPct: number | undefined
+      if (recoverable) {
+        const exactBouncePct = ((livePrice - lowWater) / lowWater) * 100
+        let candidate = Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.ceil((exactBouncePct + 0.05) * 10) / 10))
+        while (candidate < MAX_TRAIL_PCT && lowWater * (1 + candidate / 100) <= livePrice) {
+          candidate = Math.min(MAX_TRAIL_PCT, Math.round((candidate + 0.1) * 10) / 10)
+        }
+        minSafeTrailPct = candidate
+      }
+      return {
+        ok: false,
+        statusCode: 400,
+        minSafeTrailPct,
+        previewStopPrice: newTrailStopPrice,
+        error: recoverable
+          ? `Новый стоп уже ≤ текущей цены — укажи отскок от ${minSafeTrailPct}%`
+          : `Цена уже выше максимального отскока ${MAX_TRAIL_PCT}%`,
+      }
+    }
+
+    return {
+      ok: true,
+      newTrailStopPrice,
+      rule: {
+        ...rule,
+        lowWater,
+        trailPct,
+        trailStopPrice: newTrailStopPrice,
+        updatedAt: now,
+      },
+    }
+  }
+
+  const existingHigh = rule.highWater > 0 ? rule.highWater : rule.targetPrice
+  const highWater = livePrice > existingHigh ? livePrice : existingHigh
+  if (!(highWater > 0)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Некорректная цена пика трейлинга',
+    }
+  }
+
+  const newTrailStopPrice = highWater * (1 - trailPct / 100)
+  if (livePrice > 0 && newTrailStopPrice >= livePrice) {
+    const recoverable = highWater * (1 - MAX_TRAIL_PCT / 100) < livePrice
+    let minSafeTrailPct: number | undefined
+    if (recoverable) {
+      const exactDrawdownPct = ((highWater - livePrice) / highWater) * 100
+      let candidate = Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.ceil((exactDrawdownPct + 0.05) * 10) / 10))
+      while (candidate < MAX_TRAIL_PCT && highWater * (1 - candidate / 100) >= livePrice) {
+        candidate = Math.min(MAX_TRAIL_PCT, Math.round((candidate + 0.1) * 10) / 10)
+      }
+      minSafeTrailPct = candidate
+    }
+    return {
+      ok: false,
+      statusCode: 400,
+      minSafeTrailPct,
+      previewStopPrice: newTrailStopPrice,
+      error: recoverable
+        ? `Новый стоп уже ≥ текущей цены — укажи откат от ${minSafeTrailPct}%`
+        : `Цена уже ниже максимального отката ${MAX_TRAIL_PCT}%`,
+    }
+  }
+
+  return {
+    ok: true,
+    newTrailStopPrice,
+    rule: {
+      ...rule,
+      highWater,
+      trailPct,
+      trailStopPrice: newTrailStopPrice,
+      updatedAt: now,
+    },
+  }
+}
+
 /**
  * Returns a human-readable conflict message if an existing trigger cannot safely
  * be edited in place (already executed/deleted or already armed and trailing live price).

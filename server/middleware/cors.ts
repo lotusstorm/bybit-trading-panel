@@ -35,7 +35,7 @@ export default defineEventHandler((event) => {
         setResponseHeader(event, 'Vary', 'Origin');
         setResponseHeader(event, 'Access-Control-Allow-Credentials', 'false');
         setResponseHeader(event, 'Access-Control-Allow-Headers', 'Authorization, Content-Type');
-        setResponseHeader(event, 'Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        setResponseHeader(event, 'Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     }
 
     if (getMethod(event) === 'OPTIONS') {

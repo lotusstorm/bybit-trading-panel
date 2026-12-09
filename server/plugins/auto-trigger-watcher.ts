@@ -3,9 +3,13 @@ import {
   applySiblingTriggerReconciliation,
   flushServerTriggersStore,
   getActiveServerTrigger,
+  isTriggerExecuting,
   listActiveServerTriggers,
+  markTriggerExecuting,
   onServerTriggersMutated,
+  recordTriggerLivePrice,
   saveServerTrigger,
+  unmarkTriggerExecuting,
 } from '~/server/utils/autoTriggerStore'
 import { getErrorMessage } from '~/server/utils/error'
 import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
@@ -31,7 +35,6 @@ const RULES_PREWARM_INTERVAL_MS = 8 * 60_000
 const HIGH_WATER_PERSIST_DEBOUNCE_MS = 1_500
 const EXECUTION_RETRY_DELAYS_MS = [250, 600, 1_200] as const
 
-const executingIds = new Set<string>()
 const executingBlockKeys = new Set<string>()
 
 const getSellBlockLockKey = (exchangeId: string, rule: Pick<ServerAutoTriggerRule, 'pair' | 'blockId'>) => {
@@ -52,9 +55,9 @@ const executeTriggeredOrder = async (
 ) => {
   const isBuy = isBuyTriggerRule(rule)
   const blockLockKey = isBuy ? '' : getSellBlockLockKey(exchange.id, rule)
-  if (executingIds.has(rule.id)) return
+  if (isTriggerExecuting(rule.id)) return
   if (blockLockKey && executingBlockKeys.has(blockLockKey)) return
-  executingIds.add(rule.id)
+  markTriggerExecuting(rule.id)
   if (blockLockKey) executingBlockKeys.add(blockLockKey)
 
   try {
@@ -199,7 +202,7 @@ const executeTriggeredOrder = async (
     }, { exchangeId: exchange.id })
     console.error(`[auto-trigger] Failed ${rule.pair} (${rule.blockId}):`, lastErrorMessage)
   } finally {
-    executingIds.delete(rule.id)
+    unmarkTriggerExecuting(rule.id)
     if (blockLockKey) executingBlockKeys.delete(blockLockKey)
   }
 }
@@ -255,11 +258,12 @@ export default defineNitroPlugin((nitroApp) => {
     if (closed || !Number.isFinite(livePrice) || livePrice <= 0) return
     const exchange = getExchange()
     if (!exchange || !exchange.isConfigured()) return
+    recordTriggerLivePrice(symbol, livePrice, exchange.id)
 
     const activeRules = listActiveServerTriggers(exchange.id)
     for (const rule of activeRules) {
       if (rule.symbol.toUpperCase() !== symbol) continue
-      if (executingIds.has(rule.id)) continue
+      if (isTriggerExecuting(rule.id)) continue
       if (!isBuyTriggerRule(rule) && executingBlockKeys.has(getSellBlockLockKey(exchange.id, rule))) continue
 
       const freshRule = getActiveServerTrigger(rule.id, exchange.id)

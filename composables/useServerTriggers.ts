@@ -127,6 +127,19 @@ export const useServerTriggers = ({
     }
   }
 
+  const updateServerTriggerTrailPct = async (ruleId: string, trailPct: number) => {
+    try {
+      return await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
+        method: 'PATCH',
+        headers: requireAuthHeaders(),
+        body: { id: ruleId, trailPct },
+      })
+    } catch (error) {
+      if (isHttpStatusCode(error, 401)) auth.logout()
+      throw error
+    }
+  }
+
   const deleteServerTriggerById = async (ruleId: string) => {
     try {
       await useApiFetch(`/api/triggers?id=${encodeURIComponent(ruleId)}`, {
@@ -179,6 +192,7 @@ export const useServerTriggers = ({
     serverOnline,
     fetchServerTriggers,
     saveServerTriggerRule,
+    updateServerTriggerTrailPct,
     deleteServerTriggerById,
     deleteServerTriggersForBlock,
     startTriggerPolling,

@@ -210,15 +210,27 @@
           class="ladder-auto-badge"
           :class="{
             'is-draggable': group.rules.length === 1 && isTriggerDraggable(group.rules[0]!),
-            'is-expandable': group.rules.length > 1,
+            'is-expandable': group.rules.length > 1 || (group.rules.length === 1 && group.armed && isTrailRule(group.rules[0]!) && Boolean(group.rules[0]!.id)),
           }"
           :title="getGroupTooltip(group)"
           @mouseenter="onTriggerHoverEnter(group.key)"
           @mouseleave="onTriggerHoverLeave(group.key)"
           @pointerdown.stop="group.rules.length === 1 ? startDragTrigger(group.rules[0]!, $event) : undefined"
-          @click.stop="group.rules.length > 1 ? toggleTriggerGroupExpand(group.key) : undefined">
+          @click.stop="group.rules.length > 1 ? toggleTriggerGroupExpand(group.key) : (group.armed && isTrailRule(group.rules[0]!) && group.rules[0]!.id ? toggleSingleTrailEdit(group) : undefined)">
           <LucideGripVertical v-if="group.rules.length === 1 && isTriggerDraggable(group.rules[0]!)" class="w-2.5 h-2.5 opacity-60 shrink-0" />
           <span>{{ getGroupDisplayLabel(group) }}</span>
+          <button
+            v-if="group.rules.length === 1 && isTrailRule(group.rules[0]!) && group.rules[0]!.id && !isTriggerGroupDragging(group)"
+            type="button"
+            class="ladder-trail-pct-btn"
+            :class="{ 'is-active': expandedTriggerGroupKey === group.key }"
+            :disabled="updatingTrail"
+            :aria-expanded="expandedTriggerGroupKey === group.key"
+            title="Изменить % трейлинг-стопа"
+            @pointerdown.stop
+            @click.stop="toggleSingleTrailEdit(group)">
+            {{ group.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(group.rules[0]!.trailPct ?? 1.5, 2) }}%
+          </button>
           <LucideChevronDown
             v-if="group.rules.length > 1"
             class="w-2.5 h-2.5 shrink-0 transition-transform"
@@ -227,6 +239,7 @@
             v-else
             type="button"
             class="ladder-mini-cancel"
+            :disabled="updatingTrail"
             title="Отключить серверный триггер"
             @pointerdown.stop
             @click.stop="cancelAutoRuleFromLine({ blockId: group.rules[0]!.blockId, ruleId: group.rules[0]!.id })">
@@ -234,30 +247,98 @@
           </button>
         </div>
 
+        <!-- Inline trail-% editor popover for a single TRL line on the ladder -->
+        <div
+          v-if="group.rules.length === 1 && isTrailRule(group.rules[0]!) && expandedTriggerGroupKey === group.key"
+          class="ladder-trigger-group-popover is-single-trail-popover"
+          :class="{ 'is-up': isPriceInLowerHalf(getGroupDisplayPrice(group)) }"
+          @pointerdown.stop
+          @wheel.stop>
+          <div class="trigger-group-header">
+            <span>{{ group.mode === 'trailing_buy' ? 'Трейл-покупка' : 'Трейлинг-стоп' }}</span>
+            <span v-if="getSingleTrailMetaLabel(group.rules[0]!)" class="trigger-group-extreme">{{ getSingleTrailMetaLabel(group.rules[0]!) }}</span>
+          </div>
+          <TrailPctInlineEditor
+            :rules="toEditableTrailRules(group.rules)"
+            :current-price="currentPrice"
+            :instrument-rules="instrumentRules"
+            :busy="updatingTrail"
+            @save="submitTrailPctUpdate(group.rules, $event, true)"
+            @cancel="closeTriggerPopover" />
+        </div>
+
         <!-- Expandable breakdown popover when multiple armed stops share the exact same stop price -->
         <div
-          v-if="group.rules.length > 1 && expandedTriggerGroupKey === group.key"
+          v-else-if="group.rules.length > 1 && expandedTriggerGroupKey === group.key"
           class="ladder-trigger-group-popover"
           :class="{ 'is-up': isPriceInLowerHalf(getGroupDisplayPrice(group)) }"
           @pointerdown.stop
           @wheel.stop>
           <div class="trigger-group-header">
             <span>{{ group.mode === 'trailing_buy' ? 'Активные Buy-стопы' : 'Активные стопы' }} ({{ group.rules.length }})</span>
-            <span v-if="getGroupExtremeLabel(group)" class="trigger-group-extreme">{{ getGroupExtremeLabel(group) }}</span>
+            <div class="trigger-group-header-right">
+              <span v-if="getGroupExtremeLabel(group)" class="trigger-group-extreme">{{ getGroupExtremeLabel(group) }}</span>
+              <button
+                v-if="group.rules.some(r => isTrailRule(r) && r.id)"
+                type="button"
+                class="trigger-group-all-btn"
+                :class="{ 'is-active': editingGroupAll }"
+                :disabled="updatingTrail"
+                :aria-expanded="editingGroupAll"
+                title="Изменить % сразу для всех стопов в группе"
+                @pointerdown.stop
+                @click.stop="toggleGroupAllTrailEdit">
+                Всем %
+              </button>
+            </div>
           </div>
+          <TrailPctInlineEditor
+            v-if="editingGroupAll"
+            :rules="toEditableTrailRules(group.rules)"
+            :current-price="currentPrice"
+            :instrument-rules="instrumentRules"
+            :busy="updatingTrail"
+            :label="`Для всех ${group.rules.length} стопов`"
+            @save="submitTrailPctUpdate(group.rules, $event, true)"
+            @cancel="editingGroupAll = false" />
           <div
             v-for="rule in group.rules"
             :key="getRuleKey(rule)"
-            class="trigger-group-row">
-            <span class="trigger-group-row-main">{{ getGroupedRuleSummary(rule) }}</span>
-            <button
-              type="button"
-              class="ladder-mini-cancel"
-              title="Отключить этот триггер"
-              @pointerdown.stop
-              @click.stop="cancelAutoRuleFromLine({ blockId: rule.blockId, ruleId: rule.id })">
-              <LucideX class="w-2.5 h-2.5" />
-            </button>
+            class="trigger-group-item">
+            <div class="trigger-group-row">
+              <span class="trigger-group-row-main">{{ getGroupedRuleSummary(rule) }}</span>
+              <div class="trigger-group-row-actions">
+                <button
+                  v-if="isTrailRule(rule) && rule.id"
+                  type="button"
+                  class="ladder-trail-pct-btn"
+                  :class="{ 'is-active': editingGroupRuleId === rule.id }"
+                  :disabled="updatingTrail"
+                  :aria-expanded="editingGroupRuleId === rule.id"
+                  title="Изменить % этого стопа"
+                  @pointerdown.stop
+                  @click.stop="toggleGroupRowTrailEdit(rule.id)">
+                  {{ rule.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%
+                </button>
+                <button
+                  type="button"
+                  class="ladder-mini-cancel"
+                  :disabled="updatingTrail"
+                  title="Отключить этот триггер"
+                  @pointerdown.stop
+                  @click.stop="cancelAutoRuleFromLine({ blockId: rule.blockId, ruleId: rule.id })">
+                  <LucideX class="w-2.5 h-2.5" />
+                </button>
+              </div>
+            </div>
+            <TrailPctInlineEditor
+              v-if="isTrailRule(rule) && rule.id && editingGroupRuleId === rule.id"
+              :rules="toEditableTrailRules([rule])"
+              :current-price="currentPrice"
+              :instrument-rules="instrumentRules"
+              :busy="updatingTrail"
+              @save="submitTrailPctUpdate([rule], $event, false)"
+              @cancel="editingGroupRuleId = null" />
           </div>
         </div>
 
@@ -372,6 +453,7 @@
             :auto-rules="autoSellRules[block.id] ?? []"
             :linked-orders="linkedOrdersByBlockId[block.id] ?? []"
             :cancelling-order-id="cancellingOrderId"
+            :updating-trail="updatingTrail"
             :busy-action="busyBlockId === block.id ? busyBlockAction : ''"
             @toggle-expand="toggleExpand"
             @toggle-select="toggleSelect"
@@ -380,6 +462,7 @@
             @unmerge="emit('unmerge', $event)"
             @market-sell="emit('market-sell', $event)"
             @apply-auto-sell="emit('apply-auto-sell', $event)"
+            @update-auto-rule-trail="emit('update-auto-rule-trail', $event)"
             @cancel-auto-rule="cancelAutoRuleFromLine"
             @cancel-order="cancelOrderFromLine" />
         </div>
@@ -415,6 +498,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import BuyBlockCard from '~/components/Cup/BuyBlockCard.vue'
 import LadderBatchBar from '~/components/Cup/LadderBatchBar.vue'
+import TrailPctInlineEditor, { type EditableTrailRuleLike } from '~/components/Cup/TrailPctInlineEditor.vue'
 import type { InstrumentRules, OrderData } from '~/types'
 import { isQuoteBuyTrigger, type ServerAutoTriggerRule } from '~/utils/autoTriggerMath'
 import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
@@ -479,6 +563,7 @@ const props = defineProps<{
   busyBlockAction?: '' | 'market' | 'auto'
   batchBusy?: boolean
   cancellingOrderId?: string
+  updatingTrail?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -495,6 +580,7 @@ const emit = defineEmits<{
     targetPrice: number
   }]
   'edit-auto-rule': [payload: { ruleId?: string; blockId: string; newTargetPrice: number }]
+  'update-auto-rule-trail': [payload: { ruleIds: string[]; trailPct: number; onSuccess?: () => void }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
   'edit-order': [payload: { orderId: string; newPrice: number; qty: number; side: OrderSide }]
@@ -617,6 +703,17 @@ const persistCurrentViewport = (immediate = false) => {
 const expandedBlockId = ref<string | null>(null)
 const expandedTriggerGroupKey = ref<string | null>(null)
 let expandedTriggerRuleKeys: string[] = []
+let expandedGroupIsSingle = false
+const editingGroupAll = ref(false)
+const editingGroupRuleId = ref<string | null>(null)
+
+const closeTriggerPopover = () => {
+  expandedTriggerGroupKey.value = null
+  expandedTriggerRuleKeys = []
+  expandedGroupIsSingle = false
+  editingGroupAll.value = false
+  editingGroupRuleId.value = null
+}
 const hoveredBlockId = ref<string | null>(null)
 const hoveredOrderId = ref<string | null>(null)
 const hoveredTriggerId = ref<string | null>(null)
@@ -661,7 +758,7 @@ const toggleLayer = (key: LayerKey) => {
   }
   if (key === 'triggers' && !layers.value.triggers) {
     hoveredTriggerId.value = null
-    expandedTriggerGroupKey.value = null
+    closeTriggerPopover()
   }
   if ((key === 'buyOrders' && !layers.value.buyOrders) || (key === 'sellOrders' && !layers.value.sellOrders)) {
     hoveredOrderId.value = null
@@ -688,13 +785,95 @@ const getRuleKey = (rule: { id?: string; blockId: string; mode: string; targetPr
   return rule.id || `${rule.blockId}::${rule.mode}::${rule.targetPrice}`
 }
 
+const isTrailRule = (rule: LadderDisplayTrigger) => {
+  return rule.mode === 'trailing' || rule.mode === 'trailing_buy'
+}
+
 const isTriggerDraggable = (rule: LadderDisplayTrigger) => {
-  return !((rule.mode === 'trailing' || rule.mode === 'trailing_buy') && rule.armed)
+  return !(isTrailRule(rule) && rule.armed)
+}
+
+const toEditableTrailRules = (rules: LadderDisplayTrigger[]): EditableTrailRuleLike[] => {
+  return rules
+    .filter((r): r is LadderDisplayTrigger & { mode: 'trailing' | 'trailing_buy' } => isTrailRule(r))
+    .map(r => ({
+      id: r.id,
+      blockId: r.blockId,
+      mode: r.mode,
+      qty: r.qty,
+      quoteAmount: r.quoteAmount,
+      targetPrice: r.targetPrice,
+      trailPct: r.trailPct,
+      armed: r.armed,
+      highWater: r.highWater,
+      lowWater: r.lowWater,
+      trailStopPrice: r.trailStopPrice,
+    }))
+}
+
+const getSingleTrailMetaLabel = (rule: LadderDisplayTrigger) => {
+  if (rule.mode === 'trailing_buy') {
+    if (rule.armed) {
+      const low = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
+      return `дно ${formatAxisPrice(low)}`
+    }
+    return `актив. ${formatAxisPrice(rule.targetPrice)}`
+  }
+  if (rule.armed && rule.highWater && rule.highWater > 0) {
+    return `пик ${formatAxisPrice(rule.highWater)}`
+  }
+  return `актив. ${formatAxisPrice(rule.targetPrice)}`
+}
+
+const toggleSingleTrailEdit = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (props.updatingTrail) return
+  showLayersMenu.value = false
+  expandedBlockId.value = null
+  if (expandedTriggerGroupKey.value === group.key) {
+    closeTriggerPopover()
+    return
+  }
+  expandedTriggerGroupKey.value = group.key
+  expandedTriggerRuleKeys = group.rules.map(getRuleKey)
+  expandedGroupIsSingle = true
+  editingGroupAll.value = false
+  editingGroupRuleId.value = null
+}
+
+const toggleGroupAllTrailEdit = () => {
+  if (props.updatingTrail) return
+  editingGroupRuleId.value = null
+  editingGroupAll.value = !editingGroupAll.value
+}
+
+const toggleGroupRowTrailEdit = (ruleId: string) => {
+  if (props.updatingTrail) return
+  editingGroupAll.value = false
+  editingGroupRuleId.value = editingGroupRuleId.value === ruleId ? null : ruleId
+}
+
+const submitTrailPctUpdate = (rules: LadderDisplayTrigger[], nextTrailPct: number, closeWholePopover: boolean) => {
+  const ruleIds = rules.map(r => r.id).filter((id): id is string => Boolean(id))
+  if (ruleIds.length === 0) return
+  emit('update-auto-rule-trail', {
+    ruleIds,
+    trailPct: nextTrailPct,
+    onSuccess: () => {
+      if (closeWholePopover) {
+        closeTriggerPopover()
+      } else {
+        editingGroupRuleId.value = null
+      }
+    },
+  })
 }
 
 const cancelAutoRuleFromLine = (payload: { blockId: string; ruleId?: string }) => {
   if (!payload.ruleId || (hoveredTriggerId.value && hoveredTriggerId.value.endsWith(payload.ruleId))) {
     hoveredTriggerId.value = null
+  }
+  if (payload.ruleId && editingGroupRuleId.value === payload.ruleId) {
+    editingGroupRuleId.value = null
   }
   emit('cancel-auto-rule', payload)
 }
@@ -709,13 +888,13 @@ const toggleLayersMenu = () => {
   showLayersMenu.value = next
   if (next) {
     expandedBlockId.value = null
-    expandedTriggerGroupKey.value = null
+    closeTriggerPopover()
   }
 }
 
 const openBuyFromToolbar = () => {
   showLayersMenu.value = false
-  expandedTriggerGroupKey.value = null
+  closeTriggerPopover()
   emit('open-buy', props.currentPrice)
 }
 
@@ -1192,34 +1371,41 @@ const getRuleTooltip = (rule: LadderDisplayTrigger) => {
   if (!isTriggerDraggable(rule)) {
     if (rule.mode === 'trailing_buy') {
       const low = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
-      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 1)}%`
+      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 2)}% · Нажми, чтобы изменить %`
     }
     const baseEntry = getRuleBaseEntry(rule)
     const entryPart = baseEntry > 0 ? ` · вход ${formatAxisPrice(baseEntry)}` : ''
     const highPart = rule.highWater && rule.highWater > 0 ? ` · пик ${formatAxisPrice(rule.highWater)}` : ''
-    return `Трейлинг активен${entryPart}${highPart} · стоп −${trimFixed(rule.trailPct ?? 1.5, 1)}%`
+    return `Трейлинг активен${entryPart}${highPart} · стоп −${trimFixed(rule.trailPct ?? 1.5, 2)}% · Нажми, чтобы изменить %`
   }
   return 'Потяни вверх/вниз, чтобы изменить цену активации триггера'
 }
 
 const getRuleDisplayLabel = (rule: LadderDisplayTrigger) => {
   const invalidReason = getDraggingTriggerInvalidReason(rule)
+  const isDraggingThis = Boolean(draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule))
+  const hasInlinePctBtn = Boolean(rule.id) && !isDraggingThis
   if (rule.mode === 'trailing_buy') {
     if (invalidReason) return `TRL BUY · ${invalidReason}`
     const sizeLabel = isQuoteBuyTrigger(rule)
       ? `$${trimFixed(rule.quoteAmount ?? 0, 2)}`
       : `${formatQty(rule.qty)} ${props.baseCoin}`
-    if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) {
-      return `TRL BUY · ${sizeLabel} (+${trimFixed(rule.trailPct ?? 1.5, 1)}%)`
+    if (isDraggingThis) {
+      return `TRL BUY · ${sizeLabel} (+${trimFixed(rule.trailPct ?? 1.5, 2)}%)`
     }
-    return rule.armed
-      ? `BUY STOP · ${sizeLabel} (дно ${formatAxisPrice(rule.lowWater ?? rule.targetPrice)})`
-      : `TRL BUY · ${sizeLabel} (+${trimFixed(rule.trailPct ?? 1.5, 1)}%)`
+    if (rule.armed) {
+      return hasInlinePctBtn
+        ? `BUY STOP · ${sizeLabel}`
+        : `BUY STOP · ${sizeLabel} (дно ${formatAxisPrice(rule.lowWater ?? rule.targetPrice)})`
+    }
+    return hasInlinePctBtn
+      ? `TRL BUY · ${sizeLabel}`
+      : `TRL BUY · ${sizeLabel} (+${trimFixed(rule.trailPct ?? 1.5, 2)}%)`
   }
-  if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) {
+  if (isDraggingThis) {
     const prefix = rule.mode === 'trailing' ? 'TRL' : 'AUTO'
     if (invalidReason) return `${prefix} · ${invalidReason}`
-    const newPrice = draggingTrigger.value.currentPrice
+    const newPrice = draggingTrigger.value!.currentPrice
     const baseEntry = getRuleBaseEntry(rule)
     const livePct = baseEntry > 0 ? ((newPrice - baseEntry) / baseEntry) * 100 : rule.profitPct
     return `${prefix} ${livePct >= 0 ? '+' : ''}${trimFixed(livePct, 1)}% · ${formatQty(rule.qty)}`
@@ -1232,7 +1418,9 @@ const getRuleDisplayLabel = (rule: LadderDisplayTrigger) => {
       const pctPart = stopPct !== null ? ` ${stopPct >= 0 ? '+' : ''}${trimFixed(stopPct, 1)}%` : ''
       return `TRAIL STOP${pctPart} · ${formatQty(rule.qty)}`
     }
-    return `TRL +${trimFixed(rule.profitPct, 1)}% (−${trimFixed(rule.trailPct ?? 1.5, 1)}%) · ${formatQty(rule.qty)}`
+    return hasInlinePctBtn
+      ? `TRL +${trimFixed(rule.profitPct, 1)}% · ${formatQty(rule.qty)}`
+      : `TRL +${trimFixed(rule.profitPct, 1)}% (−${trimFixed(rule.trailPct ?? 1.5, 2)}%) · ${formatQty(rule.qty)}`
   }
   return `AUTO +${trimFixed(rule.profitPct, 1)}% · ${formatQty(rule.qty)}`
 }
@@ -1286,7 +1474,7 @@ const getGroupedRuleSummary = (rule: LadderDisplayTrigger) => {
     const sizeLabel = isQuoteBuyTrigger(rule)
       ? `$${trimFixed(rule.quoteAmount ?? 0, 2)}`
       : `${formatQty(rule.qty)} ${props.baseCoin}`
-    return `${sizeLabel} · +${trimFixed(rule.trailPct ?? 1.5, 1)}%`
+    return rule.id ? sizeLabel : `${sizeLabel} · +${trimFixed(rule.trailPct ?? 1.5, 2)}%`
   }
   const baseEntry = getRuleBaseEntry(rule)
   const stopPrice = getRuleLinePrice(rule)
@@ -1305,13 +1493,15 @@ const toggleTriggerGroupExpand = (groupKey: string) => {
   showLayersMenu.value = false
   expandedBlockId.value = null
   if (expandedTriggerGroupKey.value === groupKey) {
-    expandedTriggerGroupKey.value = null
-    expandedTriggerRuleKeys = []
+    closeTriggerPopover()
     return
   }
   const group = visibleServerTriggerGroups.value.find(g => g.key === groupKey)
   expandedTriggerGroupKey.value = groupKey
   expandedTriggerRuleKeys = group ? group.rules.map(getRuleKey) : []
+  expandedGroupIsSingle = false
+  editingGroupAll.value = false
+  editingGroupRuleId.value = null
 }
 
 const getOrderDisplayPrice = (order: OrderData) => {
@@ -1342,7 +1532,7 @@ const isBlockInLowerHalf = (blockId: string) => {
 
 const toggleExpand = (blockId: string) => {
   showLayersMenu.value = false
-  expandedTriggerGroupKey.value = null
+  closeTriggerPopover()
   expandedBlockId.value = expandedBlockId.value === blockId ? null : blockId
 }
 
@@ -1395,7 +1585,7 @@ const handleEscape = (): boolean => {
     return true
   }
   if (expandedTriggerGroupKey.value) {
-    expandedTriggerGroupKey.value = null
+    closeTriggerPopover()
     return true
   }
   if (expandedBlockId.value) {
@@ -1539,7 +1729,7 @@ const startAxisZoom = (event: PointerEvent) => {
   lastAxisDownAt = now
   lastAxisDownY = event.clientY
   syncCanvasRect()
-  expandedTriggerGroupKey.value = null
+  closeTriggerPopover()
   clearHoverStates()
   draggingAxisZoom.value = {
     startY: event.clientY,
@@ -1552,6 +1742,7 @@ const startAxisZoom = (event: PointerEvent) => {
 const startDragOrder = (order: OrderData, event: PointerEvent) => {
   if (event.button !== 0) return
   cancelHoverTimers()
+  closeTriggerPopover()
   syncCanvasRect()
   draggingOrder.value = {
     order,
@@ -1566,6 +1757,7 @@ const startDragTrigger = (rule: LadderDisplayTrigger, event: PointerEvent) => {
   if (event.button !== 0) return
   if (!isTriggerDraggable(rule)) return
   cancelHoverTimers()
+  closeTriggerPopover()
   syncCanvasRect()
   draggingTrigger.value = {
     rule,
@@ -1580,7 +1772,7 @@ const startDragMerge = ({ blockId, event }: { blockId: string; event: PointerEve
   if (event.button !== 0) return
   syncCanvasRect()
   expandedBlockId.value = null
-  expandedTriggerGroupKey.value = null
+  closeTriggerPopover()
   draggingMergeBlockId.value = blockId
   dropTargetBlockId.value = null
   safeSetPointerCapture(canvasRef.value, event.pointerId)
@@ -1775,7 +1967,7 @@ const onPointerUp = (event: PointerEvent) => {
     if (showLayersMenu.value) {
       showLayersMenu.value = false
     } else if (expandedTriggerGroupKey.value) {
-      expandedTriggerGroupKey.value = null
+      closeTriggerPopover()
     } else if (expandedBlockId.value) {
       expandedBlockId.value = null
     } else {
@@ -1893,7 +2085,7 @@ watch(
   ([nextPair], [prevPair]) => {
     showLayersMenu.value = false
     expandedBlockId.value = null
-    expandedTriggerGroupKey.value = null
+    closeTriggerPopover()
     clearHoverStates()
     selectedBlockIds.value = []
     if (nextPair !== prevPair) {
@@ -1977,21 +2169,54 @@ watch(visibleServerTriggerGroups, (nextGroups) => {
     hoveredTriggerId.value = null
   }
   if (expandedTriggerGroupKey.value) {
+    if (expandedGroupIsSingle) {
+      const survivingSingle = nextGroups.find(
+        group => group.rules.length === 1 && (
+          group.key === expandedTriggerGroupKey.value
+          || group.rules.some(r => expandedTriggerRuleKeys.includes(getRuleKey(r)))
+        )
+      )
+      if (survivingSingle && isTrailRule(survivingSingle.rules[0]!)) {
+        expandedTriggerGroupKey.value = survivingSingle.key
+        expandedTriggerRuleKeys = survivingSingle.rules.map(getRuleKey)
+      } else {
+        // If this single stop converged with another armed stop into a group, transition smoothly to its row editor
+        const mergedGroup = nextGroups.find(
+          group => group.rules.length > 1 && group.rules.some(r => expandedTriggerRuleKeys.includes(getRuleKey(r)))
+        )
+        const matchedRule = mergedGroup?.rules.find(r => expandedTriggerRuleKeys.includes(getRuleKey(r)))
+        if (mergedGroup && matchedRule?.id) {
+          expandedGroupIsSingle = false
+          expandedTriggerGroupKey.value = mergedGroup.key
+          expandedTriggerRuleKeys = mergedGroup.rules.map(getRuleKey)
+          editingGroupAll.value = false
+          editingGroupRuleId.value = matchedRule.id
+        } else {
+          closeTriggerPopover()
+        }
+      }
+      return
+    }
     const exact = nextGroups.find(group => group.key === expandedTriggerGroupKey.value && group.rules.length > 1)
     if (exact) {
       expandedTriggerRuleKeys = exact.rules.map(getRuleKey)
+      if (editingGroupRuleId.value && !exact.rules.some(r => r.id === editingGroupRuleId.value)) {
+        editingGroupRuleId.value = null
+      }
       return
     }
-    // If the group's lead rule was cancelled but 2+ stops remain, follow the surviving group seamlessly
+    // If the group's lead rule was cancelled or moved out, follow the surviving 2+ stop group seamlessly
     const surviving = expandedTriggerRuleKeys.length > 0
       ? nextGroups.find(group => group.rules.length > 1 && group.rules.some(r => expandedTriggerRuleKeys.includes(getRuleKey(r))))
       : undefined
     if (surviving) {
       expandedTriggerGroupKey.value = surviving.key
       expandedTriggerRuleKeys = surviving.rules.map(getRuleKey)
+      if (editingGroupRuleId.value && !surviving.rules.some(r => r.id === editingGroupRuleId.value)) {
+        editingGroupRuleId.value = null
+      }
     } else {
-      expandedTriggerGroupKey.value = null
-      expandedTriggerRuleKeys = []
+      closeTriggerPopover()
     }
   }
 })
@@ -2092,6 +2317,10 @@ defineExpose({
 .ladder-canvas.is-block-hovering .ladder-order-chip,
 .ladder-canvas.is-block-hovering .ladder-auto-badge {
   pointer-events: none;
+}
+
+.ladder-canvas.is-block-hovering .ladder-auto-target.is-group-expanded .ladder-auto-badge {
+  pointer-events: auto;
 }
 
 .ladder-vgrid {
@@ -2490,9 +2719,9 @@ defineExpose({
   position: absolute;
   right: 76px;
   top: calc(100% + 4px);
-  min-width: 215px;
+  min-width: 240px;
   max-width: 280px;
-  max-height: 180px;
+  max-height: min(225px, 38dvh);
   overflow-y: auto;
   padding: 6px;
   border-radius: 7px;
@@ -2505,6 +2734,16 @@ defineExpose({
   pointer-events: auto;
 }
 
+.ladder-auto-target.is-trailing:not(.is-armed) .ladder-trigger-group-popover {
+  border-color: rgba(168, 85, 247, 0.6);
+  background: rgba(20, 14, 30, 0.97);
+}
+
+.ladder-auto-target.is-buy-trailing:not(.is-armed) .ladder-trigger-group-popover {
+  border-color: rgba(20, 184, 166, 0.62);
+  background: rgba(11, 27, 26, 0.97);
+}
+
 .ladder-trigger-group-popover.is-up {
   top: auto;
   bottom: calc(100% + 4px);
@@ -2514,7 +2753,7 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding-bottom: 4px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 9px;
@@ -2522,16 +2761,78 @@ defineExpose({
   color: #6ee7b7;
 }
 
+.ladder-auto-target.is-trailing:not(.is-armed) .trigger-group-header {
+  color: #e9d5ff;
+}
+
+.ladder-auto-target.is-buy-trailing:not(.is-armed) .trigger-group-header {
+  color: #99f6e4;
+}
+
+.trigger-group-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .trigger-group-extreme {
   color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
+}
+
+.trigger-group-all-btn,
+.ladder-trail-pct-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0 4px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  font-size: 8.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.trigger-group-all-btn:hover,
+.trigger-group-all-btn.is-active,
+.ladder-trail-pct-btn:hover,
+.ladder-trail-pct-btn.is-active {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.trigger-group-all-btn:focus-visible,
+.ladder-trail-pct-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.trigger-group-all-btn:disabled,
+.ladder-trail-pct-btn:disabled,
+.ladder-mini-cancel:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.trigger-group-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .trigger-group-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 2px 4px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.03);
@@ -2543,6 +2844,15 @@ defineExpose({
 
 .trigger-group-row-main {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trigger-group-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .ladder-auto-target.is-trigger-highlighted .ladder-auto-badge {

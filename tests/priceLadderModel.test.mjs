@@ -562,6 +562,14 @@ describe('price ladder model', () => {
     )
     assert.equal(invalidGroups.length, 2)
     assert.equal(invalidGroups[0].armed, false)
+
+    // Updating one stop's trailPct moves it cleanly out of its old group into a matching/standalone group
+    const afterTrailEdit = groupCoincidentArmedTriggers(
+      rules.map(r => (r.id === 't2' ? { ...r, trailStopPrice: 47900.0 } : r)),
+      r => r.id
+    )
+    assert.deepEqual(afterTrailEdit[0].rules.map(r => r.id), ['t1', 't3'])
+    assert.deepEqual(afterTrailEdit[1].rules.map(r => r.id), ['t2', 't4'])
   })
 
   test('drops unsellable sub-qtyStep or sub-5-cent dust lots left behind after a full sell', () => {

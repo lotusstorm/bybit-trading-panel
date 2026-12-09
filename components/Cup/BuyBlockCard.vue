@@ -173,7 +173,10 @@
         </div>
 
         <!-- Per-leg breakdown: Limit orders + Auto triggers + Trailing triggers -->
-        <div v-if="linkedOrders.length > 0 || activeServerRules.length > 0" class="active-legs-list">
+        <div
+          v-if="linkedOrders.length > 0 || activeServerRules.length > 0"
+          class="active-legs-list"
+          :class="{ 'is-editing': Boolean(editingTrailRuleId) }">
           <div
             v-for="order in linkedOrders"
             :key="`leg-ord-${order.id}`"
@@ -193,25 +196,57 @@
           <div
             v-for="rule in activeServerRules"
             :key="`leg-rule-${rule.id || `${rule.blockId}-${rule.mode}-${rule.targetPrice}`}`"
-            class="active-leg-row">
-            <span
-              class="leg-tag"
-              :class="rule.mode === 'trailing' ? (rule.armed ? 'is-armed' : 'is-trail') : 'is-auto'">
-              {{ rule.mode === 'trailing' ? (rule.armed ? 'TRL ★' : 'TRL') : 'AUTO' }}
-            </span>
-            <span class="leg-detail">
-              {{ formatQty(rule.qty) }} @ <strong>{{ formatPrice(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) }}</strong>
-              <template v-if="rule.mode === 'trailing' && !rule.armed"> (−{{ trimFixed(rule.trailPct ?? 1.5, 1) }}%)</template>
-              <template v-else-if="rule.mode === 'trailing' && rule.armed"> (хай {{ formatPrice(rule.highWater ?? 0) }})</template>
-              <template v-else> (+{{ trimFixed(rule.profitPct, 1) }}%)</template>
-            </span>
-            <button
-              type="button"
-              class="leg-cancel-btn"
-              title="Отключить этот серверный триггер"
-              @click.stop="emit('cancel-auto-rule', { blockId: block.id, ruleId: rule.id })">
-              <LucideX class="w-2.5 h-2.5" />
-            </button>
+            class="active-leg-item">
+            <div class="active-leg-row">
+              <span
+                class="leg-tag"
+                :class="rule.mode === 'trailing' ? (rule.armed ? 'is-armed' : 'is-trail') : 'is-auto'">
+                {{ rule.mode === 'trailing' ? (rule.armed ? 'TRL ★' : 'TRL') : 'AUTO' }}
+              </span>
+              <span class="leg-detail" :title="getServerRuleTooltip(rule)">
+                {{ formatQty(rule.qty) }} @ <strong>{{ formatPrice(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) }}</strong>
+                <template v-if="rule.mode === 'trailing' && rule.armed"> (хай {{ formatPrice(rule.highWater ?? 0) }})</template>
+                <template v-else-if="rule.mode !== 'trailing'"> (+{{ trimFixed(rule.profitPct, 1) }}%)</template>
+                <template v-else-if="!rule.id"> (−{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%)</template>
+              </span>
+              <button
+                v-if="rule.mode === 'trailing' && rule.id"
+                type="button"
+                class="leg-trail-btn"
+                :class="{ 'is-armed': rule.armed, 'is-editing': editingTrailRuleId === rule.id }"
+                :disabled="updatingTrail"
+                :aria-expanded="editingTrailRuleId === rule.id"
+                title="Изменить % отката трейлинга"
+                @click.stop="toggleEditTrailRule(rule.id)">
+                −{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%
+              </button>
+              <button
+                type="button"
+                class="leg-cancel-btn"
+                :disabled="updatingTrail"
+                title="Отключить этот серверный триггер"
+                @click.stop="emit('cancel-auto-rule', { blockId: block.id, ruleId: rule.id })">
+                <LucideX class="w-2.5 h-2.5" />
+              </button>
+            </div>
+            <TrailPctInlineEditor
+              v-if="rule.mode === 'trailing' && rule.id && editingTrailRuleId === rule.id"
+              :rules="[{
+                id: rule.id,
+                blockId: rule.blockId,
+                mode: 'trailing',
+                qty: rule.qty,
+                targetPrice: rule.targetPrice,
+                trailPct: rule.trailPct,
+                armed: rule.armed,
+                highWater: rule.highWater,
+                trailStopPrice: rule.trailStopPrice,
+              }]"
+              :current-price="currentPrice"
+              :instrument-rules="instrumentRules"
+              :busy="updatingTrail"
+              @save="submitEditTrailRule(rule.id, $event)"
+              @cancel="editingTrailRuleId = null" />
           </div>
         </div>
       </div>
@@ -416,6 +451,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import TrailPctInlineEditor from '~/components/Cup/TrailPctInlineEditor.vue'
 import type { InstrumentRules, OrderData } from '~/types'
 import {
   floorQtyToStep,
@@ -450,6 +486,7 @@ const props = defineProps<{
   autoRules?: LadderAutoSellRule[]
   linkedOrders?: OrderData[]
   cancellingOrderId?: string
+  updatingTrail?: boolean
   busyAction?: '' | 'market' | 'auto'
 }>()
 
@@ -468,6 +505,7 @@ const emit = defineEmits<{
     qty: number
     targetPrice: number
   }]
+  'update-auto-rule-trail': [payload: { ruleIds: string[]; trailPct: number; onSuccess?: () => void }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
 }>()
@@ -478,6 +516,34 @@ const sellQtyText = ref('')
 const autoMode = ref<AutoSellMode>('limit')
 const profitPct = ref(3)
 const trailPct = ref(1.5)
+const editingTrailRuleId = ref<string | null>(null)
+
+const toggleEditTrailRule = (ruleId: string) => {
+  if (props.updatingTrail) return
+  editingTrailRuleId.value = editingTrailRuleId.value === ruleId ? null : ruleId
+}
+
+const getServerRuleTooltip = (rule: LadderAutoSellRule) => {
+  if (rule.mode === 'trailing') {
+    if (rule.armed) {
+      return `Трейлинг активен · ${formatQty(rule.qty)} ${props.baseCoin} · стоп ${formatPrice(rule.trailStopPrice ?? 0)} · хай ${formatPrice(rule.highWater ?? 0)} (−${trimFixed(rule.trailPct ?? 1.5, 2)}%)`
+    }
+    return `Трейлинг · ${formatQty(rule.qty)} ${props.baseCoin} @ ${formatPrice(rule.targetPrice)} (+${trimFixed(rule.profitPct, 1)}%, откат −${trimFixed(rule.trailPct ?? 1.5, 2)}%)`
+  }
+  return `Автопродажа · ${formatQty(rule.qty)} ${props.baseCoin} @ ${formatPrice(rule.targetPrice)} (+${trimFixed(rule.profitPct, 1)}%)`
+}
+
+const submitEditTrailRule = (ruleId: string, nextTrailPct: number) => {
+  emit('update-auto-rule-trail', {
+    ruleIds: [ruleId],
+    trailPct: nextTrailPct,
+    onSuccess: () => {
+      if (editingTrailRuleId.value === ruleId) {
+        editingTrailRuleId.value = null
+      }
+    },
+  })
+}
 
 const linkedOrders = computed(() => props.linkedOrders ?? [])
 const activeServerRules = computed(() => {
@@ -706,8 +772,8 @@ const trailingTriggerBadge = computed(() => {
 const trailingTriggerBadgeTitle = computed(() => {
   return trailingOnlyRules.value
     .map(r => r.armed
-      ? `Трейлинг активен ${formatQty(r.qty)}: стоп @ ${formatPrice(r.trailStopPrice ?? 0)}`
-      : `Трейлинг ${formatQty(r.qty)}: +${trimFixed(r.profitPct, 1)}%, откат −${trimFixed(r.trailPct ?? 1.5, 1)}%`)
+      ? `Трейлинг активен ${formatQty(r.qty)}: стоп @ ${formatPrice(r.trailStopPrice ?? 0)} (−${trimFixed(r.trailPct ?? 1.5, 2)}%)`
+      : `Трейлинг ${formatQty(r.qty)}: +${trimFixed(r.profitPct, 1)}%, откат −${trimFixed(r.trailPct ?? 1.5, 2)}%`)
     .join(' · ')
 })
 
@@ -719,7 +785,10 @@ const applyBtnClass = computed(() => {
 watch(
   () => props.expanded,
   (isOpen) => {
-    if (!isOpen) return
+    if (!isOpen) {
+      editingTrailRuleId.value = null
+      return
+    }
     const free = props.coverage?.freeQty ?? props.block.qty
     if (free > 1e-8 && free < props.block.qty - 1e-8) {
       applyFreeQty()
@@ -732,6 +801,12 @@ watch(
     }
   }
 )
+
+watch(activeServerRules, (rules) => {
+  if (editingTrailRuleId.value && !rules.some(r => r.id === editingTrailRuleId.value && r.mode === 'trailing')) {
+    editingTrailRuleId.value = null
+  }
+})
 
 const handleMarketSell = () => {
   if (sellQty.value <= 0 || marketSellBlocking.value) return
@@ -1501,6 +1576,16 @@ const handleAutoSellApply = () => {
   overflow-y: auto;
 }
 
+.active-legs-list.is-editing {
+  max-height: 195px;
+}
+
+.active-leg-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .active-leg-row {
   display: flex;
   align-items: center;
@@ -1508,6 +1593,52 @@ const handleAutoSellApply = () => {
   font-size: 9.5px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-dim);
+}
+
+.leg-trail-btn {
+  flex-shrink: 0;
+  padding: 0 4px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.16);
+  color: #e9d5ff;
+  font-size: 8.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.leg-trail-btn:hover,
+.leg-trail-btn.is-editing {
+  border-color: rgba(168, 85, 247, 0.85);
+  background: rgba(168, 85, 247, 0.34);
+  color: #fff;
+}
+
+.leg-trail-btn.is-armed {
+  border-color: rgba(32, 178, 108, 0.5);
+  background: rgba(32, 178, 108, 0.16);
+  color: #6ee7b7;
+}
+
+.leg-trail-btn.is-armed:hover,
+.leg-trail-btn.is-armed.is-editing {
+  border-color: rgba(32, 178, 108, 0.9);
+  background: rgba(32, 178, 108, 0.34);
+  color: #ecfdf5;
+}
+
+.leg-trail-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.leg-trail-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .leg-tag {

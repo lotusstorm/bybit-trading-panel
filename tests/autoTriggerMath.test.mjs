@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
 import {
+  computeUpdatedTrailPctRule,
   createTriggerId,
   evaluateTriggerRule,
   getBlockSellOverAllocationError,
@@ -332,5 +333,220 @@ describe('server auto-trigger and trailing math', () => {
     })
     assert.deepEqual(recFlooredMin.toCancelIds, ['f-2'])
     assert.equal(recFlooredMin.toUpdate.length, 0)
+  })
+
+  test('computeUpdatedTrailPctRule updates unarmed and armed TRL rules safely and blocks instant-trigger crossings', () => {
+    const unarmedSell = {
+      ...baseRule,
+      id: 'BTC/USDT::b1::trailing::1',
+      mode: 'trailing',
+      trailPct: 1.5,
+      armed: false,
+      highWater: 0,
+      trailStopPrice: 0,
+    }
+    const u1 = computeUpdatedTrailPctRule(unarmedSell, 2.5, { now: 5000 })
+    assert.equal(u1.ok, true)
+    if (u1.ok) {
+      assert.equal(u1.rule.trailPct, 2.5)
+      assert.equal(u1.rule.armed, false)
+      assert.equal(u1.rule.trailStopPrice, 0)
+      assert.equal(u1.rule.updatedAt, 5000)
+    }
+
+    // Armed trailing sell: highWater=120, livePrice=119 (drawdown 0.833%)
+    const armedSell = {
+      ...unarmedSell,
+      armed: true,
+      highWater: 120,
+      trailStopPrice: 118.2,
+    }
+    // Widen to 3% -> stop = 120 * 0.97 = 116.4 (< 119) -> allowed
+    const widened = computeUpdatedTrailPctRule(armedSell, 3, { livePrice: 119, now: 6000 })
+    assert.equal(widened.ok, true)
+    if (widened.ok) {
+      assert.equal(widened.rule.armed, true)
+      assert.equal(widened.rule.highWater, 120)
+      assert.equal(widened.rule.trailPct, 3)
+      assert.ok(Math.abs(widened.rule.trailStopPrice - 116.4) < 1e-9)
+    }
+
+    // Tighten to 0.5% -> stop = 120 * 0.995 = 119.4 >= 119 -> blocked with safe min hint
+    const tooTight = computeUpdatedTrailPctRule(armedSell, 0.5, { livePrice: 119, now: 6100 })
+    assert.equal(tooTight.ok, false)
+    if (!tooTight.ok) {
+      assert.equal(tooTight.statusCode, 400)
+      assert.ok((tooTight.minSafeTrailPct ?? 0) >= 0.9)
+    }
+
+    // If livePrice just hit a new high (125 > 120), highWater ratchets to 125
+    const freshHigh = computeUpdatedTrailPctRule(armedSell, 2, { livePrice: 125, now: 6200 })
+    assert.equal(freshHigh.ok, true)
+    if (freshHigh.ok) {
+      assert.equal(freshHigh.rule.highWater, 125)
+      assert.ok(Math.abs(freshHigh.rule.trailStopPrice - 122.5) < 1e-9)
+    }
+
+    // Armed trailing_buy: lowWater=50, livePrice=50.5 (bounce 1.0%)
+    const armedBuy = {
+      ...baseRule,
+      id: 'SOL/USDT::buy_trailing::trailing_buy::1',
+      side: 'buy',
+      mode: 'trailing_buy',
+      targetPrice: 55,
+      entryPrice: 55,
+      qty: 0,
+      quoteAmount: 100,
+      profitPct: 0,
+      trailPct: 2,
+      armed: true,
+      lowWater: 50,
+      trailStopPrice: 51,
+    }
+    const buyWide = computeUpdatedTrailPctRule(armedBuy, 3, { livePrice: 50.5, now: 7000 })
+    assert.equal(buyWide.ok, true)
+    if (buyWide.ok) {
+      assert.equal(buyWide.rule.lowWater, 50)
+      assert.ok(Math.abs(buyWide.rule.trailStopPrice - 51.5) < 1e-9)
+    }
+
+    const buyTooTight = computeUpdatedTrailPctRule(armedBuy, 0.8, { livePrice: 50.5, now: 7100 })
+    assert.equal(buyTooTight.ok, false)
+    if (!buyTooTight.ok) {
+      assert.equal(buyTooTight.statusCode, 400)
+      assert.ok((buyTooTight.minSafeTrailPct ?? 0) >= 1.1)
+    }
+
+    // Rejects auto mode, out-of-range pct, finished or missing rules
+    assert.equal(computeUpdatedTrailPctRule(baseRule, 2).ok, false)
+    assert.equal(computeUpdatedTrailPctRule(unarmedSell, 0.1).ok, false)
+    assert.equal(computeUpdatedTrailPctRule(unarmedSell, 31).ok, false)
+    assert.equal(computeUpdatedTrailPctRule(unarmedSell, Number.NaN).ok, false)
+    const finishedRes = computeUpdatedTrailPctRule({ ...armedSell, status: 'triggered' }, 2)
+    assert.equal(finishedRes.ok, false)
+    if (!finishedRes.ok) assert.equal(finishedRes.statusCode, 409)
+    assert.equal(computeUpdatedTrailPctRule(null, 2).ok, false)
+
+    // 2-decimal precision & rounding
+    const fine = computeUpdatedTrailPctRule(unarmedSell, 1.256, { now: 8000 })
+    assert.equal(fine.ok, true)
+    if (fine.ok) assert.equal(fine.rule.trailPct, 1.26)
+
+    // Exact boundary (newTrailStopPrice === livePrice) must be blocked to avoid immediate execution
+    const exactBoundarySell = computeUpdatedTrailPctRule(
+      { ...armedSell, highWater: 100, trailStopPrice: 98 },
+      0.2,
+      { livePrice: 99.8, now: 8100 }
+    )
+    assert.equal(exactBoundarySell.ok, false)
+    if (!exactBoundarySell.ok) assert.equal(exactBoundarySell.minSafeTrailPct, 0.3)
+
+    // Unrecoverable >= 30% drawdown/bounce omits minSafeTrailPct instead of promising an impossible 30%
+    const unrecSell = computeUpdatedTrailPctRule(
+      { ...armedSell, highWater: 100, trailStopPrice: 95 },
+      10,
+      { livePrice: 70, now: 8200 }
+    )
+    assert.equal(unrecSell.ok, false)
+    if (!unrecSell.ok) assert.equal(unrecSell.minSafeTrailPct, undefined)
+
+    const unrecBuy = computeUpdatedTrailPctRule(
+      { ...armedBuy, lowWater: 50, trailStopPrice: 51 },
+      10,
+      { livePrice: 65, now: 8300 }
+    )
+    assert.equal(unrecBuy.ok, false)
+    if (!unrecBuy.ok) assert.equal(unrecBuy.minSafeTrailPct, undefined)
+
+    // IEEE-754 exact ±30% boundary (57.3 * 1.3 and 57.3 * 0.7) must NEVER return a bogus minSafeTrailPct=30
+    const ieeeBuy30 = computeUpdatedTrailPctRule(
+      { ...armedBuy, lowWater: 57.3, trailStopPrice: 58 },
+      5,
+      { livePrice: 57.3 * 1.3, now: 8310 }
+    )
+    assert.equal(ieeeBuy30.ok, false)
+    if (!ieeeBuy30.ok) assert.equal(ieeeBuy30.minSafeTrailPct, undefined)
+
+    const ieeeSell30 = computeUpdatedTrailPctRule(
+      { ...armedSell, highWater: 57.3, trailStopPrice: 56 },
+      5,
+      { livePrice: 57.3 * 0.7, now: 8320 }
+    )
+    assert.equal(ieeeSell30.ok, false)
+    if (!ieeeSell30.ok) assert.equal(ieeeSell30.minSafeTrailPct, undefined)
+
+    // Armed trailing_buy ratchets lowWater downward if livePrice dropped below recorded lowWater
+    const freshLowBuy = computeUpdatedTrailPctRule(armedBuy, 2, { livePrice: 48, now: 8400 })
+    assert.equal(freshLowBuy.ok, true)
+    if (freshLowBuy.ok) {
+      assert.equal(freshLowBuy.rule.lowWater, 48)
+      assert.ok(Math.abs(freshLowBuy.rule.trailStopPrice - 48 * 1.02) < 1e-9)
+    }
+
+    // Corrupted armed highWater=0 / lowWater=0 falls back to targetPrice cleanly
+    const corruptSell = computeUpdatedTrailPctRule(
+      { ...armedSell, highWater: 0, targetPrice: 105, trailStopPrice: 0 },
+      2,
+      { livePrice: 104, now: 8500 }
+    )
+    assert.equal(corruptSell.ok, true)
+    if (corruptSell.ok) {
+      assert.equal(corruptSell.rule.highWater, 105)
+      assert.ok(Math.abs(corruptSell.rule.trailStopPrice - 105 * 0.98) < 1e-9)
+    }
+  })
+
+  test('property check: accepted trailPct never triggers immediately and suggested minSafeTrailPct is always safe', () => {
+    let seed = 424242
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+
+    const scales = [1e-6, 0.0042, 0.79, 55, 50_000, 120_000]
+    for (let i = 0; i < 200; i++) {
+      const mode = i % 2 === 0 ? 'trailing' : 'trailing_buy'
+      const extreme = scales[i % scales.length] * (0.5 + nextRand() * 2)
+      const movePct = nextRand() * 35 // includes > 30% unrecoverable crashes/pumps
+      const livePrice = mode === 'trailing'
+        ? extreme * (1 - movePct / 100)
+        : extreme * (1 + movePct / 100)
+      const candidatePct = Number((0.2 + nextRand() * 29.8).toFixed(2))
+
+      const rule = {
+        ...baseRule,
+        id: `fuzz-${i}`,
+        side: mode === 'trailing_buy' ? 'buy' : 'sell',
+        mode,
+        targetPrice: extreme,
+        entryPrice: extreme,
+        trailPct: 1.5,
+        armed: true,
+        highWater: mode === 'trailing' ? extreme : 0,
+        lowWater: mode === 'trailing_buy' ? extreme : undefined,
+        trailStopPrice: mode === 'trailing' ? extreme * 0.985 : extreme * 1.015,
+      }
+
+      const res = computeUpdatedTrailPctRule(rule, candidatePct, { livePrice, now: 10_000 + i })
+      if (res.ok) {
+        const evalAfter = evaluateTriggerRule(res.rule, livePrice, 10_001 + i)
+        assert.equal(
+          evalAfter.shouldExecute,
+          false,
+          `Accepted ${mode} trailPct=${candidatePct} triggered immediately at movePct=${movePct}`
+        )
+      } else if (res.minSafeTrailPct !== undefined) {
+        const retry = computeUpdatedTrailPctRule(rule, res.minSafeTrailPct, { livePrice, now: 10_002 + i })
+        assert.equal(
+          retry.ok,
+          true,
+          `Suggested minSafeTrailPct=${res.minSafeTrailPct} failed for ${mode} at movePct=${movePct}`
+        )
+        if (retry.ok) {
+          const evalRetry = evaluateTriggerRule(retry.rule, livePrice, 10_003 + i)
+          assert.equal(evalRetry.shouldExecute, false)
+        }
+      }
+    }
   })
 })

@@ -7,17 +7,24 @@ import { createServerExchangeRegistry } from '../server/exchanges/index.ts'
 import {
   applySiblingTriggerReconciliation,
   clearFinishedServerTriggers,
+  flushServerTriggersStore,
+  getRecentTriggerLivePrice,
+  getServerTriggerById,
   getTriggersFilePath,
+  isTriggerExecuting,
   listServerTriggers,
+  markTriggerExecuting,
+  recordTriggerLivePrice,
   removeServerTriggerById,
   saveServerTrigger,
+  unmarkTriggerExecuting,
   upsertServerTrigger,
 } from '../server/utils/autoTriggerStore.ts'
-import { getAllSpotInstrumentRules, getSpotInstrumentRules, normalizeSpotLimitOrder } from '../server/utils/instrumentRules.ts'
+import { getAllSpotInstrumentRules, getSpotInstrumentRules, normalizeSpotLimitOrder, normalizeSpotMarketOrder } from '../server/utils/instrumentRules.ts'
 import { getCachedTradeHistory, invalidateTradeHistoryCache } from '../server/utils/tradeHistoryStore.ts'
 import { resolveExchangeDisplayName } from '../services/api/index.ts'
 import { mapBybitOrderPayload } from '../services/realtime/BybitRealtimeStream.ts'
-import { isTransientExecutionError } from '../utils/autoTriggerMath.ts'
+import { computeUpdatedTrailPctRule, evaluateTriggerRule, isTransientExecutionError } from '../utils/autoTriggerMath.ts'
 import { normalizeLegacyCoin, normalizeLegacyPair, normalizeLegacySymbol } from '../utils/constants.ts'
 
 describe('exchange dependency inversion (ports & adapters)', () => {
@@ -327,6 +334,100 @@ describe('exchange dependency inversion (ports & adapters)', () => {
       const loaded = listServerTriggers(undefined, testExchange)
       assert.equal(loaded.length, 1)
       assert.equal(loaded[0].id, 'ok-1')
+    } finally {
+      fs.rmSync(file, { force: true })
+    }
+  })
+
+  test('autoTriggerStore tracks live prices per exchange with staleness guard and execution locks', () => {
+    recordTriggerLivePrice('BTCUSDT', 51234.5, 'zztest_price_a')
+    recordTriggerLivePrice('BTCUSDT', 50000.0, 'zztest_price_b')
+    recordTriggerLivePrice('BTCUSDT', -10, 'zztest_price_a') // invalid ignored
+    recordTriggerLivePrice('BTCUSDT', Number.NaN, 'zztest_price_a') // invalid ignored
+
+    assert.equal(getRecentTriggerLivePrice('btcusdt', 'zztest_price_a'), 51234.5)
+    assert.equal(getRecentTriggerLivePrice('BTCUSDT', 'zztest_price_b'), 50000.0)
+    assert.equal(getRecentTriggerLivePrice('BTCUSDT', 'zztest_price_a', -1), 0) // expired
+
+    assert.equal(isTriggerExecuting('lock-1'), false)
+    markTriggerExecuting('lock-1')
+    assert.equal(isTriggerExecuting('lock-1'), true)
+    unmarkTriggerExecuting('lock-1')
+    assert.equal(isTriggerExecuting('lock-1'), false)
+
+    const testExchange = 'zztest_trail_round'
+    const file = getTriggersFilePath(testExchange)
+    try {
+      const rule = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'SOL/USDT',
+        blockId: 'b-round',
+        sourceOrderIds: ['o1'],
+        mode: 'trailing',
+        entryPrice: 50,
+        qty: 1,
+        profitPct: 5,
+        trailPct: 1.256,
+      })
+      assert.equal(rule.trailPct, 1.26)
+    } finally {
+      fs.rmSync(file, { force: true })
+    }
+  })
+
+  test('armed trailPct update flushes deferred highWater write atomically to disk and enforces notional limits', () => {
+    const testExchange = 'zztest_trail_patch_flow'
+    const file = getTriggersFilePath(testExchange)
+    try {
+      const created = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'SOL/USDT',
+        blockId: 'b-arm',
+        sourceOrderIds: ['o-arm'],
+        mode: 'trailing',
+        entryPrice: 50,
+        qty: 0.106,
+        blockQty: 0.106,
+        profitPct: 4, // target = 52
+        trailPct: 1.5,
+      })
+
+      // Arm at 52, then ratchet highWater to 55 with a deferred write
+      const armed = evaluateTriggerRule(created, 52, 2000)
+      assert.equal(saveServerTrigger(armed.rule, { exchangeId: testExchange }), true)
+      const ratcheted = evaluateTriggerRule(armed.rule, 55, 3000)
+      assert.equal(saveServerTrigger(ratcheted.rule, { deferPersistMs: 1_500, exchangeId: testExchange }), true)
+
+      // Update trailPct to 2.5% while deferred write is pending -> must flush highWater=55 + new stop=53.625 immediately to disk
+      const latest = getServerTriggerById(created.id, testExchange)
+      const patched = computeUpdatedTrailPctRule(latest, 2.5, { livePrice: 54.5, now: 4000 })
+      assert.equal(patched.ok, true)
+      if (patched.ok) {
+        assert.equal(saveServerTrigger(patched.rule, { exchangeId: testExchange }), true)
+        const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'))
+        assert.equal(onDisk.length, 1)
+        assert.equal(onDisk[0].armed, true)
+        assert.equal(onDisk[0].highWater, 55)
+        assert.equal(onDisk[0].trailPct, 2.5)
+        assert.ok(Math.abs(onDisk[0].trailStopPrice - 55 * 0.975) < 1e-9)
+      }
+
+      // Widening to 20% drops floor notional below $5 (0.106 * 44 = $4.664 < $5) -> rejected by normalizeSpotMarketOrder
+      const widened = computeUpdatedTrailPctRule(getServerTriggerById(created.id, testExchange), 20, { livePrice: 54.5, now: 4100 })
+      assert.equal(widened.ok, true)
+      if (widened.ok) {
+        assert.throws(() => {
+          normalizeSpotMarketOrder(
+            { symbol: 'SOLUSDT', side: 'Sell', orderType: 'Market', qty: widened.rule.qty, price: widened.rule.trailStopPrice },
+            { symbol: 'SOLUSDT', baseCoin: 'SOL', quoteCoin: 'USDT', tickSize: '0.01', qtyStep: '0.001', minOrderQty: 0.001, maxOrderQty: 1000, minOrderAmt: 5, maxOrderAmt: 100_000, quotePrecision: '0.01' }
+          )
+        }, /below exchange minimum/)
+      }
+
+      // Deleting trigger causes subsequent saveServerTrigger to return false instead of silently succeeding
+      assert.equal(removeServerTriggerById(created.id, testExchange), true)
+      assert.equal(saveServerTrigger(ratcheted.rule, { exchangeId: testExchange }), false)
+      flushServerTriggersStore()
     } finally {
       fs.rmSync(file, { force: true })
     }

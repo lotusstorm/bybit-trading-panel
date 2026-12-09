@@ -5,6 +5,8 @@ import {
   calculateTargetPrice,
   createTriggerId,
   isQuoteBuyTrigger,
+  MAX_TRAIL_PCT,
+  MIN_TRAIL_PCT,
   type ServerAutoTriggerRule,
   type ServerTriggerMode,
 } from '~/utils/autoTriggerMath'
@@ -15,6 +17,37 @@ const DEFAULT_EXCHANGE_ID: ExchangeId = 'bybit'
 const cacheByExchange = new Map<string, ServerAutoTriggerRule[]>()
 const deferredTimerByExchange = new Map<string, ReturnType<typeof setTimeout>>()
 const mutationListeners = new Set<() => void>()
+const executingTriggerIds = new Set<string>()
+const MAX_LIVE_PRICE_ENTRIES = 250
+const latestLivePriceByKey = new Map<string, { price: number; at: number }>()
+
+export const isTriggerExecuting = (id: string): boolean => executingTriggerIds.has(id)
+export const markTriggerExecuting = (id: string) => { executingTriggerIds.add(id) }
+export const unmarkTriggerExecuting = (id: string) => { executingTriggerIds.delete(id) }
+
+export const recordTriggerLivePrice = (symbol: string, price: number, exchangeId?: ExchangeId) => {
+  if (!symbol || !Number.isFinite(price) || price <= 0) return
+  const key = `${resolveExchangeKey(exchangeId)}:${symbol.trim().toUpperCase()}`
+  latestLivePriceByKey.delete(key)
+  latestLivePriceByKey.set(key, { price, at: Date.now() })
+  while (latestLivePriceByKey.size > MAX_LIVE_PRICE_ENTRIES) {
+    const oldest = latestLivePriceByKey.keys().next().value
+    if (oldest === undefined) break
+    latestLivePriceByKey.delete(oldest)
+  }
+}
+
+export const getRecentTriggerLivePrice = (
+  symbol: string,
+  exchangeId?: ExchangeId,
+  maxAgeMs = 5_000
+): number => {
+  if (!symbol) return 0
+  const key = `${resolveExchangeKey(exchangeId)}:${symbol.trim().toUpperCase()}`
+  const entry = latestLivePriceByKey.get(key)
+  if (!entry || Date.now() - entry.at > maxAgeMs) return 0
+  return entry.price
+}
 
 const resolveExchangeKey = (exchangeId?: ExchangeId): string => {
   let raw = exchangeId
@@ -183,8 +216,10 @@ export const upsertServerTrigger = (input: {
   const targetPrice = isBuy
     ? (input.targetPrice && input.targetPrice > 0 ? input.targetPrice : input.entryPrice)
     : calculateTargetPrice(input.entryPrice, input.profitPct)
+  const rawTrail = Number(input.trailPct)
+  const clampedTrail = Math.max(MIN_TRAIL_PCT, Math.min(MAX_TRAIL_PCT, Number.isFinite(rawTrail) && rawTrail > 0 ? rawTrail : 1.5))
   const trailPct = input.mode === 'trailing' || isBuy
-    ? Math.max(0.2, Math.min(30, Number(input.trailPct) || 1.5))
+    ? Math.round(clampedTrail * 100) / 100
     : 0
   const now = Date.now()
 
@@ -225,15 +260,16 @@ export const upsertServerTrigger = (input: {
 export const saveServerTrigger = (
   updated: ServerAutoTriggerRule,
   options?: { deferPersistMs?: number; exchangeId?: ExchangeId }
-) => {
+): boolean => {
   const key = resolveExchangeKey(options?.exchangeId)
   const current = ensureLoaded(key)
-  if (!current.some(item => item.id === updated.id)) return
+  if (!current.some(item => item.id === updated.id)) return false
   const list = current.map(item => (item.id === updated.id ? updated : item))
   persist(key, list, options?.deferPersistMs ?? 0)
   if (!options?.deferPersistMs) {
     notifyMutated()
   }
+  return true
 }
 
 export const applySiblingTriggerReconciliation = (
