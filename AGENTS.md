@@ -19,7 +19,7 @@ Operational handbook for AI coding agents working in this repository. Keep chang
 | --- | --- | --- |
 | **Main orchestrator** | `pages/index.vue` | Terminal state, view switching (`Стакан`/`Статистика`), balances, orders, trade & batch action handlers |
 | **Layout & Auth gate** | `layouts/default.vue` | `400px` locked shell, accessible modal login `<form>` (`role="dialog"`, `inert` backdrop) |
-| **Ladder & Trading UI** | `components/Cup/` | `PriceLadderCanvas.vue` (canvas/zoom/pan/drag), `LadderBatchBar.vue` (multi-block Limit/Auto/Trailing/Cancel/Market bar), `BuyBlockCard.vue` (block card & drawer), `QuickBuyBar.vue` (Limit/Grid buy + `NEW BE`), `TradingStatsPanel.vue` (PnL, SVG equity, portfolio, CSV) |
+| **Ladder & Trading UI** | `components/Cup/` | `PriceLadderCanvas.vue` (canvas/PAVA/zoom/pan/drag/grouped stops), `LadderBatchBar.vue` (multi-block Limit/Auto/Trailing/Cancel/Market bar), `BuyBlockCard.vue` (block card & drawer), `QuickBuyBar.vue` (Limit/Grid/24-7 Trailing Buy + `NEW BE`), `TradingStatsPanel.vue` (PnL, SVG equity, portfolio, CSV) |
 | **Pair controls** | `components/PairSelector/`, `components/TabsPinned/` | Searchable pair picker (with legacy ticker aliases) & pinned pair tabs |
 | **Client adapters (DIP)** | `services/` | `services/api/` (`HttpTradingProvider` -> `/api/exchange/*`, `useTradingProvider()`), `services/realtime/` (`useExchangeStream()` registry + `BybitRealtimeStream.ts`) |
 | **Client composables** | `composables/` | `useServerTriggers.ts` (5s trigger polling & CRUD), `usePairSwipe.ts` (horizontal trackpad/touch pair switch), `useTradeAlerts.ts` (Web Audio + `chrome.notifications`), `useApiFetch.ts` |
@@ -28,7 +28,7 @@ Operational handbook for AI coding agents working in this repository. Keep chang
 | **Server exchanges (DIP)** | `server/exchanges/` | `types.ts` (`IServerExchange`, `IExchangeTickerStream`), `index.ts` (adapter registry + `useServerExchange()`), `bybit/` (isolated Bybit V5 REST/WS/executions adapter) |
 | **Server API & 24/7 bot** | `server/` | `server/api/auth/*`, `server/api/exchange/*`, `server/api/triggers/*`, `server/plugins/auto-trigger-watcher.ts` (exchange-agnostic 24/7 stream + REST fallback), `server/middleware/cors.ts`, `server/utils/*` (`instrumentRules.ts`, `tradeHistoryStore.ts`, `autoTriggerStore.ts`) |
 | **Chrome Extension** | `public/`, `scripts/` | `manifest.json` (MV3), `background.js` (stateless SW), `icons/icon-{16,48,128}.png`, `validate-extension-build.mjs`, `package-extension.mjs` |
-| **Tests** | `tests/*.test.mjs` | Fast Bun unit tests for matching, ladder geometry, stats, JWT, Bybit REST client, executions cache, auto-trigger math |
+| **Tests** | `tests/*.test.mjs` | Fast Bun unit tests (56 tests / 8 files): matching, ladder geometry/dust/PAVA, stats, JWT, Bybit REST client, executions cache, auto-trigger math, DIP exchange abstraction |
 
 ---
 
@@ -49,7 +49,7 @@ Operational handbook for AI coding agents working in this repository. Keep chang
    - Both server adapters (`useServerExchange()`, `auto-trigger-watcher.ts`) and browser realtime adapters (`useExchangeStream()` via `runtimeConfig.public.exchangeTestnet` / `bybitTestnet`) must switch endpoints cleanly when `EXCHANGE_TESTNET=true` or `BYBIT_TESTNET=true`.
    - Public endpoints (`/api/exchange/symbols`, `/api/exchange/tickers`) must work through `IServerExchange` even before private API keys are configured.
 6. **Atomic Disk Writes & Bounded Memory:**
-   - Persist local JSON stores (`.data/auto-triggers.json`, `.data/executions-cache/*.json`) atomically via temp file + `fs.renameSync`.
+   - Persist local JSON stores (`.data/auto-triggers*.json`, `.data/executions-cache/*.json`) atomically via temp file + `fs.renameSync`, isolated per `exchangeId`.
    - Every in-memory cache (`memoryByPair`, `memoryCache`, `attempts`, `seenFinishedTriggerIds`, `prewarmedAtBySymbol`) must have a hard size cap/LRU or active-set pruning.
    - Clean up all timers, `ResizeObserver`, and `window`/`document` listeners in `onBeforeUnmount`/`onUnmounted`.
 7. **Zero Layout Shift & Locked Viewport:**
