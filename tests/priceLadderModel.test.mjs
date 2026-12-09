@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
 import {
+  areSavedViewportsEqual,
   buildGridBuyOrders,
   buildPriceLadderBlocks,
   calculateAutoSellTargetPrice,
@@ -14,6 +15,10 @@ import {
   computeSimulatedBreakEven,
   createPriceViewportAnchor,
   generateNicePriceTicks,
+  groupCoincidentArmedTriggers,
+  mergeSavedViewportEntry,
+  normalizeSavedPriceViewport,
+  parseSavedViewportMap,
   priceToPercentY,
   yRatioToPrice,
 } from '../utils/priceLadderModel.ts'
@@ -416,5 +421,153 @@ describe('price ladder model', () => {
     // Default span stays tightly focused around active range (0.52..1.05), NOT stretched to 8.0!
     assert.ok(anchor.baseSpan < 1.2, `expected tight span < 1.2, got ${anchor.baseSpan}`)
     assert.ok(anchor.baseCenter > 0.6 && anchor.baseCenter < 1.0, `expected center near 0.79, got ${anchor.baseCenter}`)
+  })
+
+  test('normalizes, merges, and compares saved per-pair viewports across windows without losing precision or sibling pairs', () => {
+    const legacy = normalizeSavedPriceViewport({ zoom: 2.5, panOffsetRatio: -0.25 })
+    assert.deepEqual(legacy, { zoom: 2.5, panOffsetRatio: -0.25 })
+
+    const tinyPrice = normalizeSavedPriceViewport({
+      zoom: 3.1234,
+      panOffsetRatio: 0.123456,
+      baseCenter: 0.000791234567,
+      baseSpan: 0.0001425,
+    })
+    assert.ok(tinyPrice)
+    assert.equal(tinyPrice.zoom, 3.123)
+    assert.equal(tinyPrice.panOffsetRatio, 0.12346)
+    assert.equal(tinyPrice.baseCenter, 0.000791234567)
+    assert.equal(tinyPrice.baseSpan, 0.0001425)
+
+    // Invalid anchor fields drop only the invalid anchor while clamping zoom/pan
+    const clamped = normalizeSavedPriceViewport({ zoom: 99, panOffsetRatio: -99, baseCenter: 0, baseSpan: -5 })
+    assert.deepEqual(clamped, { zoom: 16, panOffsetRatio: -12 })
+    assert.equal(normalizeSavedPriceViewport({}), null)
+
+    // Legacy TON/USDT normalizes to GRAM/USDT, and merging SOL/USDT preserves GRAM/USDT
+    const initialJson = JSON.stringify({
+      'TON/USDT': { zoom: 2, panOffsetRatio: 0.1, baseCenter: 0.79, baseSpan: 0.25 },
+    })
+    const parsed = parseSavedViewportMap(initialJson)
+    assert.ok(parsed['GRAM/USDT'])
+    assert.equal(parsed['TON/USDT'], undefined)
+
+    const merged = mergeSavedViewportEntry(initialJson, 'SOL/USDT', {
+      zoom: 1.75,
+      panOffsetRatio: -0.3,
+      baseCenter: 60.5,
+      baseSpan: 14.2,
+    })
+    assert.deepEqual(merged['GRAM/USDT'], { zoom: 2, panOffsetRatio: 0.1, baseCenter: 0.79, baseSpan: 0.25 })
+    assert.deepEqual(merged['SOL/USDT'], { zoom: 1.75, panOffsetRatio: -0.3, baseCenter: 60.5, baseSpan: 14.2 })
+
+    assert.equal(
+      areSavedViewportsEqual(merged['SOL/USDT'], { zoom: 1.75, panOffsetRatio: -0.3, baseCenter: 60.5, baseSpan: 14.2 }),
+      true
+    )
+    assert.equal(
+      areSavedViewportsEqual(merged['SOL/USDT'], { zoom: 1.8, panOffsetRatio: -0.3, baseCenter: 60.5, baseSpan: 14.2 }),
+      false
+    )
+    assert.equal(
+      areSavedViewportsEqual(merged['SOL/USDT'], { zoom: 1.75, panOffsetRatio: -0.3 }),
+      false
+    )
+    // Legacy entries with matching zoom/pan stay equal when current anchor is preserved
+    assert.equal(
+      areSavedViewportsEqual(
+        { zoom: 2, panOffsetRatio: -0.25, baseCenter: 60.5, baseSpan: 14.2 },
+        { zoom: 2, panOffsetRatio: -0.25, baseCenter: 60.5 + 1e-13, baseSpan: 14.2 }
+      ),
+      true
+    )
+    // Malformed JSON never throws
+    assert.deepEqual(parseSavedViewportMap('{bad json'), {})
+  })
+
+  test('keeps block entry-point layout centered, translation-invariant on scroll, and never clamps offscreen bottom blocks upward', () => {
+    const blocks = [
+      { id: 'top-1', entryPrice: 51000 },
+      { id: 'top-2', entryPrice: 50995 }, // collides with top-1 -> symmetric spread
+      { id: 'mid', entryPrice: 50500 },   // isolated -> exact anchorY (nudged = false)
+      { id: 'offscreen-bottom', entryPrice: 49400 }, // below minPrice=49500 -> stays below canvas, never shoved up!
+    ]
+
+    const layoutA = computeBlockLayoutPositions(blocks, 49500, 51500, 500, 30)
+    // Isolated block stays exact with zero nudge
+    assert.equal(layoutA.mid.nudged, false)
+    assert.ok(Math.abs(layoutA.mid.displayY - layoutA.mid.anchorY) < 1e-9)
+
+    // Offscreen bottom block stays at its true anchorY (> 500), never clamped to 482 to shove visible blocks up
+    assert.ok(layoutA['offscreen-bottom'].anchorY > 500)
+    assert.equal(layoutA['offscreen-bottom'].displayY, layoutA['offscreen-bottom'].anchorY)
+    assert.equal(layoutA['offscreen-bottom'].nudged, false)
+
+    // Colliding cluster spreads symmetrically around its mean anchorY with exact 30px spacing
+    const clusterMeanAnchor = (layoutA['top-1'].anchorY + layoutA['top-2'].anchorY) / 2
+    const clusterMeanDisplay = (layoutA['top-1'].displayY + layoutA['top-2'].displayY) / 2
+    assert.ok(Math.abs(clusterMeanDisplay - clusterMeanAnchor) < 1e-9)
+    assert.ok(Math.abs((layoutA['top-2'].displayY - layoutA['top-1'].displayY) - 30) < 1e-9)
+
+    // Scrolling viewport upward by +200 shifts every block by exact deltaY = (+200/2000)*500 = +50px with identical nudged flags
+    const layoutB = computeBlockLayoutPositions(blocks, 49700, 51700, 500, 30)
+    for (const block of blocks) {
+      assert.ok(Math.abs((layoutB[block.id].displayY - layoutA[block.id].displayY) - 50) < 1e-9)
+      assert.equal(layoutB[block.id].nudged, layoutA[block.id].nudged)
+    }
+  })
+
+  test('groups armed trailing stops that share the same stop price while keeping unarmed draggable triggers separate', () => {
+    const rules = [
+      { id: 't1', mode: 'trailing', armed: true, targetPrice: 49172, trailStopPrice: 48496.57 },
+      { id: 't2', mode: 'trailing', armed: true, targetPrice: 48905, trailStopPrice: 48496.57 },
+      { id: 't3', mode: 'trailing', armed: true, targetPrice: 48565, trailStopPrice: 48496.57 },
+      { id: 't4', mode: 'trailing', armed: true, targetPrice: 49000, trailStopPrice: 47900.0 },
+      { id: 'u1', mode: 'trailing', armed: false, targetPrice: 50000, trailStopPrice: 0 },
+      { id: 'u2', mode: 'trailing', armed: false, targetPrice: 50000, trailStopPrice: 0 },
+      { id: 'b1', mode: 'trailing_buy', armed: true, targetPrice: 48000, trailStopPrice: 48496.57 },
+    ]
+
+    const groups = groupCoincidentArmedTriggers(rules, r => r.id)
+    assert.equal(groups.length, 5)
+    assert.equal(groups[0].rules.length, 3)
+    assert.deepEqual(groups[0].rules.map(r => r.id), ['t1', 't2', 't3'])
+    assert.equal(groups[1].rules.length, 1)
+    assert.equal(groups[1].rules[0].id, 't4')
+    // Unarmed rules at identical targetPrice remain separate so each can be dragged independently
+    assert.equal(groups[2].rules.length, 1)
+    assert.equal(groups[3].rules.length, 1)
+    // Armed trailing_buy does not merge with armed trailing sell even at the same price
+    assert.equal(groups[4].mode, 'trailing_buy')
+    assert.equal(groups[4].rules.length, 1)
+
+    // Invalid/zero stop prices never collapse into a bogus merged group
+    const invalidGroups = groupCoincidentArmedTriggers(
+      [
+        { id: 'z1', mode: 'trailing', armed: true, targetPrice: 0, trailStopPrice: 0 },
+        { id: 'z2', mode: 'trailing', armed: true, targetPrice: 0, trailStopPrice: 0 },
+      ],
+      r => r.id
+    )
+    assert.equal(invalidGroups.length, 2)
+    assert.equal(invalidGroups[0].armed, false)
+  })
+
+  test('drops unsellable sub-qtyStep or sub-5-cent dust lots left behind after a full sell', () => {
+    const blocks = buildPriceLadderBlocks({
+      currentPrice: 48500,
+      qtyStep: '0.000001',
+      trades: [
+        // Real Bybit case: 0.0019973982 bought (after 0.1% base fee), 0.001997 sold (floored to qtyStep) -> 0.0000003982 dust
+        { id: 'b1', orderId: 'o1', type: 'BUY', price: 41966.84, qty: 0.0019973982, timestamp: 1000 },
+        { id: 's1', orderId: 's1', type: 'SELL', price: 48502.5, qty: 0.001997, timestamp: 2000 },
+        // Real open block remains visible
+        { id: 'b2', orderId: 'o2', type: 'BUY', price: 47504, qty: 0.001998, timestamp: 3000 },
+      ],
+    })
+
+    assert.equal(blocks.length, 1)
+    assert.equal(blocks[0].id, 'order-o2')
+    assert.equal(blocks[0].entryPrice, 47504)
   })
 })

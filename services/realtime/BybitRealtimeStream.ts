@@ -1,8 +1,9 @@
+import { useIntervalFn, useWebSocket } from '@vueuse/core'
+import { ref, watch } from 'vue'
 import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
-import { createSharedComposable, useIntervalFn, useWebSocket } from '@vueuse/core'
-import { ref, watch } from 'vue'
+import type { BalanceUpdate, IExchangeRealtimeStream, OrderStreamUpdate } from '~/types'
 import { OrderSide } from '~/utils/constants'
 import { isHttpStatusCode } from '~/utils/httpErrors'
 import { computeAvailableCoinBalance } from '~/utils/walletBalance'
@@ -37,7 +38,7 @@ interface WalletPayload {
   coin?: WalletCoinPayload[]
 }
 
-interface OrderPayload {
+interface BybitOrderPayload {
   orderId: string
   orderLinkId?: string
   symbol: string
@@ -52,13 +53,45 @@ interface OrderPayload {
   stopLoss?: string
 }
 
-const createBybitWS = () => {
+const ACTIVE_STATUSES = new Set(['New', 'PartiallyFilled', 'Untriggered'])
+const CLOSED_STATUSES = new Set(['Filled', 'Cancelled', 'Rejected', 'Deactivated'])
+
+export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate => {
+  const leaves = parseFloat(raw.leavesQty ?? '')
+  const remainingQty = Number.isFinite(leaves) && leaves > 0 ? leaves : parseFloat(raw.qty)
+  const avgPrice = parseFloat(raw.avgPrice ?? '')
+  return {
+    orderId: raw.orderId,
+    orderLinkId: raw.orderLinkId || undefined,
+    symbol: raw.symbol,
+    side: raw.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
+    price: parseFloat(raw.price),
+    qty: remainingQty,
+    avgPrice: Number.isFinite(avgPrice) && avgPrice > 0 ? avgPrice : undefined,
+    status: raw.orderStatus,
+    isActive: ACTIVE_STATUSES.has(raw.orderStatus),
+    isFilled: raw.orderStatus === 'Filled',
+    isPartiallyFilled: raw.orderStatus === 'PartiallyFilled',
+    isClosed: CLOSED_STATUSES.has(raw.orderStatus),
+    takeProfit: raw.takeProfit ? parseFloat(raw.takeProfit) : undefined,
+    stopLoss: raw.stopLoss ? parseFloat(raw.stopLoss) : undefined,
+  }
+}
+
+export const createBybitRealtimeStream = (options: {
+  exchangeName: string
+  testnet: boolean
+}): IExchangeRealtimeStream => {
   const auth = useAuthStore()
   const market = useMarketStore()
   const orders = useOrdersStore()
 
-  const balanceUpdates = ref<Array<{ coin: string; walletBalance: number; availableBalance: number }>>([])
-  const orderUpdates = ref<OrderPayload[]>([])
+  const balanceUpdates = ref<BalanceUpdate[]>([])
+  const orderUpdates = ref<OrderStreamUpdate[]>([])
+  let lastPublicMessageAt = 0
+  let lastPrivateMessageAt = 0
+  let lastPublicPingAt = 0
+  let lastPrivatePingAt = 0
 
   const heartbeatScheduler = (cb: () => void) => useIntervalFn(cb, 20_000, { immediate: false })
 
@@ -95,7 +128,8 @@ const createBybitWS = () => {
     if (typeof raw !== 'string' || !raw) return
     try {
       const msg = JSON.parse(raw) as BybitWsMessage
-      const currentSymbol = market.activePair.replace('/', '')
+      const activePair = market.activePair
+      const currentSymbol = activePair.replace('/', '')
       if (msg.topic === `tickers.${currentSymbol}`) {
         const t = msg.data as TickerPayload
         market.updateTicker({
@@ -106,10 +140,10 @@ const createBybitWS = () => {
           change24h: (parseFloat(t.prevPrice24h)
             ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100)
             : 0),
-        })
+        }, activePair)
       }
     } catch (e) {
-      console.error('[WS] Public Parse error', e)
+      console.error('[WS:bybit] Public parse error', e)
     }
   }
 
@@ -122,7 +156,7 @@ const createBybitWS = () => {
         if (msg.success === true) {
           subscribePrivate(ws)
         } else {
-          console.error(`[WS] Private auth rejected: ${msg.ret_msg ?? 'unknown'}`)
+          console.error(`[WS:bybit] Private auth rejected: ${msg.ret_msg ?? 'unknown'}`)
         }
         return
       }
@@ -141,42 +175,41 @@ const createBybitWS = () => {
       }
 
       if (msg.topic === 'order') {
-        const orderDataList = Array.isArray(msg.data) ? msg.data as OrderPayload[] : []
+        const rawList = Array.isArray(msg.data) ? msg.data as BybitOrderPayload[] : []
+        const normalized = rawList.map(mapBybitOrderPayload)
         const currentSymbol = market.activePair.replace('/', '')
-        orderDataList.forEach((o) => {
-          if (o.symbol === currentSymbol) {
-            if (['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)) {
-              const leaves = parseFloat(o.leavesQty ?? '')
-              const remainingQty = Number.isFinite(leaves) && leaves > 0 ? leaves : parseFloat(o.qty)
-              orders.upsertOrder({
-                id: o.orderId,
-                type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-                price: parseFloat(o.price),
-                qty: remainingQty,
-                estProfit: 0,
-                status: o.orderStatus,
-                orderLinkId: o.orderLinkId || undefined,
-                takeProfit: o.takeProfit ? parseFloat(o.takeProfit) : undefined,
-                stopLoss: o.stopLoss ? parseFloat(o.stopLoss) : undefined,
-              })
-            } else if (['Filled', 'Cancelled', 'Rejected', 'Deactivated'].includes(o.orderStatus)) {
-              orders.removeOrder(o.orderId)
-            }
+
+        for (const update of normalized) {
+          if (update.symbol !== currentSymbol) continue
+          if (update.isActive) {
+            orders.upsertOrder({
+              id: update.orderId,
+              type: update.side,
+              price: update.price,
+              qty: update.qty,
+              estProfit: 0,
+              status: update.status,
+              orderLinkId: update.orderLinkId,
+              takeProfit: update.takeProfit,
+              stopLoss: update.stopLoss,
+            })
+          } else if (update.isClosed) {
+            orders.removeOrder(update.orderId)
           }
-        })
-        if (orderDataList.length > 0) {
-          orderUpdates.value = orderDataList
+        }
+
+        if (normalized.length > 0) {
+          orderUpdates.value = normalized
         }
       }
     } catch (e) {
-      console.error('[WS] Private Parse error', e)
+      console.error('[WS:bybit] Private parse error', e)
     }
   }
 
-  const config = useRuntimeConfig()
-  const wsHost = config.public.bybitTestnet ? 'wss://stream-testnet.bybit.com' : 'wss://stream.bybit.com'
+  const wsHost = options.testnet ? 'wss://stream-testnet.bybit.com' : 'wss://stream.bybit.com'
 
-  const { status: publicStatus, send: publicSend } = useWebSocket(`${wsHost}/v5/public/spot`, {
+  const { status: publicStatus, send: publicSend, open: publicOpen } = useWebSocket(`${wsHost}/v5/public/spot`, {
     autoReconnect: {
       delay: 3_000,
     },
@@ -186,15 +219,17 @@ const createBybitWS = () => {
       scheduler: heartbeatScheduler,
     },
     onConnected: (ws) => {
-      if (import.meta.dev) console.debug('[WS] Connected to Bybit Public')
+      lastPublicMessageAt = Date.now()
+      if (import.meta.dev) console.debug('[WS:bybit] Connected to public spot stream')
       subscribeTicker(ws, market.activePair)
     },
     onMessage: (_ws, event) => {
+      lastPublicMessageAt = Date.now()
       handlePublicMessage(event.data)
     },
   })
 
-  const { status: privateStatus, open: privateOpen, close: privateClose } = useWebSocket(`${wsHost}/v5/private`, {
+  const { status: privateStatus, send: privateSend, open: privateOpen, close: privateClose } = useWebSocket(`${wsHost}/v5/private`, {
     autoReconnect: {
       delay: 3_000,
     },
@@ -205,19 +240,53 @@ const createBybitWS = () => {
       scheduler: heartbeatScheduler,
     },
     onConnected: async (ws) => {
-      if (import.meta.dev) console.debug('[WS] Connected to Bybit Private')
+      lastPrivateMessageAt = Date.now()
+      if (import.meta.dev) console.debug('[WS:bybit] Connected to private stream')
       await authenticatePrivate(ws)
     },
     onMessage: (ws, event) => {
+      lastPrivateMessageAt = Date.now()
       handlePrivateMessage(ws, event.data)
     },
   })
+
+  const STALE_WS_MS = 35_000
+  const PING_WS_MS = 15_000
+  const PING_COOLDOWN_MS = 3_000
+
+  // Revive sockets that stalled or closed while Chrome throttled/froze JS in an inactive window
+  const ensureConnected = () => {
+    const now = Date.now()
+    if (publicStatus.value === 'CLOSED') {
+      publicOpen()
+    } else if (publicStatus.value === 'OPEN') {
+      if (lastPublicMessageAt > 0 && now - lastPublicMessageAt > STALE_WS_MS) {
+        publicOpen()
+      } else if (lastPublicMessageAt > 0 && now - lastPublicMessageAt > PING_WS_MS && now - lastPublicPingAt > PING_COOLDOWN_MS) {
+        lastPublicPingAt = now
+        publicSend('{"op":"ping"}', false)
+      }
+    }
+
+    if (auth.token) {
+      if (privateStatus.value === 'CLOSED') {
+        privateOpen()
+      } else if (privateStatus.value === 'OPEN') {
+        if (lastPrivateMessageAt > 0 && now - lastPrivateMessageAt > STALE_WS_MS) {
+          privateOpen()
+        } else if (lastPrivateMessageAt > 0 && now - lastPrivateMessageAt > PING_WS_MS && now - lastPrivatePingAt > PING_COOLDOWN_MS) {
+          lastPrivatePingAt = now
+          privateSend('{"op":"ping"}', false)
+        }
+      }
+    }
+  }
 
   const authenticatePrivate = async (ws: WebSocket) => {
     if (!auth.token) return false
 
     try {
-      const { apiKey, expires, signature } = await useApiFetch<{ apiKey: string; expires: number; signature: string }>('/api/bybit/ws-auth', {
+      const { apiKey, expires, signature } = await useApiFetch<{ apiKey: string; expires: number; signature: string }>('/api/exchange/ws-auth', {
         headers: { Authorization: `Bearer ${auth.token}` },
       })
       if (!auth.token) return false
@@ -232,7 +301,7 @@ const createBybitWS = () => {
         return false
       }
 
-      console.error('[WS] Auth failed', e)
+      console.error('[WS:bybit] Auth failed', e)
       return false
     }
   }
@@ -253,11 +322,12 @@ const createBybitWS = () => {
   }, { immediate: true })
 
   return {
+    exchangeId: 'bybit',
+    exchangeName: options.exchangeName,
     publicStatus,
     privateStatus,
     balanceUpdates,
     orderUpdates,
+    ensureConnected,
   }
 }
-
-export const useBybitWS = createSharedComposable(createBybitWS)

@@ -393,7 +393,7 @@
               <div class="deal-left">
                 <div class="deal-meta-row">
                   <span class="deal-time">{{ formatDealTime(deal.timestamp) }}</span>
-                  <span v-if="deal.matchSource === 'link'" class="deal-link-tag" title="Точная связка по orderLinkId на Bybit">BYBIT</span>
+                  <span v-if="deal.matchSource === 'link'" class="deal-link-tag" title="Точная связка по orderLinkId биржи">LINK</span>
                 </div>
                 <span class="deal-prices">
                   {{ formatPrice(deal.avgEntryPrice) }} → {{ formatPrice(deal.sellPrice) }}
@@ -500,7 +500,7 @@ const exportDealsCsv = () => {
   const link = document.createElement('a')
   const safePair = props.activePair.replace('/', '')
   link.href = url
-  link.download = `bybit-${safePair}-${props.dayFilter}-${props.matchingMethod}.csv`
+  link.download = `trades-${safePair}-${props.dayFilter}-${props.matchingMethod}.csv`
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)

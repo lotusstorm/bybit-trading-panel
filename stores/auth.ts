@@ -4,8 +4,23 @@ import { ref } from 'vue'
 export const useAuthStore = defineStore('auth', () => {
     const token = ref<string | null>(null)
 
+    const readStoredToken = (): string | null => {
+        try {
+            return localStorage.getItem('auth_token')
+        } catch {
+            return null
+        }
+    }
+
     if (import.meta.client) {
-        token.value = localStorage.getItem('auth_token')
+        token.value = readStoredToken()
+        window.addEventListener('storage', (event) => {
+            if (event.key === 'auth_token') {
+                token.value = event.newValue
+            } else if (event.key === null) {
+                token.value = null
+            }
+        })
     }
 
     const setToken = (newToken: string) => {
@@ -22,7 +37,15 @@ export const useAuthStore = defineStore('auth', () => {
         }
     }
 
+    const syncFromStorage = () => {
+        if (!import.meta.client) return
+        const nextToken = readStoredToken()
+        if (token.value !== nextToken) {
+            token.value = nextToken
+        }
+    }
+
     const isAuthenticated = computed(() => !!token.value)
 
-    return { token, setToken, logout, isAuthenticated }
+    return { token, setToken, logout, syncFromStorage, isAuthenticated }
 })

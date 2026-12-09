@@ -41,17 +41,22 @@ export default defineNuxtConfig({
   },
 
   runtimeConfig: {
+    // Active exchange adapter id ('bybit', or any registered adapter such as 'binance', 'coinbase')
+    exchangeProvider: (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
     // Private keys (server-only)
     bybitApiKey: process.env.BYBIT_API_KEY,
     bybitApiSecret: process.env.BYBIT_API_SECRET,
-    bybitTestnet: process.env.BYBIT_TESTNET === 'true',
+    bybitTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true',
     jwtSecret: process.env.JWT_SECRET,
     masterPassword: process.env.MASTER_PASSWORD,
     corsOrigins: process.env.CORS_ORIGINS || '',
     // Public keys (client & server)
     public: {
       apiBase: process.env.API_BASE || '',
-      bybitTestnet: process.env.BYBIT_TESTNET === 'true'
+      exchange: (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
+      exchangeName: process.env.EXCHANGE_NAME || '',
+      exchangeTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true',
+      bybitTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true'
     }
   },
 

@@ -1,5 +1,4 @@
-import { useBybitClient } from '~/server/utils/bybit'
-import { invalidateTradeHistoryCache } from '~/server/utils/bybitExecutions'
+import { useServerExchange, type IExchangeTickerStream, type IServerExchange } from '~/server/exchanges'
 import {
   flushServerTriggersStore,
   getActiveServerTrigger,
@@ -8,23 +7,23 @@ import {
   saveServerTrigger,
 } from '~/server/utils/autoTriggerStore'
 import { getErrorMessage } from '~/server/utils/error'
-import { getSpotInstrumentRules, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
+import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
+import { invalidateTradeHistoryCache } from '~/server/utils/tradeHistoryStore'
 import {
   evaluateTriggerRule,
+  isBuyTriggerRule,
+  isQuoteBuyTrigger,
   isTransientExecutionError,
   type ServerAutoTriggerRule,
 } from '~/utils/autoTriggerMath'
 import { encodeBlockOrderLinkId } from '~/utils/tradeMatchingEngine'
 
-const MAINNET_WS_URL = 'wss://stream.bybit.com/v5/public/spot'
-const TESTNET_WS_URL = 'wss://stream-testnet.bybit.com/v5/public/spot'
-
-const WS_HEARTBEAT_MS = 15_000
-const WS_STALE_TIMEOUT_MS = 22_000
-const WS_RECONNECT_BASE_MS = 1_000
-const WS_RECONNECT_MAX_MS = 15_000
+const WS_STALE_TIMEOUT_MS = 30_000
+const WS_STALE_CHECK_MS = 10_000
+const WS_RECONNECT_BASE_MS = 1_500
+const WS_RECONNECT_MAX_MS = 30_000
 const REST_FALLBACK_DISCONNECTED_MS = 2_000
-const REST_SAFETY_CHECK_CONNECTED_MS = 20_000
+const REST_SAFETY_CHECK_CONNECTED_MS = 30_000
 const RULES_PREWARM_INTERVAL_MS = 8 * 60_000
 const HIGH_WATER_PERSIST_DEBOUNCE_MS = 1_500
 const EXECUTION_RETRY_DELAYS_MS = [250, 600, 1_200] as const
@@ -33,19 +32,28 @@ const executingIds = new Set<string>()
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-const executeTriggeredSell = async (
-  client: ReturnType<typeof useBybitClient>,
+const buildBuyTriggerOrderLinkId = (ruleId: string) => {
+  const safe = ruleId.replace(/[^A-Za-z0-9_-]/g, '').slice(-28)
+  return `tbuy_${safe || Date.now().toString(36)}`
+}
+
+const executeTriggeredOrder = async (
+  exchange: IServerExchange,
   rule: ServerAutoTriggerRule,
   livePrice: number
 ) => {
   if (executingIds.has(rule.id)) return
   executingIds.add(rule.id)
 
+  const isBuy = isBuyTriggerRule(rule)
+
   try {
-    let lastErrorMessage = 'Failed to execute trigger sell'
+    let lastErrorMessage = isBuy ? 'Failed to execute trailing buy' : 'Failed to execute trigger sell'
     const maxAttempts = EXECUTION_RETRY_DELAYS_MS.length + 1
-    // Reuse the same orderLinkId across transient retries so Bybit deduplicates if attempt 1 succeeded before a timeout
-    const idempotentOrderLinkId = encodeBlockOrderLinkId(rule.sourceOrderIds)
+    // Reuse the same orderLinkId across transient retries so the exchange deduplicates if attempt 1 succeeded before a timeout
+    const idempotentOrderLinkId = isBuy
+      ? buildBuyTriggerOrderLinkId(rule.id)
+      : encodeBlockOrderLinkId(rule.sourceOrderIds)
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       // Guard against cancellation or modification before each attempt
@@ -53,53 +61,53 @@ const executeTriggeredSell = async (
       if (!latestRule || latestRule.updatedAt !== rule.updatedAt) return
 
       try {
-        const rules = await getSpotInstrumentRules(client, latestRule.symbol)
-        const normalized = normalizeSpotMarketOrder(
-          {
-            symbol: latestRule.symbol,
-            side: 'Sell',
-            orderType: 'Market',
-            qty: latestRule.qty,
-            price: livePrice,
-          },
-          rules
-        )
+        const rules = await getSpotInstrumentRules(exchange, latestRule.symbol)
+        const isQuoteBuy = isQuoteBuyTrigger(latestRule)
+        const normalized = isQuoteBuy
+          ? normalizeSpotMarketBuyQuote(
+              { symbol: latestRule.symbol, quoteAmount: latestRule.quoteAmount ?? 0 },
+              rules
+            )
+          : normalizeSpotMarketOrder(
+              {
+                symbol: latestRule.symbol,
+                side: isBuy ? 'Buy' : 'Sell',
+                orderType: 'Market',
+                qty: latestRule.qty,
+                price: livePrice,
+              },
+              rules
+            )
 
         // Re-verify right before hitting exchange
         const preSubmitRule = getActiveServerTrigger(rule.id)
         if (!preSubmitRule || preSubmitRule.updatedAt !== rule.updatedAt) return
 
-        const response = await client.submitOrder({
-          category: 'spot',
+        const { orderId } = await exchange.createMarketOrder({
           symbol: normalized.symbol,
-          side: 'Sell',
-          orderType: 'Market',
+          side: isBuy ? 'Buy' : 'Sell',
           qty: normalized.qty,
-          marketUnit: 'baseCoin',
+          marketUnit: isQuoteBuy ? 'quoteCoin' : 'baseCoin',
           orderLinkId: idempotentOrderLinkId,
         })
 
-        if (response.retCode !== 0) {
-          throw new Error(`${response.retCode}: ${response.retMsg || 'Bybit rejected market sell'}`)
-        }
-
-        invalidateTradeHistoryCache(preSubmitRule.symbol)
+        invalidateTradeHistoryCache(preSubmitRule.symbol, exchange.id)
 
         saveServerTrigger({
           ...preSubmitRule,
           status: 'triggered',
           triggeredPrice: livePrice,
           triggeredAt: Date.now(),
-          orderId: response.result.orderId,
+          orderId,
           updatedAt: Date.now(),
         })
 
         console.info(
-          `[auto-trigger] Executed ${preSubmitRule.mode} sell for ${preSubmitRule.pair}: ${normalized.qty} @ ${livePrice}${attempt > 1 ? ` (attempt ${attempt})` : ''}`
+          `[auto-trigger] Executed ${preSubmitRule.mode} ${isBuy ? 'buy' : 'sell'} on ${exchange.displayName} for ${preSubmitRule.pair}: ${isQuoteBuy ? `$${normalized.qty}` : normalized.qty} @ ${livePrice}${attempt > 1 ? ` (attempt ${attempt})` : ''}`
         )
         return
       } catch (error) {
-        lastErrorMessage = getErrorMessage(error, 'Failed to execute trigger sell')
+        lastErrorMessage = getErrorMessage(error, isBuy ? 'Failed to execute trailing buy' : 'Failed to execute trigger sell')
         const canRetry = attempt < maxAttempts && isTransientExecutionError(lastErrorMessage)
         if (!canRetry) break
 
@@ -133,18 +141,25 @@ export default defineNitroPlugin((nitroApp) => {
   if (import.meta.prerender) return
 
   let closed = false
-  let ws: WebSocket | null = null
-  let wsConnecting = false
-  let lastWsMessageAt = 0
+  let stream: IExchangeTickerStream | null = null
+  let streamConnecting = false
+  let lastFrameAt = 0
   let reconnectAttempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
-  let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+  let staleCheckTimer: ReturnType<typeof setInterval> | undefined
   let fallbackTimer: ReturnType<typeof setInterval> | undefined
   let restPolling = false
   let lastRestFallbackAt = 0
 
-  const subscribedSymbols = new Set<string>()
   const prewarmedAtBySymbol = new Map<string, number>()
+
+  const getExchange = (): IServerExchange | null => {
+    try {
+      return useServerExchange()
+    } catch {
+      return null
+    }
+  }
 
   const getActiveSymbols = (): Set<string> => {
     const active = listActiveServerTriggers()
@@ -155,31 +170,25 @@ export default defineNitroPlugin((nitroApp) => {
     return symbols
   }
 
-  const hasApiKeys = () => {
-    const config = useRuntimeConfig()
-    return Boolean(config.bybitApiKey && config.bybitApiSecret)
-  }
-
-  const prewarmSymbols = (symbols: Iterable<string>) => {
-    if (!hasApiKeys()) return
+  const prewarmSymbols = (exchange: IServerExchange, symbols: Iterable<string>) => {
+    if (!exchange.isConfigured()) return
     const now = Date.now()
-    let client: ReturnType<typeof useBybitClient> | null = null
     for (const symbol of symbols) {
       const lastWarm = prewarmedAtBySymbol.get(symbol) ?? 0
       if (now - lastWarm < RULES_PREWARM_INTERVAL_MS) continue
       prewarmedAtBySymbol.set(symbol, now)
-      if (!client) client = useBybitClient()
-      void getSpotInstrumentRules(client, symbol).catch(() => {
+      void getSpotInstrumentRules(exchange, symbol).catch(() => {
         prewarmedAtBySymbol.delete(symbol)
       })
     }
   }
 
   const processSymbolPrice = (symbol: string, livePrice: number) => {
-    if (closed || !Number.isFinite(livePrice) || livePrice <= 0 || !hasApiKeys()) return
-    const activeRules = listActiveServerTriggers()
-    let client: ReturnType<typeof useBybitClient> | null = null
+    if (closed || !Number.isFinite(livePrice) || livePrice <= 0) return
+    const exchange = getExchange()
+    if (!exchange || !exchange.isConfigured()) return
 
+    const activeRules = listActiveServerTriggers()
     for (const rule of activeRules) {
       if (rule.symbol.toUpperCase() !== symbol) continue
       if (executingIds.has(rule.id)) continue
@@ -190,20 +199,23 @@ export default defineNitroPlugin((nitroApp) => {
       const evaluation = evaluateTriggerRule(freshRule, livePrice)
       if (evaluation.changed) {
         const justArmed = !freshRule.armed && evaluation.rule.armed
-        // Persist immediately on armed state transition; debounce rapid highWater ratchets
+        // Persist immediately on armed state transition; debounce rapid highWater/lowWater ratchets
         saveServerTrigger(evaluation.rule, {
           deferPersistMs: justArmed ? 0 : HIGH_WATER_PERSIST_DEBOUNCE_MS,
         })
         if (justArmed) {
+          const isBuy = isBuyTriggerRule(freshRule)
+          const sizeText = isQuoteBuyTrigger(freshRule)
+            ? `$${freshRule.quoteAmount}`
+            : String(freshRule.qty)
           console.info(
-            `[auto-trigger] Armed trailing for ${freshRule.pair} (${freshRule.qty}) @ ${livePrice}, stop=${evaluation.rule.trailStopPrice.toFixed(6)}`
+            `[auto-trigger] Armed ${isBuy ? 'trailing buy' : 'trailing sell'} for ${freshRule.pair} (${sizeText}) @ ${livePrice}, stop=${evaluation.rule.trailStopPrice.toFixed(6)}`
           )
         }
       }
 
       if (evaluation.shouldExecute) {
-        if (!client) client = useBybitClient()
-        void executeTriggeredSell(client, evaluation.rule, livePrice)
+        void executeTriggeredOrder(exchange, evaluation.rule, livePrice)
       }
     }
   }
@@ -215,95 +227,21 @@ export default defineNitroPlugin((nitroApp) => {
     }
   }
 
-  const stopHeartbeat = () => {
-    if (heartbeatTimer) {
-      clearInterval(heartbeatTimer)
-      heartbeatTimer = undefined
+  const stopStaleCheck = () => {
+    if (staleCheckTimer) {
+      clearInterval(staleCheckTimer)
+      staleCheckTimer = undefined
     }
   }
 
-  const teardownWs = () => {
+  const teardownStream = () => {
     clearReconnectTimer()
-    stopHeartbeat()
-    wsConnecting = false
-    subscribedSymbols.clear()
-    if (ws) {
-      const sock = ws
-      ws = null
-      try {
-        sock.onopen = null
-        sock.onmessage = null
-        sock.onerror = null
-        sock.onclose = null
-        sock.close()
-      } catch {
-        // Ignore close errors
-      }
-    }
-  }
-
-  const sendWsJson = (payload: Record<string, unknown>) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false
-    try {
-      ws.send(JSON.stringify(payload))
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  const syncWsSubscriptions = () => {
-    if (closed) return
-    const desired = getActiveSymbols()
-    for (const sym of prewarmedAtBySymbol.keys()) {
-      if (!desired.has(sym)) prewarmedAtBySymbol.delete(sym)
-    }
-    if (desired.size === 0 || !hasApiKeys()) {
-      teardownWs()
-      return
-    }
-
-    prewarmSymbols(desired)
-
-    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-      if (!wsConnecting && !reconnectTimer) {
-        connectWs()
-      }
-      return
-    }
-
-    if (ws.readyState !== WebSocket.OPEN) return
-
-    const toSubscribeSyms: string[] = []
-    for (const sym of desired) {
-      if (!subscribedSymbols.has(sym)) {
-        toSubscribeSyms.push(sym)
-      }
-    }
-
-    const toUnsubscribeSyms: string[] = []
-    for (const sym of [...subscribedSymbols]) {
-      if (!desired.has(sym)) {
-        toUnsubscribeSyms.push(sym)
-      }
-    }
-
-    if (toSubscribeSyms.length > 0) {
-      if (sendWsJson({ op: 'subscribe', args: toSubscribeSyms.map(s => `tickers.${s}`) })) {
-        for (const sym of toSubscribeSyms) subscribedSymbols.add(sym)
-      } else {
-        teardownWs()
-        scheduleReconnect()
-        return
-      }
-    }
-    if (toUnsubscribeSyms.length > 0) {
-      if (sendWsJson({ op: 'unsubscribe', args: toUnsubscribeSyms.map(s => `tickers.${s}`) })) {
-        for (const sym of toUnsubscribeSyms) subscribedSymbols.delete(sym)
-      } else {
-        teardownWs()
-        scheduleReconnect()
-      }
+    stopStaleCheck()
+    streamConnecting = false
+    if (stream) {
+      const activeStream = stream
+      stream = null
+      activeStream.close()
     }
   }
 
@@ -314,113 +252,122 @@ export default defineNitroPlugin((nitroApp) => {
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined
       if (!closed && getActiveSymbols().size > 0) {
-        connectWs()
+        connectStream()
       }
     }, delay)
     reconnectTimer.unref?.()
   }
 
-  const connectWs = () => {
-    if (closed || wsConnecting || typeof WebSocket === 'undefined') return
-    if (getActiveSymbols().size === 0 || !hasApiKeys()) return
+  const connectStream = () => {
+    if (closed || streamConnecting) return
+    const desired = getActiveSymbols()
+    const exchange = getExchange()
+    if (desired.size === 0 || !exchange || !exchange.isConfigured()) return
 
     clearReconnectTimer()
-    wsConnecting = true
-    const config = useRuntimeConfig()
-    const wsUrl = config.bybitTestnet ? TESTNET_WS_URL : MAINNET_WS_URL
+    streamConnecting = true
 
     try {
-      const sock = new WebSocket(wsUrl)
-      ws = sock
+      const nextStream = exchange.openPublicTickerStream({
+        onOpen: () => {
+          if (stream !== nextStream || closed) return
+          streamConnecting = false
+          reconnectAttempt = 0
+          lastFrameAt = Date.now()
+          const currentDesired = getActiveSymbols()
+          nextStream.setSymbols(currentDesired)
 
-      sock.onopen = () => {
-        if (ws !== sock || closed) return
-        wsConnecting = false
-        reconnectAttempt = 0
-        lastWsMessageAt = Date.now()
-        subscribedSymbols.clear()
-        syncWsSubscriptions()
+          stopStaleCheck()
+          staleCheckTimer = setInterval(() => {
+            if (closed || stream !== nextStream) return
+            if (Date.now() - lastFrameAt > WS_STALE_TIMEOUT_MS) {
+              console.warn(`[auto-trigger] ${exchange.displayName} ticker stream stale (>30s without frames), reconnecting...`)
+              teardownStream()
+              scheduleReconnect()
+            }
+          }, WS_STALE_CHECK_MS)
+          staleCheckTimer.unref?.()
 
-        stopHeartbeat()
-        heartbeatTimer = setInterval(() => {
-          if (closed || ws !== sock) return
-          if (Date.now() - lastWsMessageAt > WS_STALE_TIMEOUT_MS) {
-            console.warn('[auto-trigger] Public WS stale (>30s without frames), reconnecting...')
-            teardownWs()
-            scheduleReconnect()
-            return
+          console.info(`[auto-trigger] Real-time ${exchange.displayName} Spot stream connected (${[...currentDesired].join(', ') || 'idle'})`)
+        },
+        onFrame: () => {
+          if (stream === nextStream && !closed) {
+            lastFrameAt = Date.now()
           }
-          sendWsJson({ op: 'ping' })
-        }, WS_HEARTBEAT_MS)
-        heartbeatTimer.unref?.()
-
-        console.info(`[auto-trigger] Real-time Bybit Spot WS connected (${[...subscribedSymbols].join(', ') || 'idle'})`)
-      }
-
-      sock.onmessage = (event) => {
-        if (ws !== sock || closed) return
-        lastWsMessageAt = Date.now()
-        if (typeof event.data !== 'string' || !event.data) return
-        try {
-          const msg = JSON.parse(event.data) as {
-            topic?: string
-            data?: { symbol?: string; lastPrice?: string }
-          }
-          if (!msg.topic?.startsWith('tickers.') || !msg.data?.lastPrice) return
-          const symbol = (msg.data.symbol || msg.topic.slice('tickers.'.length)).toUpperCase()
-          const livePrice = Number(msg.data.lastPrice)
-          if (Number.isFinite(livePrice) && livePrice > 0) {
+        },
+        onTick: (symbol, livePrice) => {
+          if (stream === nextStream && !closed) {
+            lastFrameAt = Date.now()
             processSymbolPrice(symbol, livePrice)
           }
-        } catch {
-          // Ignore malformed WS frames
-        }
-      }
+        },
+        onClose: () => {
+          if (stream !== nextStream) return
+          stream = null
+          streamConnecting = false
+          stopStaleCheck()
+          if (!closed && getActiveSymbols().size > 0) {
+            scheduleReconnect()
+          }
+        },
+      })
 
-      sock.onerror = () => {
-        // Close event will handle cleanup + exponential backoff reconnect
-      }
-
-      sock.onclose = () => {
-        if (ws !== sock) return
-        ws = null
-        wsConnecting = false
-        stopHeartbeat()
-        subscribedSymbols.clear()
-        if (!closed && getActiveSymbols().size > 0) {
-          scheduleReconnect()
-        }
-      }
+      stream = nextStream
+      nextStream.setSymbols(desired)
     } catch (error) {
-      wsConnecting = false
-      ws = null
-      console.error('[auto-trigger] Failed to open Bybit WS:', getErrorMessage(error, 'WS error'))
+      streamConnecting = false
+      stream = null
+      console.error(`[auto-trigger] Failed to open ${exchange.displayName} stream:`, getErrorMessage(error, 'Stream error'))
       scheduleReconnect()
     }
   }
 
-  const isWsHealthy = (desired: Set<string>) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false
-    if (Date.now() - lastWsMessageAt > WS_STALE_TIMEOUT_MS) return false
-    for (const sym of desired) {
-      if (!subscribedSymbols.has(sym)) return false
-    }
-    return true
-  }
-
-  const pollRestFallbackOnce = async () => {
-    if (closed || restPolling || !hasApiKeys()) return
+  const syncSubscriptions = () => {
+    if (closed) return
     const desired = getActiveSymbols()
-    if (desired.size === 0) {
-      teardownWs()
+    for (const sym of prewarmedAtBySymbol.keys()) {
+      if (!desired.has(sym)) prewarmedAtBySymbol.delete(sym)
+    }
+    const exchange = getExchange()
+    if (desired.size === 0 || !exchange || !exchange.isConfigured()) {
+      teardownStream()
       return
     }
 
-    syncWsSubscriptions()
-    prewarmSymbols(desired)
+    prewarmSymbols(exchange, desired)
+
+    if (!stream) {
+      if (!streamConnecting && !reconnectTimer) {
+        connectStream()
+      }
+      return
+    }
+
+    stream.setSymbols(desired)
+  }
+
+  const isStreamHealthy = (desired: Set<string>) => {
+    if (!stream || !stream.isOpen()) return false
+    if (Date.now() - lastFrameAt > WS_STALE_TIMEOUT_MS) return false
+    return stream.isSubscribed(desired)
+  }
+
+  const pollRestFallbackOnce = async () => {
+    if (closed || restPolling) return
+    const exchange = getExchange()
+    if (!exchange || !exchange.isConfigured()) return
+
+    const desired = getActiveSymbols()
+    if (desired.size === 0) {
+      teardownStream()
+      return
+    }
+
+    syncSubscriptions()
+    prewarmSymbols(exchange, desired)
 
     const now = Date.now()
-    const minInterval = isWsHealthy(desired)
+    const minInterval = isStreamHealthy(desired)
       ? REST_SAFETY_CHECK_CONNECTED_MS
       : REST_FALLBACK_DISCONNECTED_MS
     if (now - lastRestFallbackAt < minInterval) return
@@ -428,25 +375,11 @@ export default defineNitroPlugin((nitroApp) => {
     restPolling = true
     lastRestFallbackAt = now
     try {
-      const client = useBybitClient()
-      if (desired.size === 1) {
-        const [onlySymbol] = desired
-        if (onlySymbol) {
-          const tickerRes = await client.getTickers({ category: 'spot', symbol: onlySymbol })
-          const livePrice = Number(tickerRes.result?.list?.[0]?.lastPrice)
-          if (Number.isFinite(livePrice) && livePrice > 0) {
-            processSymbolPrice(onlySymbol, livePrice)
-          }
-        }
-      } else {
-        const tickerRes = await client.getTickers({ category: 'spot' })
-        for (const item of tickerRes.result?.list ?? []) {
-          const sym = item.symbol?.toUpperCase()
-          if (!sym || !desired.has(sym)) continue
-          const livePrice = Number(item.lastPrice)
-          if (Number.isFinite(livePrice) && livePrice > 0) {
-            processSymbolPrice(sym, livePrice)
-          }
+      const tickers = await exchange.fetchSpotTickers([...desired])
+      for (const sym of desired) {
+        const livePrice = tickers[sym]?.price ?? 0
+        if (Number.isFinite(livePrice) && livePrice > 0) {
+          processSymbolPrice(sym, livePrice)
         }
       }
     } catch (err) {
@@ -457,11 +390,11 @@ export default defineNitroPlugin((nitroApp) => {
   }
 
   const unsubscribeMutations = onServerTriggersMutated(() => {
-    syncWsSubscriptions()
+    syncSubscriptions()
   })
 
   // Start immediately if persisted active triggers already exist on disk
-  syncWsSubscriptions()
+  syncSubscriptions()
 
   fallbackTimer = setInterval(() => {
     void pollRestFallbackOnce()
@@ -475,7 +408,7 @@ export default defineNitroPlugin((nitroApp) => {
       clearInterval(fallbackTimer)
       fallbackTimer = undefined
     }
-    teardownWs()
+    teardownStream()
     flushServerTriggersStore()
   })
 })

@@ -18,7 +18,7 @@
           type="button"
           class="batch-mode-btn"
           :class="{ 'is-active is-limit': batchTpMode === 'limit' }"
-          title="Лимитные Sell ордера на Bybit"
+          title="Лимитные Sell ордера на бирже"
           @click="batchTpMode = 'limit'">
           Лим
         </button>

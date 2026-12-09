@@ -1,10 +1,28 @@
+import { useServerExchange } from '~/server/exchanges'
+import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
-import { upsertServerTrigger } from '~/server/utils/autoTriggerStore'
+import { getServerTriggerById, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
-import type { ServerTriggerMode } from '~/utils/autoTriggerMath'
+import { getTriggerEditConflict, type ServerTriggerMode } from '~/utils/autoTriggerMath'
 
 const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
 const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
+
+const assertEditableTrigger = (triggerId: string, exchangeId: string) => {
+  if (!triggerId) return
+  const conflict = getTriggerEditConflict(getServerTriggerById(triggerId, exchangeId))
+  if (conflict) {
+    throw createError({ statusCode: 409, statusMessage: conflict })
+  }
+}
+
+const readBoundedRange = (val: unknown, name: string, min: number, max: number) => {
+  const num = Number(val)
+  if (!Number.isFinite(num) || num < min || num > max) {
+    throw createError({ statusCode: 400, statusMessage: `${name} must be between ${min} and ${max}` })
+  }
+  return num
+}
 
 const readBoundedPositive = (val: unknown, name: string, max: number) => {
   const num = Number(val)
@@ -17,23 +35,103 @@ const readBoundedPositive = (val: unknown, name: string, max: number) => {
 export default defineEventHandler(async (event) => {
   checkAuth(event)
   const body = await readBody<Record<string, unknown>>(event)
+  const exchange = useServerExchange()
 
-  const pair = readValidatedPair(body?.pair)
+  const pair = readValidatedPair(body?.pair, exchange.id)
   const rawId = typeof body?.id === 'string' ? body.id.trim() : ''
   if (rawId && !TRIGGER_ID_RE.test(rawId)) {
     throw createError({ statusCode: 400, statusMessage: 'Invalid trigger id' })
   }
-  const blockId = typeof body?.blockId === 'string' ? body.blockId.trim() : ''
-  const mode = body?.mode === 'trailing' ? 'trailing' : body?.mode === 'auto' ? 'auto' : null
+  assertEditableTrigger(rawId, exchange.id)
+  const rawBlockId = typeof body?.blockId === 'string' ? body.blockId.trim() : ''
+  const mode: ServerTriggerMode | null = body?.mode === 'trailing'
+    ? 'trailing'
+    : body?.mode === 'auto'
+      ? 'auto'
+      : body?.mode === 'trailing_buy'
+        ? 'trailing_buy'
+        : null
 
-  if (!BLOCK_ID_RE.test(blockId) || !mode) {
-    throw createError({ statusCode: 400, statusMessage: 'Valid blockId and mode (auto|trailing) are required' })
+  if (!mode) {
+    throw createError({ statusCode: 400, statusMessage: 'Valid mode (auto|trailing|trailing_buy) is required' })
+  }
+
+  if (mode === 'trailing_buy') {
+    const blockId = rawBlockId || 'buy_trailing'
+    if (!BLOCK_ID_RE.test(blockId)) {
+      throw createError({ statusCode: 400, statusMessage: 'Invalid blockId' })
+    }
+    const targetPrice = readBoundedPositive(body.targetPrice ?? body.entryPrice, 'targetPrice', 1e9)
+    const trailPct = readBoundedRange(body.trailPct ?? 1.5, 'trailPct', 0.2, 30)
+    const rawQty = Number(body.qty)
+    const rawQuoteAmount = Number(body.quoteAmount)
+    const hasQty = Number.isFinite(rawQty) && rawQty > 0
+    const hasQuote = Number.isFinite(rawQuoteAmount) && rawQuoteAmount > 0
+    if (hasQty && hasQuote) {
+      throw createError({ statusCode: 400, statusMessage: 'Provide either qty or quoteAmount, not both' })
+    }
+
+    const symbol = pair.replace('/', '')
+    let normalizedQty = 0
+    let normalizedQuoteAmount: number | undefined
+
+    if (hasQty) {
+      normalizedQty = readBoundedPositive(body.qty, 'qty', 1e12)
+    } else {
+      normalizedQuoteAmount = readBoundedPositive(body.quoteAmount, 'quoteAmount', 1e9)
+    }
+
+    try {
+      const rules = await getSpotInstrumentRules(exchange, symbol)
+      if (hasQty) {
+        const normalized = normalizeSpotMarketOrder(
+          { symbol, side: 'Buy', orderType: 'Market', qty: normalizedQty, price: targetPrice },
+          rules
+        )
+        normalizedQty = Number(normalized.qty)
+      } else {
+        const normalized = normalizeSpotMarketBuyQuote(
+          { symbol, quoteAmount: normalizedQuoteAmount! },
+          rules
+        )
+        normalizedQuoteAmount = Number(normalized.qty)
+      }
+    } catch (error) {
+      // Re-throw explicit 400 validation errors (e.g., below Bybit minOrderAmt $5); ignore transient public fetch errors
+      if ((error as { statusCode?: number })?.statusCode === 400) {
+        throw error
+      }
+    }
+
+    // Re-check after async rules fetch in case the trigger armed or executed while awaiting exchange rules
+    assertEditableTrigger(rawId, exchange.id)
+
+    const rule = upsertServerTrigger({
+      id: rawId || undefined,
+      exchangeId: exchange.id,
+      pair,
+      blockId,
+      sourceOrderIds: [],
+      mode,
+      entryPrice: targetPrice,
+      targetPrice,
+      qty: normalizedQty,
+      quoteAmount: normalizedQuoteAmount,
+      profitPct: 0,
+      trailPct,
+    })
+
+    return { success: true, rule }
+  }
+
+  if (!BLOCK_ID_RE.test(rawBlockId)) {
+    throw createError({ statusCode: 400, statusMessage: 'Valid blockId is required' })
   }
 
   const entryPrice = readBoundedPositive(body.entryPrice, 'entryPrice', 1e9)
   const qty = readBoundedPositive(body.qty, 'qty', 1e12)
   const profitPct = readBoundedPositive(body.profitPct, 'profitPct', 1000)
-  const trailPct = mode === 'trailing' ? readBoundedPositive(body.trailPct ?? 1.5, 'trailPct', 50) : 0
+  const trailPct = mode === 'trailing' ? readBoundedRange(body.trailPct ?? 1.5, 'trailPct', 0.2, 30) : 0
   const sourceOrderIds = Array.isArray(body.sourceOrderIds)
     ? body.sourceOrderIds
         .filter((id): id is string => typeof id === 'string' && BLOCK_ID_RE.test(id))
@@ -42,10 +140,11 @@ export default defineEventHandler(async (event) => {
 
   const rule = upsertServerTrigger({
     id: rawId || undefined,
+    exchangeId: exchange.id,
     pair,
-    blockId,
+    blockId: rawBlockId,
     sourceOrderIds,
-    mode: mode as ServerTriggerMode,
+    mode,
     entryPrice,
     qty,
     profitPct,

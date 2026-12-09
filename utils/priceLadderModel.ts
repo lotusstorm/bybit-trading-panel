@@ -1,4 +1,4 @@
-import { OrderSide } from '~/utils/constants'
+import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
 import {
   decodeBlockOrderLinkId,
   MATCHING_QTY_EPSILON,
@@ -7,6 +7,23 @@ import {
 } from '~/utils/tradeMatchingEngine'
 
 export const LADDER_QTY_EPSILON = MATCHING_QTY_EPSILON
+const LADDER_DUST_USD_THRESHOLD = 0.05
+
+/**
+ * Treats sub-qtyStep (literally 0 sellable steps on Bybit) or sub-5-cent fee/rounding
+ * remainders after a full sell as closed dust so ghost "0 BTC" blocks never linger on the ladder.
+ */
+export const isDustOpenLot = (qty: number, entryPrice: number, qtyStep?: string): boolean => {
+  if (!Number.isFinite(qty) || qty <= LADDER_QTY_EPSILON) return true
+  const parsedStep = qtyStep ? Number(qtyStep) : 0
+  if (Number.isFinite(parsedStep) && parsedStep > 0 && qty < parsedStep * (1 - 1e-9)) {
+    return true
+  }
+  if (Number.isFinite(entryPrice) && entryPrice > 0 && qty * entryPrice < LADDER_DUST_USD_THRESHOLD) {
+    return true
+  }
+  return false
+}
 
 export type AutoSellMode = 'limit' | 'auto' | 'trailing'
 
@@ -445,6 +462,7 @@ export const buildPriceLadderBlocks = ({
   sellAttributions = [],
   matchingMethod = 'grid',
   prematchedOpenLots,
+  qtyStep,
 }: {
   trades: LadderTradeLike[]
   currentPrice: number
@@ -452,8 +470,10 @@ export const buildPriceLadderBlocks = ({
   sellAttributions?: LadderSellAttribution[]
   matchingMethod?: TradeMatchingMethod
   prematchedOpenLots?: LadderOpenLot[]
+  qtyStep?: string
 }): LadderBuyBlock[] => {
-  const openLots = prematchedOpenLots ?? getAttributedOpenBuyLots(trades, sellAttributions, matchingMethod)
+  const rawOpenLots = prematchedOpenLots ?? getAttributedOpenBuyLots(trades, sellAttributions, matchingMethod)
+  const openLots = rawOpenLots.filter(lot => !isDustOpenLot(lot.qty, lot.entryPrice, qtyStep))
   if (openLots.length === 0) return []
 
   const lotById = new Map(openLots.map(lot => [lot.sourceOrderId, lot]))
@@ -550,8 +570,104 @@ export interface PriceViewportAnchor {
   baseSpan: number
 }
 
+export interface SavedPriceViewport {
+  zoom: number
+  panOffsetRatio: number
+  baseCenter?: number
+  baseSpan?: number
+}
+
 export const LADDER_MIN_ZOOM = 0.15
 export const LADDER_MAX_ZOOM = 16
+export const LADDER_MAX_PAN_RATIO = 12
+
+const toStoredPrecision = (value: number) => Number(value.toPrecision(12))
+
+export const normalizeSavedPriceViewport = (raw: unknown): SavedPriceViewport | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const z = Number(record.zoom)
+  const p = Number(record.panOffsetRatio)
+  const hasZoom = record.zoom !== undefined && Number.isFinite(z)
+  const hasPan = record.panOffsetRatio !== undefined && Number.isFinite(p)
+  const baseCenter = Number(record.baseCenter)
+  const baseSpan = Number(record.baseSpan)
+  const hasAnchor = Number.isFinite(baseCenter) && baseCenter > 0 && Number.isFinite(baseSpan) && baseSpan > 0
+
+  if (!hasZoom && !hasPan && !hasAnchor) return null
+
+  const normalized: SavedPriceViewport = {
+    zoom: hasZoom
+      ? Number(Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, z)).toFixed(3))
+      : 1,
+    panOffsetRatio: hasPan
+      ? Number(Math.min(LADDER_MAX_PAN_RATIO, Math.max(-LADDER_MAX_PAN_RATIO, p)).toFixed(5))
+      : 0,
+  }
+
+  if (hasAnchor) {
+    normalized.baseCenter = toStoredPrecision(baseCenter)
+    normalized.baseSpan = toStoredPrecision(baseSpan)
+  }
+
+  return normalized
+}
+
+export const parseSavedViewportMap = (
+  rawJson: string | null | undefined,
+  exchangeId = 'bybit'
+): Record<string, SavedPriceViewport> => {
+  if (!rawJson) return {}
+  try {
+    const parsed = JSON.parse(rawJson)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, SavedPriceViewport> = {}
+    for (const [pair, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const normalized = normalizeSavedPriceViewport(value)
+      if (!normalized) continue
+      const canonical = normalizeLegacyPair(pair, exchangeId)
+      if (!(canonical in out) || canonical === pair) {
+        out[canonical] = normalized
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export const mergeSavedViewportEntry = (
+  rawJson: string | null | undefined,
+  pair: string,
+  entry: SavedPriceViewport,
+  exchangeId = 'bybit'
+): Record<string, SavedPriceViewport> => {
+  const map = parseSavedViewportMap(rawJson, exchangeId)
+  const canonical = normalizeLegacyPair(pair, exchangeId)
+  const normalized = normalizeSavedPriceViewport(entry)
+  if (!canonical || !normalized) return map
+  return {
+    ...map,
+    [canonical]: normalized,
+  }
+}
+
+const isApproxEqual = (a: number | undefined, b: number | undefined, relTol = 1e-9, absTol = 1e-12) => {
+  if (a === undefined && b === undefined) return true
+  if (a === undefined || b === undefined) return false
+  return Math.abs(a - b) <= Math.max(absTol, Math.max(Math.abs(a), Math.abs(b)) * relTol)
+}
+
+export const areSavedViewportsEqual = (a: SavedPriceViewport | null, b: SavedPriceViewport | null): boolean => {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    isApproxEqual(a.zoom, b.zoom, 1e-6, 1e-4)
+    && isApproxEqual(a.panOffsetRatio, b.panOffsetRatio, 1e-6, 1e-6)
+    && isApproxEqual(a.baseCenter, b.baseCenter, 1e-9, 1e-12)
+    && isApproxEqual(a.baseSpan, b.baseSpan, 1e-9, 1e-12)
+  )
+}
 
 export const createPriceViewportAnchor = ({
   currentPrice,
@@ -700,7 +816,8 @@ export const generateNicePriceTicks = (minPrice: number, maxPrice: number, targe
 
 /**
  * Prevents collapsed buy blocks at nearly identical prices from overlapping completely
- * while keeping every block anchored near its true price Y coordinate.
+ * while keeping every cluster symmetrically centered on its true price Y coordinates
+ * and strictly translation-invariant under vertical scrolling (no edge-clamping jumps).
  */
 export const computeBlockLayoutPositions = (
   blocks: Array<{ id: string; entryPrice: number }>,
@@ -717,29 +834,35 @@ export const computeBlockLayoutPositions = (
       const anchorY = (yPct / 100) * canvasHeightPx
       return { id: block.id, anchorY, displayY: anchorY }
     })
-    .sort((a, b) => a.anchorY - b.anchorY)
+    .sort((a, b) => a.anchorY - b.anchorY || a.id.localeCompare(b.id))
 
-  // Push overlapping items downward gently
-  for (let i = 1; i < items.length; i++) {
-    const prev = items[i - 1]!
-    const curr = items[i]!
-    if (curr.displayY - prev.displayY < minGapPx) {
-      curr.displayY = prev.displayY + minGapPx
+  // Pool Adjacent Violators (PAVA) minimizes sum((displayY - anchorY)^2) subject to displayY[i] - displayY[i-1] >= minGapPx
+  const clusters: Array<{ start: number; end: number; sumW: number; count: number }> = []
+  for (let i = 0; i < items.length; i++) {
+    clusters.push({
+      start: i,
+      end: i,
+      sumW: items[i]!.anchorY - i * minGapPx,
+      count: 1,
+    })
+    while (clusters.length >= 2) {
+      const prev = clusters[clusters.length - 2]!
+      const curr = clusters[clusters.length - 1]!
+      if (prev.sumW / prev.count > curr.sumW / curr.count) {
+        prev.end = curr.end
+        prev.sumW += curr.sumW
+        prev.count += curr.count
+        clusters.pop()
+      } else {
+        break
+      }
     }
   }
 
-  // Pull back up if bottom overflowed canvas while space exists above
-  const maxY = canvasHeightPx - 18
-  for (let i = items.length - 1; i >= 0; i--) {
-    const curr = items[i]!
-    if (curr.displayY > maxY) {
-      curr.displayY = maxY
-    }
-    if (i > 0) {
-      const prev = items[i - 1]!
-      if (curr.displayY - prev.displayY < minGapPx) {
-        prev.displayY = curr.displayY - minGapPx
-      }
+  for (const cluster of clusters) {
+    const meanW = cluster.sumW / cluster.count
+    for (let i = cluster.start; i <= cluster.end; i++) {
+      items[i]!.displayY = meanW + i * minGapPx
     }
   }
 
@@ -754,6 +877,73 @@ export const computeBlockLayoutPositions = (
       },
     ])
   )
+}
+
+export interface LadderGroupableTrigger {
+  mode: 'auto' | 'trailing' | 'trailing_buy'
+  armed?: boolean
+  targetPrice: number
+  trailStopPrice?: number
+}
+
+export interface LadderTriggerGroup<T extends LadderGroupableTrigger> {
+  key: string
+  mode: T['mode']
+  armed: boolean
+  price: number
+  rules: T[]
+}
+
+/**
+ * Merges armed trailing stops that converged to the same stop price (e.g. multiple
+ * trailing sells tracking the same market peak) so stacked stops are never hidden
+ * pixel-for-pixel behind one another. Unarmed draggable triggers always remain separate.
+ */
+export const groupCoincidentArmedTriggers = <T extends LadderGroupableTrigger>(
+  rules: T[],
+  getKey: (rule: T) => string,
+  priceToleranceRatio = 0.0005
+): Array<LadderTriggerGroup<T>> => {
+  const groups: Array<LadderTriggerGroup<T>> = []
+
+  const getEffectivePrice = (rule: T) => {
+    if ((rule.mode === 'trailing' || rule.mode === 'trailing_buy') && rule.armed && rule.trailStopPrice && rule.trailStopPrice > 0) {
+      return rule.trailStopPrice
+    }
+    return rule.targetPrice
+  }
+
+  for (const rule of rules) {
+    const price = getEffectivePrice(rule)
+    const isArmedTrailing = Boolean(
+      rule.armed
+      && (rule.mode === 'trailing' || rule.mode === 'trailing_buy')
+      && Number.isFinite(price)
+      && price > 0
+    )
+
+    if (isArmedTrailing) {
+      const match = groups.find(g => (
+        g.armed
+        && g.mode === rule.mode
+        && Math.abs(g.price - price) / Math.max(g.price, price, 1e-12) <= priceToleranceRatio
+      ))
+      if (match) {
+        match.rules.push(rule)
+        continue
+      }
+    }
+
+    groups.push({
+      key: isArmedTrailing ? `armed::${rule.mode}::${getKey(rule)}` : getKey(rule),
+      mode: rule.mode,
+      armed: isArmedTrailing,
+      price,
+      rules: [rule],
+    })
+  }
+
+  return groups
 }
 
 export interface OrderDisplayMeta {

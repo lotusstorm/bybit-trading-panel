@@ -59,16 +59,22 @@ const toPlainTrade = (trade: TradeData): TradeData => ({
   timestamp: trade.timestamp,
 })
 
-export const getCachedPairTradesSync = (pair: string): TradeData[] | null => {
-  const key = normalizeLegacyPair(pair)
+const toCacheKey = (pair: string, exchangeId = 'bybit') => {
+  const normalizedEx = exchangeId.trim().toLowerCase() || 'bybit'
+  const canonicalPair = normalizeLegacyPair(pair, normalizedEx)
+  return normalizedEx === 'bybit' ? canonicalPair : `${normalizedEx}:${canonicalPair}`
+}
+
+export const getCachedPairTradesSync = (pair: string, exchangeId = 'bybit'): TradeData[] | null => {
+  const key = toCacheKey(pair, exchangeId)
   const hit = memoryByPair.get(key)
   if (!hit) return null
   setMemoryCache(key, hit)
   return hit
 }
 
-export const loadCachedPairTrades = async (pair: string): Promise<TradeData[] | null> => {
-  const key = normalizeLegacyPair(pair)
+export const loadCachedPairTrades = async (pair: string, exchangeId = 'bybit'): Promise<TradeData[] | null> => {
+  const key = toCacheKey(pair, exchangeId)
   const mem = memoryByPair.get(key)
   if (mem) {
     setMemoryCache(key, mem)
@@ -98,8 +104,8 @@ export const loadCachedPairTrades = async (pair: string): Promise<TradeData[] | 
   })
 }
 
-export const saveCachedPairTrades = async (pair: string, trades: TradeData[]): Promise<void> => {
-  const key = normalizeLegacyPair(pair)
+export const saveCachedPairTrades = async (pair: string, trades: TradeData[], exchangeId = 'bybit'): Promise<void> => {
+  const key = toCacheKey(pair, exchangeId)
   const plainTrades = trades.map(toPlainTrade)
   setMemoryCache(key, plainTrades)
 

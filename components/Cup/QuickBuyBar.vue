@@ -17,6 +17,14 @@
             @click="orderMode = 'grid'">
             Сетка
           </button>
+          <button
+            type="button"
+            class="buy-mode-btn"
+            :class="{ 'is-active is-trail': orderMode === 'trailing_buy' }"
+            title="Серверная трейл-покупка 24/7: ловит дно и покупает на отскоке вверх"
+            @click="orderMode = 'trailing_buy'">
+            Трейл
+          </button>
         </div>
       </div>
 
@@ -59,7 +67,7 @@
     </template>
 
     <!-- Grid Buy Mode (Ladder of N Limit Buy Orders) -->
-    <template v-else>
+    <template v-else-if="orderMode === 'grid'">
       <div class="quick-buy-grid-fields">
         <label class="quick-field">
           <span>Старт ({{ quoteCoin }})</span>
@@ -78,6 +86,60 @@
           <input v-model="amountText" type="number" step="any" min="0">
         </label>
       </div>
+    </template>
+
+    <!-- Trailing Buy Mode (24/7 Server Dip-Catcher) -->
+    <template v-else>
+      <div class="quick-buy-trail-fields">
+        <label class="quick-field">
+          <span class="field-mode-row">
+            <span>Активация</span>
+            <button
+              v-if="currentPrice > 0"
+              type="button"
+              class="field-mode-switch"
+              title="Поставить текущую цену (ловить дно сразу)"
+              @click="snapActivationToMarket">
+              Сейчас
+            </button>
+          </span>
+          <input v-model="priceText" type="number" step="any" min="0" placeholder="Цена">
+        </label>
+
+        <label class="quick-field">
+          <span>Отскок +%</span>
+          <input v-model.number="trailBouncePct" type="number" step="0.5" min="0.2" max="30">
+        </label>
+
+        <label class="quick-field">
+          <span class="field-mode-row">
+            <span>{{ inputMode === 'usdt' ? quoteCoin : baseCoin }}</span>
+            <button type="button" class="field-mode-switch" @click="toggleInputMode">
+              ⇄ {{ inputMode === 'usdt' ? baseCoin : quoteCoin }}
+            </button>
+          </span>
+          <input
+            v-model="amountText"
+            type="number"
+            step="any"
+            min="0"
+            :placeholder="inputMode === 'usdt' ? quoteCoin : baseCoin">
+        </label>
+      </div>
+
+      <div class="quick-trail-presets">
+        <button
+          v-for="preset in [0.5, 1, 1.5, 2, 3]"
+          :key="preset"
+          type="button"
+          class="preset-chip"
+          :class="{ 'is-trail-active': Number(trailBouncePct) === preset }"
+          @click="trailBouncePct = preset">
+          +{{ preset }}%
+        </button>
+      </div>
+
+      <p v-if="trailingBuyHint" class="quick-trail-hint">{{ trailingBuyHint }}</p>
     </template>
 
     <div class="quick-buy-presets">
@@ -114,20 +176,27 @@
           <span class="sep">·</span>
           <span>${{ trimFixed(computedTotalUsdt, 2) }}</span>
         </template>
-        <template v-else>
+        <template v-else-if="orderMode === 'grid'">
           <span><strong>{{ gridLevels.length }}</strong> ордера по ~${{ trimFixed(gridPerOrderUsdt, 1) }}</span>
           <span class="sep">·</span>
           <span>{{ gridRangeLabel }}</span>
+        </template>
+        <template v-else>
+          <span v-if="inputMode === 'coin'"><strong>{{ formatQty(computedQty) }} {{ baseCoin }}</strong></span>
+          <span v-else>≈ <strong>{{ formatQty(computedQty) }} {{ baseCoin }}</strong></span>
+          <span class="sep">·</span>
+          <span>{{ inputMode === 'coin' ? `≈ $${trimFixed(computedTotalUsdt, 2)}` : `24/7 +${trimFixed(trailBouncePct, 1)}%` }}</span>
         </template>
       </div>
 
       <button
         type="button"
         class="quick-buy-submit"
+        :class="{ 'is-trail-submit': orderMode === 'trailing_buy' }"
         :disabled="busy || !canSubmit"
         @click="submitBuy">
         <LucideLoader2 v-if="busy" class="w-3.5 h-3.5 animate-spin" />
-        <span v-else>{{ orderMode === 'grid' ? `Сетка (${gridLevels.length})` : 'Поставить Buy' }}</span>
+        <span v-else>{{ orderMode === 'grid' ? `Сетка (${gridLevels.length})` : orderMode === 'trailing_buy' ? 'Трейл Buy' : 'Поставить Buy' }}</span>
       </button>
     </div>
   </div>
@@ -155,16 +224,18 @@ const emit = defineEmits<{
   close: []
   submit: [payload: { price: number; qty: number }]
   'submit-grid': [levels: GridBuyLevel[]]
+  'submit-trailing-buy': [payload: { activationPrice: number; trailPct: number; quoteAmount?: number; qty?: number }]
   'preview-levels': [levels: GridBuyLevel[]]
   'preview-be': [nextBePrice: number]
 }>()
 
-const orderMode = ref<'single' | 'grid'>('single')
+const orderMode = ref<'single' | 'grid' | 'trailing_buy'>('single')
 const inputMode = ref<'usdt' | 'coin'>('usdt')
 const priceText = ref('')
 const amountText = ref('25')
 const gridStepPct = ref(2)
 const gridLevelsCount = ref(3)
+const trailBouncePct = ref(1.5)
 
 const qtyDecimals = computed(() => getStepDecimals(props.instrumentRules?.qtyStep, 4))
 
@@ -185,23 +256,68 @@ const computedPrice = computed(() => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 })
 
+watch(orderMode, (next, prev) => {
+  // Grid mode always takes total USDT; convert coin qty to USDT when switching into Grid
+  if (prev !== 'grid' && next === 'grid' && inputMode.value === 'coin') {
+    const coinQty = Number(amountText.value)
+    const refPrice = prev === 'trailing_buy' && trailingEstimatedBuyPrice.value > 0
+      ? trailingEstimatedBuyPrice.value
+      : computedPrice.value
+    const usdt = Number.isFinite(coinQty) && coinQty > 0 && refPrice > 0
+      ? coinQty * refPrice
+      : 0
+    inputMode.value = 'usdt'
+    amountText.value = usdt > 0 ? trimFixed(usdt, 2) : ''
+  }
+})
+
+const trailingEstimatedBuyPrice = computed(() => {
+  if (computedPrice.value <= 0) return 0
+  const anchor = props.currentPrice > 0
+    ? Math.min(computedPrice.value, props.currentPrice)
+    : computedPrice.value
+  const bounce = Number(trailBouncePct.value)
+  const validBounce = Number.isFinite(bounce) && bounce > 0 ? bounce : 0
+  return anchor * (1 + validBounce / 100)
+})
+
+const effectiveUnitPrice = computed(() => {
+  return orderMode.value === 'trailing_buy' ? trailingEstimatedBuyPrice.value : computedPrice.value
+})
+
 const computedUsdtBudget = computed(() => {
   const amount = Number(amountText.value)
   if (!Number.isFinite(amount) || amount <= 0) return 0
   if (orderMode.value === 'grid' || inputMode.value === 'usdt') return amount
-  return amount * computedPrice.value
+  return amount * effectiveUnitPrice.value
 })
 
 const computedQty = computed(() => {
   const amount = Number(amountText.value)
-  if (!Number.isFinite(amount) || amount <= 0 || computedPrice.value <= 0) return 0
-  if (inputMode.value === 'coin' && orderMode.value === 'single') return amount
-  return amount / computedPrice.value
+  if (!Number.isFinite(amount) || amount <= 0 || effectiveUnitPrice.value <= 0) return 0
+  if (inputMode.value === 'coin' && orderMode.value !== 'grid') return amount
+  return amount / effectiveUnitPrice.value
 })
 
 const computedTotalUsdt = computed(() => {
-  return orderMode.value === 'grid' ? computedUsdtBudget.value : computedPrice.value * computedQty.value
+  return orderMode.value === 'grid' ? computedUsdtBudget.value : effectiveUnitPrice.value * computedQty.value
 })
+
+const trailingBuyHint = computed(() => {
+  if (orderMode.value !== 'trailing_buy' || computedPrice.value <= 0) return ''
+  const bounce = Number(trailBouncePct.value)
+  if (!Number.isFinite(bounce) || bounce <= 0) return ''
+  if (props.currentPrice > 0 && computedPrice.value >= props.currentPrice) {
+    return `Активируется сразу · купит по рынку на отскоке +${trimFixed(bounce, 1)}% от минимума`
+  }
+  return `Ждёт падения ≤ ${formatPrice(computedPrice.value)}, затем купит на отскоке +${trimFixed(bounce, 1)}% от дна`
+})
+
+const snapActivationToMarket = () => {
+  if (props.currentPrice > 0) {
+    priceText.value = formatAdaptivePrice(props.currentPrice, props.instrumentRules?.tickSize)
+  }
+}
 
 const gridLevels = computed<GridBuyLevel[]>(() => {
   if (orderMode.value !== 'grid') return []
@@ -225,10 +341,23 @@ const gridRangeLabel = computed(() => {
 })
 
 const blockingValidationWarning = computed(() => {
+  if (orderMode.value === 'trailing_buy') {
+    const bounce = Number(trailBouncePct.value)
+    if (!Number.isFinite(bounce) || bounce < 0.2 || bounce > 30) {
+      return 'Отскок должен быть от 0.2% до 30%'
+    }
+  }
+  const minQty = props.instrumentRules?.minOrderQty ?? 0
+  if (minQty > 0 && orderMode.value !== 'grid' && computedQty.value > 0 && computedQty.value < minQty) {
+    return `Мин. объём биржи: ${formatQty(minQty)} ${props.baseCoin}`
+  }
   const minAmt = props.instrumentRules?.minOrderAmt ?? 0
   if (minAmt > 0) {
-    if (orderMode.value === 'single' && computedTotalUsdt.value > 0 && computedTotalUsdt.value < minAmt) {
-      return `Мин. ордер Bybit: $${trimFixed(minAmt, 2)}`
+    const effectiveMinNotional = orderMode.value === 'trailing_buy' && inputMode.value === 'coin'
+      ? Math.min(computedTotalUsdt.value, computedQty.value * computedPrice.value)
+      : computedTotalUsdt.value
+    if (orderMode.value !== 'grid' && effectiveMinNotional > 0 && effectiveMinNotional < minAmt) {
+      return `Мин. ордер биржи: $${trimFixed(minAmt, 2)}`
     }
     if (orderMode.value === 'grid' && gridPerOrderUsdt.value > 0 && gridPerOrderUsdt.value < minAmt) {
       return `Каждый ордер сетки ($${trimFixed(gridPerOrderUsdt.value, 2)}) ниже мин. $${trimFixed(minAmt, 2)}`
@@ -248,12 +377,22 @@ const validationWarning = computed(() => {
 const canSubmit = computed(() => {
   if (blockingValidationWarning.value) return false
   if (orderMode.value === 'grid') return gridLevels.value.length >= 2
+  if (orderMode.value === 'trailing_buy') {
+    const bounce = Number(trailBouncePct.value)
+    return computedPrice.value > 0 && computedUsdtBudget.value > 0 && Number.isFinite(bounce) && bounce >= 0.2 && bounce <= 30
+  }
   return computedPrice.value > 0 && computedQty.value > 0
 })
 
 const plannedBuys = computed(() => {
   if (orderMode.value === 'grid') {
     return gridLevels.value.map(l => ({ price: l.price, qty: l.qty }))
+  }
+  if (orderMode.value === 'trailing_buy') {
+    if (trailingEstimatedBuyPrice.value > 0 && computedQty.value > 0) {
+      return [{ price: trailingEstimatedBuyPrice.value, qty: computedQty.value }]
+    }
+    return []
   }
   if (computedPrice.value > 0 && computedQty.value > 0) {
     return [{ price: computedPrice.value, qty: computedQty.value }]
@@ -311,9 +450,9 @@ const applyBalancePercent = (pct: number) => {
   const usdt = Math.max(0, (props.usdtBalance ?? 0) * (pct / 100))
   if (orderMode.value === 'grid' || inputMode.value === 'usdt') {
     amountText.value = trimFixed(floorToDecimals(usdt, 2), 2)
-  } else if (computedPrice.value > 0) {
+  } else if (effectiveUnitPrice.value > 0) {
     const decimals = Math.max(qtyDecimals.value, 4)
-    amountText.value = trimFixed(floorToDecimals(usdt / computedPrice.value, decimals), decimals)
+    amountText.value = trimFixed(floorToDecimals(usdt / effectiveUnitPrice.value, decimals), decimals)
   }
 }
 
@@ -321,6 +460,23 @@ const submitBuy = () => {
   if (!canSubmit.value) return
   if (orderMode.value === 'grid') {
     emit('submit-grid', gridLevels.value)
+    return
+  }
+  if (orderMode.value === 'trailing_buy') {
+    const trailPct = Math.max(0.2, Math.min(30, Number(trailBouncePct.value) || 1.5))
+    if (inputMode.value === 'coin') {
+      emit('submit-trailing-buy', {
+        activationPrice: computedPrice.value,
+        trailPct,
+        qty: computedQty.value,
+      })
+    } else {
+      emit('submit-trailing-buy', {
+        activationPrice: computedPrice.value,
+        trailPct,
+        quoteAmount: computedUsdtBudget.value,
+      })
+    }
     return
   }
   emit('submit', {
@@ -566,8 +722,47 @@ const submitBuy = () => {
   flex-shrink: 0;
 }
 
+.quick-buy-submit.is-trail-submit {
+  background: #0d9488;
+}
+
 .quick-buy-submit:hover:not(:disabled) {
   filter: brightness(1.08);
+}
+
+.buy-mode-btn.is-active.is-trail {
+  background: rgba(20, 184, 166, 0.24);
+  color: #5eead4;
+}
+
+.quick-buy-trail-fields {
+  display: grid;
+  grid-template-columns: 1.15fr 0.72fr 1.15fr;
+  align-items: end;
+  gap: 5px;
+}
+
+.quick-buy-trail-fields .quick-field > span {
+  white-space: nowrap;
+}
+
+.quick-trail-presets {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.preset-chip.is-trail-active {
+  border-color: rgba(20, 184, 166, 0.65);
+  background: rgba(20, 184, 166, 0.16);
+  color: #5eead4;
+}
+
+.quick-trail-hint {
+  margin: 0;
+  font-size: 9px;
+  font-weight: 600;
+  color: #5eead4;
 }
 
 .quick-buy-submit:disabled {

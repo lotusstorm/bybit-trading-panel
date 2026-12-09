@@ -195,10 +195,10 @@ export const buildTradingStats = ({
 
   const historyOpenQty = matched.openLots.reduce((sum, lot) => sum + lot.qty, 0)
 
-  // Cash BE uses full history cash flow over full open qty (or openCost - realized if consistent)
+  // Cash BE uses full history cash flow over active open qty (returns 0 if only unsellable dust remains)
   const netCashOutlay = fullBuyVolume - fullSellVolume
-  const breakEvenPrice = historyOpenQty > LADDER_QTY_EPSILON && netCashOutlay > 0
-    ? netCashOutlay / historyOpenQty
+  const breakEvenPrice = openQty > LADDER_QTY_EPSILON && netCashOutlay > 0
+    ? netCashOutlay / openQty
     : avgOpenPrice
   const distanceToBePct = breakEvenPrice > 0 && currentPrice > 0
     ? ((currentPrice - breakEvenPrice) / breakEvenPrice) * 100

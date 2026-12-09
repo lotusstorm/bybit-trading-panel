@@ -123,4 +123,33 @@ describe('trading stats model', () => {
     ], '=HYPERLINK("http://evil")')
     assert.ok(formulaCsv.includes(`"'=HYPERLINK(""http://evil"")"`))
   })
+
+  test('returns breakEvenPrice 0 when only unsellable dust remains while preserving wallet reconciliation', () => {
+    const trades = [
+      { id: 'b1', orderId: 'o1', type: 'BUY', price: 41966.84, qty: 0.0019973982, amount: 83.8245, timestamp: 1000 },
+      { id: 's1', orderId: 's1', type: 'SELL', price: 41000, qty: 0.001997, amount: 81.877, timestamp: 2000 },
+    ]
+    const matched = matchTradeHistory({ trades, method: 'grid' })
+    const blocks = buildPriceLadderBlocks({
+      trades,
+      currentPrice: 48500,
+      prematchedOpenLots: matched.openLots,
+      qtyStep: '0.000001',
+    })
+    assert.equal(blocks.length, 0)
+
+    const stats = buildTradingStats({
+      trades,
+      blocks,
+      currentPrice: 48500,
+      walletBaseBalance: 0.0000003982,
+      prematched: matched,
+    })
+
+    assert.equal(stats.openBlockCount, 0)
+    assert.equal(stats.openQty, 0)
+    assert.equal(stats.breakEvenPrice, 0)
+    assert.equal(stats.walletReconciliation.status, 'synced')
+    assert.ok(Math.abs(stats.walletReconciliation.historyOpenQty - 0.0000003982) < 1e-12)
+  })
 })

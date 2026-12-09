@@ -170,7 +170,7 @@
               type="button"
               class="leg-cancel-btn"
               :disabled="cancellingOrderId === order.id"
-              title="Отменить этот Limit ордер на Bybit"
+              title="Отменить этот Limit ордер на бирже"
               @click.stop="emit('cancel-order', order.id)">
               <LucideLoader2 v-if="cancellingOrderId === order.id" class="w-2.5 h-2.5 animate-spin" />
               <LucideX v-else class="w-2.5 h-2.5" />
@@ -270,7 +270,7 @@
               type="button"
               class="mode-btn"
               :class="{ 'is-active': autoMode === 'limit' }"
-              title="Реальный Limit Sell ордер на Bybit (работает на бирже)"
+              title="Реальный Limit Sell ордер на бирже"
               @click="autoMode = 'limit'">
               Лимитка
             </button>
@@ -523,7 +523,7 @@ const coverageTooltip = computed(() => {
   const cov = props.coverage
   if (!cov) return ''
   const parts: string[] = []
-  if (cov.limitOrderQty > 1e-9) parts.push(`В лимитках Bybit: ${formatQty(cov.limitOrderQty)} ${props.baseCoin}`)
+  if (cov.limitOrderQty > 1e-9) parts.push(`В лимитках на бирже: ${formatQty(cov.limitOrderQty)} ${props.baseCoin}`)
   if (cov.triggerQty > 1e-9) parts.push(`В триггерах: ${formatQty(cov.triggerQty)} ${props.baseCoin}`)
   parts.push(`Свободно: ${formatQty(cov.freeQty)} ${props.baseCoin}`)
   return parts.join(' · ')
@@ -596,10 +596,10 @@ const validateSellAmount = (usdtValue: number) => {
   const rules = props.instrumentRules
   if (!rules || sellQty.value <= 0) return ''
   if (rules.minOrderQty > 0 && sellQty.value < rules.minOrderQty) {
-    return `Ниже минимума Bybit: мин. ${formatQty(rules.minOrderQty)} ${props.baseCoin}`
+    return `Ниже минимума биржи: мин. ${formatQty(rules.minOrderQty)} ${props.baseCoin}`
   }
   if (rules.minOrderAmt > 0 && usdtValue > 0 && usdtValue < rules.minOrderAmt) {
-    return `Ниже минимума Bybit: мин. $${trimFixed(rules.minOrderAmt, 2)}`
+    return `Ниже минимума биржи: мин. $${trimFixed(rules.minOrderAmt, 2)}`
   }
   return ''
 }

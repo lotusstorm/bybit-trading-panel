@@ -21,7 +21,7 @@
           class="tool-btn"
           :class="{ 'is-filtered': hiddenLayersCount > 0 || showLayersMenu }"
           title="Показать / скрыть слои на стакане"
-          @click="showLayersMenu = !showLayersMenu">
+          @click="toggleLayersMenu">
           <LucideLayers class="w-3 h-3" />
           <span v-if="hiddenLayersCount > 0" class="layers-count">{{ visibleLayersCount }}/{{ TOTAL_LAYERS }}</span>
         </button>
@@ -156,7 +156,7 @@
 
     <!-- Hover crosshair + quick Buy-at-price hint -->
     <div
-      v-if="hoverPrice !== null && !isHoveringAxis && !hoveredBlockId && !hoveredOrderId && !hoveredTriggerId && !expandedBlockId && !showLayersMenu && !isDragging && !draggingAxisZoom && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
+      v-if="hoverPrice !== null && !isHoveringAxis && !hoveredBlockId && !hoveredOrderId && !hoveredTriggerId && !expandedBlockId && !expandedTriggerGroupKey && !showLayersMenu && !isDragging && !draggingAxisZoom && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
       class="ladder-crosshair"
       :style="{ top: `${hoverYPct}%` }">
       <div class="ladder-crosshair-line" />
@@ -180,53 +180,104 @@
       type="button"
       class="ladder-offscreen-price"
       :class="currentPriceYPct < 0 ? 'is-top' : 'is-bottom'"
+      title="Перейти к текущей цене (масштаб сохранится)"
       @pointerdown.stop
-      @click.stop="resetViewport">
+      @click.stop="centerOnCurrentPrice">
       <span>{{ currentPriceYPct < 0 ? '↑' : '↓' }} {{ symbolLabel }} {{ formatAxisPrice(currentPrice) }}</span>
     </button>
 
-    <!-- Active Server Auto-Trigger & Trailing target/stop lines (draggable vertically when not armed) -->
+    <!-- Active Server Auto-Trigger, Trailing Sell & Trailing Buy lines (coincident armed stops grouped cleanly) -->
     <template v-if="layers.triggers">
       <div
-        v-for="rule in visibleServerTriggerRules"
-        :key="`auto-line-${getRuleKey(rule)}`"
+        v-for="group in visibleServerTriggerGroups"
+        :key="`auto-line-${group.key}`"
         class="ladder-auto-target"
         :class="{
-          'is-trailing': rule.mode === 'trailing',
-          'is-armed': rule.mode === 'trailing' && rule.armed,
-          'is-trigger-dragging': draggingTrigger && getRuleKey(draggingTrigger.rule) === getRuleKey(rule),
-          'is-trigger-highlighted': isTriggerHighlighted(rule),
-          'is-trigger-hovered': hoveredTriggerId === getRuleKey(rule),
+          'is-trailing': group.mode === 'trailing',
+          'is-buy-trailing': group.mode === 'trailing_buy',
+          'is-armed': group.armed,
+          'is-trigger-dragging': isTriggerGroupDragging(group),
+          'is-trigger-invalid': Boolean(getGroupInvalidReason(group)),
+          'is-trigger-highlighted': isTriggerGroupHighlighted(group),
+          'is-trigger-hovered': hoveredTriggerId === group.key,
+          'is-group-expanded': expandedTriggerGroupKey === group.key,
         }"
-        :style="{ top: `${priceToPercentY(getRuleDisplayPrice(rule), viewport.minPrice, viewport.maxPrice)}%` }"
+        :style="{ top: `${priceToPercentY(getGroupDisplayPrice(group), viewport.minPrice, viewport.maxPrice)}%` }"
         @pointerdown.stop>
         <div class="ladder-auto-line" />
         <div
-          v-if="shouldShowTriggerBadge(rule)"
+          v-if="shouldShowTriggerGroupBadge(group)"
           class="ladder-auto-badge"
-          :class="{ 'is-draggable': !(rule.mode === 'trailing' && rule.armed) }"
-          :title="rule.mode === 'trailing' && rule.armed ? 'Трейлинг уже активирован и сопровождает цену' : 'Потяни вверх/вниз, чтобы изменить цель триггера'"
-          @mouseenter="onTriggerHoverEnter(getRuleKey(rule))"
-          @mouseleave="onTriggerHoverLeave(getRuleKey(rule))"
-          @pointerdown.stop="startDragTrigger(rule, $event)">
-          <LucideGripVertical v-if="!(rule.mode === 'trailing' && rule.armed)" class="w-2.5 h-2.5 opacity-60 shrink-0" />
-          <span>{{ getRuleDisplayLabel(rule) }}</span>
+          :class="{
+            'is-draggable': group.rules.length === 1 && isTriggerDraggable(group.rules[0]!),
+            'is-expandable': group.rules.length > 1,
+          }"
+          :title="getGroupTooltip(group)"
+          @mouseenter="onTriggerHoverEnter(group.key)"
+          @mouseleave="onTriggerHoverLeave(group.key)"
+          @pointerdown.stop="group.rules.length === 1 ? startDragTrigger(group.rules[0]!, $event) : undefined"
+          @click.stop="group.rules.length > 1 ? toggleTriggerGroupExpand(group.key) : undefined">
+          <LucideGripVertical v-if="group.rules.length === 1 && isTriggerDraggable(group.rules[0]!)" class="w-2.5 h-2.5 opacity-60 shrink-0" />
+          <span>{{ getGroupDisplayLabel(group) }}</span>
+          <LucideChevronDown
+            v-if="group.rules.length > 1"
+            class="w-2.5 h-2.5 shrink-0 transition-transform"
+            :class="{ 'rotate-180': expandedTriggerGroupKey === group.key }" />
           <button
+            v-else
             type="button"
             class="ladder-mini-cancel"
             title="Отключить серверный триггер"
             @pointerdown.stop
-            @click.stop="cancelAutoRuleFromLine({ blockId: rule.blockId, ruleId: rule.id })">
+            @click.stop="cancelAutoRuleFromLine({ blockId: group.rules[0]!.blockId, ruleId: group.rules[0]!.id })">
             <LucideX class="w-2.5 h-2.5" />
           </button>
         </div>
+
+        <!-- Expandable breakdown popover when multiple armed stops share the exact same stop price -->
+        <div
+          v-if="group.rules.length > 1 && expandedTriggerGroupKey === group.key"
+          class="ladder-trigger-group-popover"
+          :class="{ 'is-up': isPriceInLowerHalf(getGroupDisplayPrice(group)) }"
+          @pointerdown.stop
+          @wheel.stop>
+          <div class="trigger-group-header">
+            <span>{{ group.mode === 'trailing_buy' ? 'Активные Buy-стопы' : 'Активные стопы' }} ({{ group.rules.length }})</span>
+            <span v-if="getGroupExtremeLabel(group)" class="trigger-group-extreme">{{ getGroupExtremeLabel(group) }}</span>
+          </div>
+          <div
+            v-for="rule in group.rules"
+            :key="getRuleKey(rule)"
+            class="trigger-group-row">
+            <span class="trigger-group-row-main">{{ getGroupedRuleSummary(rule) }}</span>
+            <button
+              type="button"
+              class="ladder-mini-cancel"
+              title="Отключить этот триггер"
+              @pointerdown.stop
+              @click.stop="cancelAutoRuleFromLine({ blockId: rule.blockId, ruleId: rule.id })">
+              <LucideX class="w-2.5 h-2.5" />
+            </button>
+          </div>
+        </div>
+
         <div
           class="ladder-auto-axis"
-          title="Потяни вверх/вниз для масштаба шкалы · Двойной клик — купить по цене"
-          @mouseenter="onTriggerHoverEnter(getRuleKey(rule))"
-          @mouseleave="onTriggerHoverLeave(getRuleKey(rule))"
+          :class="{ 'has-group-count': group.rules.length > 1 }"
+          :title="group.rules.length > 1 ? getGroupTooltip(group) : 'Потяни вверх/вниз для масштаба шкалы · Двойной клик — купить по цене'"
+          @mouseenter="onTriggerHoverEnter(group.key)"
+          @mouseleave="onTriggerHoverLeave(group.key)"
           @pointerdown.stop="startAxisZoom">
-          {{ formatAxisPrice(getRuleDisplayPrice(rule)) }}
+          <button
+            v-if="group.rules.length > 1"
+            type="button"
+            class="trigger-axis-count"
+            :title="getGroupTooltip(group)"
+            @pointerdown.stop
+            @click.stop="toggleTriggerGroupExpand(group.key)">
+            ×{{ group.rules.length }}
+          </button>
+          <span>{{ formatAxisPrice(getGroupDisplayPrice(group)) }}</span>
         </div>
       </div>
     </template>
@@ -249,7 +300,7 @@
         v-if="orderDisplayMeta[order.id]?.showChip !== false"
         class="ladder-order-chip"
         :style="orderDisplayMeta[order.id]?.chipOffsetY ? { transform: `translateY(${orderDisplayMeta[order.id]?.chipOffsetY}px)` } : undefined"
-        title="Потяни вверх/вниз, чтобы изменить цену ордера на Bybit"
+        title="Потяни вверх/вниз, чтобы изменить цену ордера на бирже"
         @mouseenter="onOrderHoverEnter(order.id)"
         @mouseleave="onOrderHoverLeave(order.id)"
         @pointerdown.stop="startDragOrder(order, $event)">
@@ -266,7 +317,7 @@
           type="button"
           class="ladder-mini-cancel"
           :disabled="cancellingOrderId === order.id"
-          title="Отменить ордер на Bybit"
+          title="Отменить ордер на бирже"
           @pointerdown.stop
           @click.stop="cancelOrderFromLine(order.id)">
           <LucideLoader2 v-if="cancellingOrderId === order.id" class="w-2.5 h-2.5 animate-spin" />
@@ -289,9 +340,12 @@
     <div v-if="layers.blocks" class="ladder-blocks-layer">
       <template v-for="block in visibleBlocks" :key="block.id">
         <div
-          v-if="blockLayout[block.id]?.nudged"
+          v-if="(blockLayout[block.id]?.anchorY ?? -999) >= -6 && (blockLayout[block.id]?.anchorY ?? -999) <= canvasHeight + 6"
           class="ladder-anchor-dot"
-          :class="block.pnlUsd >= 0 ? 'is-profit' : 'is-loss'"
+          :class="[
+            block.pnlUsd >= 0 ? 'is-profit' : 'is-loss',
+            (hoveredBlockId === block.id || expandedBlockId === block.id) ? 'is-highlighted' : '',
+          ]"
           :style="{ top: `${blockLayout[block.id]?.anchorY ?? 0}px` }"
           aria-hidden="true" />
 
@@ -362,7 +416,8 @@ import { useLocalStorage } from '@vueuse/core'
 import BuyBlockCard from '~/components/Cup/BuyBlockCard.vue'
 import LadderBatchBar from '~/components/Cup/LadderBatchBar.vue'
 import type { InstrumentRules, OrderData } from '~/types'
-import { OrderSide } from '~/utils/constants'
+import { isQuoteBuyTrigger, type ServerAutoTriggerRule } from '~/utils/autoTriggerMath'
+import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
 import {
   adaptivePriceDecimals,
   formatAdaptiveQty,
@@ -373,8 +428,10 @@ import {
   trimFixed,
 } from '~/utils/numberFormat'
 import {
+  LADDER_MAX_PAN_RATIO,
   LADDER_MAX_ZOOM,
   LADDER_MIN_ZOOM,
+  areSavedViewportsEqual,
   computeBlockLayoutPositions,
   computeBlockOrderCoverage,
   computeMergedPreview,
@@ -383,6 +440,10 @@ import {
   computePriceViewport,
   createPriceViewportAnchor,
   generateNicePriceTicks,
+  groupCoincidentArmedTriggers,
+  mergeSavedViewportEntry,
+  normalizeSavedPriceViewport,
+  parseSavedViewportMap,
   priceToPercentY,
   yRatioToPrice,
   type AutoSellMode,
@@ -390,8 +451,10 @@ import {
   type GridBuyLevel,
   type LadderAutoSellRule,
   type LadderBuyBlock,
+  type LadderTriggerGroup,
   type OrderLinkEstimate,
   type PriceViewportAnchor,
+  type SavedPriceViewport,
 } from '~/utils/priceLadderModel'
 
 const props = defineProps<{
@@ -408,7 +471,9 @@ const props = defineProps<{
   orders: OrderData[]
   gridPreviewLevels?: GridBuyLevel[]
   autoSellRules: Record<string, LadderAutoSellRule[]>
+  buyTriggers?: ServerAutoTriggerRule[]
   instrumentRules?: InstrumentRules
+  dataReady?: boolean
   loading?: boolean
   busyBlockId?: string
   busyBlockAction?: '' | 'market' | 'auto'
@@ -453,59 +518,105 @@ const syncCanvasRect = () => {
     canvasHeight.value = rect.height
   }
 }
-interface SavedViewportState {
-  zoom: number
-  panOffsetRatio: number
+const VIEWPORT_STORAGE_KEY = 'trading_ladder_viewport_by_pair'
+const activeExchangeId = (useRuntimeConfig().public.exchange || 'bybit').trim().toLowerCase()
+
+const readRawViewportStorage = (): string | null => {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage.getItem(VIEWPORT_STORAGE_KEY)
+  } catch {
+    return null
+  }
 }
 
-const savedViewportByPair = useLocalStorage<Record<string, SavedViewportState>>(
-  'trading_ladder_viewport_by_pair',
-  {}
-)
-
-const MAX_PAN_RATIO = 12
-
-const loadSavedViewport = (pair: string): SavedViewportState => {
-  const saved = savedViewportByPair.value[pair]
-  const z = Number(saved?.zoom)
-  const p = Number(saved?.panOffsetRatio)
+const loadSavedViewport = (pair: string): { zoom: number; panOffsetRatio: number; anchor: PriceViewportAnchor | null } => {
+  const canonical = normalizeLegacyPair(pair, activeExchangeId)
+  const saved = canonical ? parseSavedViewportMap(readRawViewportStorage(), activeExchangeId)[canonical] : undefined
+  if (!saved) {
+    return { zoom: 1, panOffsetRatio: 0, anchor: null }
+  }
   return {
-    zoom: Number.isFinite(z) ? Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, z)) : 1,
-    panOffsetRatio: Number.isFinite(p) ? Math.min(MAX_PAN_RATIO, Math.max(-MAX_PAN_RATIO, p)) : 0,
+    zoom: saved.zoom,
+    panOffsetRatio: saved.panOffsetRatio,
+    anchor: saved.baseCenter && saved.baseSpan
+      ? { baseCenter: saved.baseCenter, baseSpan: saved.baseSpan }
+      : null,
   }
 }
 
 const initialViewport = loadSavedViewport(props.pair)
 const zoom = ref(initialViewport.zoom)
 const panOffsetRatio = ref(initialViewport.panOffsetRatio)
-const viewportAnchor = ref<PriceViewportAnchor | null>(null)
+const viewportAnchor = ref<PriceViewportAnchor | null>(initialViewport.anchor)
 let persistViewportTimer: ReturnType<typeof setTimeout> | undefined
+let pendingPersistWrite: (() => void) | undefined
+
+const getCurrentSavedViewport = (): SavedPriceViewport | null => {
+  const anchor = viewportAnchor.value
+  return normalizeSavedPriceViewport({
+    zoom: zoom.value,
+    panOffsetRatio: panOffsetRatio.value,
+    ...(anchor && anchor.baseCenter > 0 && anchor.baseSpan > 0
+      ? { baseCenter: anchor.baseCenter, baseSpan: anchor.baseSpan }
+      : {}),
+  })
+}
+
+const cancelPendingViewportPersist = () => {
+  if (persistViewportTimer) {
+    clearTimeout(persistViewportTimer)
+    persistViewportTimer = undefined
+  }
+  pendingPersistWrite = undefined
+}
+
+const flushPendingViewportPersist = () => {
+  if (!pendingPersistWrite) return
+  const write = pendingPersistWrite
+  cancelPendingViewportPersist()
+  write()
+}
 
 const persistCurrentViewport = (immediate = false) => {
   const pair = props.pair
-  if (!pair) return
-  const snapshot: SavedViewportState = {
-    zoom: Number(zoom.value.toFixed(3)),
-    panOffsetRatio: Number(panOffsetRatio.value.toFixed(5)),
-  }
+  const anchor = viewportAnchor.value
+  if (!pair || !anchor || anchor.baseCenter <= 0 || anchor.baseSpan <= 0) return
+
+  const snapshot = normalizeSavedPriceViewport({
+    zoom: zoom.value,
+    panOffsetRatio: panOffsetRatio.value,
+    baseCenter: anchor.baseCenter,
+    baseSpan: anchor.baseSpan,
+  })
+  if (!snapshot) return
+
   const write = () => {
-    savedViewportByPair.value = {
-      ...savedViewportByPair.value,
-      [pair]: snapshot,
+    if (typeof window === 'undefined') return
+    try {
+      // Merge against the freshest localStorage value so sibling windows on other pairs never clobber each other
+      const merged = mergeSavedViewportEntry(readRawViewportStorage(), pair, snapshot, activeExchangeId)
+      window.localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify(merged))
+    } catch {
+      // Ignore quota or restricted storage errors
     }
   }
-  if (persistViewportTimer) clearTimeout(persistViewportTimer)
+
+  cancelPendingViewportPersist()
   if (immediate) {
-    persistViewportTimer = undefined
     write()
   } else {
+    pendingPersistWrite = write
     persistViewportTimer = setTimeout(() => {
       persistViewportTimer = undefined
+      pendingPersistWrite = undefined
       write()
     }, 120)
   }
 }
 const expandedBlockId = ref<string | null>(null)
+const expandedTriggerGroupKey = ref<string | null>(null)
+let expandedTriggerRuleKeys: string[] = []
 const hoveredBlockId = ref<string | null>(null)
 const hoveredOrderId = ref<string | null>(null)
 const hoveredTriggerId = ref<string | null>(null)
@@ -535,7 +646,7 @@ const TOTAL_LAYERS = 5
 const layers = useLocalStorage<LadderLayerVisibility>(
   'trading_ladder_layers',
   { ...DEFAULT_LAYERS },
-  { mergeDefaults: true }
+  { mergeDefaults: true, listenToStorageChanges: false }
 )
 
 const toggleLayer = (key: LayerKey) => {
@@ -550,20 +661,39 @@ const toggleLayer = (key: LayerKey) => {
   }
   if (key === 'triggers' && !layers.value.triggers) {
     hoveredTriggerId.value = null
+    expandedTriggerGroupKey.value = null
   }
   if ((key === 'buyOrders' && !layers.value.buyOrders) || (key === 'sellOrders' && !layers.value.sellOrders)) {
     hoveredOrderId.value = null
   }
 }
 
-const getRuleKey = (rule: LadderAutoSellRule) => {
+interface LadderDisplayTrigger {
+  id?: string
+  blockId: string
+  mode: 'auto' | 'trailing' | 'trailing_buy'
+  side: 'sell' | 'buy'
+  profitPct: number
+  trailPct?: number
+  qty: number
+  quoteAmount?: number
+  targetPrice: number
+  armed?: boolean
+  highWater?: number
+  lowWater?: number
+  trailStopPrice?: number
+}
+
+const getRuleKey = (rule: { id?: string; blockId: string; mode: string; targetPrice: number }) => {
   return rule.id || `${rule.blockId}::${rule.mode}::${rule.targetPrice}`
 }
 
+const isTriggerDraggable = (rule: LadderDisplayTrigger) => {
+  return !((rule.mode === 'trailing' || rule.mode === 'trailing_buy') && rule.armed)
+}
+
 const cancelAutoRuleFromLine = (payload: { blockId: string; ruleId?: string }) => {
-  if (payload.ruleId && hoveredTriggerId.value === payload.ruleId) {
-    hoveredTriggerId.value = null
-  } else if (!payload.ruleId) {
+  if (!payload.ruleId || (hoveredTriggerId.value && hoveredTriggerId.value.endsWith(payload.ruleId))) {
     hoveredTriggerId.value = null
   }
   emit('cancel-auto-rule', payload)
@@ -574,8 +704,18 @@ const cancelOrderFromLine = (orderId: string) => {
   emit('cancel-order', orderId)
 }
 
+const toggleLayersMenu = () => {
+  const next = !showLayersMenu.value
+  showLayersMenu.value = next
+  if (next) {
+    expandedBlockId.value = null
+    expandedTriggerGroupKey.value = null
+  }
+}
+
 const openBuyFromToolbar = () => {
   showLayersMenu.value = false
+  expandedTriggerGroupKey.value = null
   emit('open-buy', props.currentPrice)
 }
 
@@ -612,10 +752,10 @@ const hoverYPct = ref(50)
 const draggingOrder = ref<{ order: OrderData; startY: number; currentPrice: number; moved: boolean } | null>(null)
 
 // Dragging server Auto / Trailing trigger line vertically to amend target price
-const draggingTrigger = ref<{ rule: LadderAutoSellRule; startY: number; currentPrice: number; moved: boolean } | null>(null)
+const draggingTrigger = ref<{ rule: LadderDisplayTrigger; startY: number; currentPrice: number; moved: boolean } | null>(null)
 
 // Dragging on the right price axis vertically to zoom in/out (TradingView-style)
-const draggingAxisZoom = ref<{ startY: number; startZoom: number } | null>(null)
+const draggingAxisZoom = ref<{ startY: number; startZoom: number; moved: boolean } | null>(null)
 
 // Dragging a Buy Block onto another Buy Block to merge
 const draggingMergeBlockId = ref<string | null>(null)
@@ -626,13 +766,31 @@ let resizeObserver: ResizeObserver | undefined
 const symbolLabel = computed(() => props.pair.replace('/', ''))
 const selectedBlockIdSet = computed(() => new Set(selectedBlockIds.value))
 
-const activeServerTriggerRules = computed(() => {
-  const list: LadderAutoSellRule[] = []
+const activeServerTriggerRules = computed<LadderDisplayTrigger[]>(() => {
+  const list: LadderDisplayTrigger[] = []
   for (const rules of Object.values(props.autoSellRules)) {
     for (const rule of rules ?? []) {
       if (rule.enabled && (rule.mode === 'auto' || rule.mode === 'trailing') && rule.targetPrice > 0) {
-        list.push(rule)
+        list.push({ ...rule, mode: rule.mode, side: 'sell' })
       }
+    }
+  }
+  for (const srv of props.buyTriggers ?? []) {
+    if (srv.status === 'active' && srv.mode === 'trailing_buy' && srv.targetPrice > 0) {
+      list.push({
+        id: srv.id,
+        blockId: srv.blockId,
+        mode: 'trailing_buy',
+        side: 'buy',
+        profitPct: 0,
+        trailPct: srv.trailPct,
+        qty: srv.qty,
+        quoteAmount: srv.quoteAmount,
+        targetPrice: srv.targetPrice,
+        armed: srv.armed,
+        lowWater: srv.lowWater,
+        trailStopPrice: srv.trailStopPrice,
+      })
     }
   }
   return list
@@ -653,15 +811,16 @@ const getVisibleAnchorItems = () => {
   }
 }
 
-const captureViewportAnchor = () => {
+const captureViewportAnchor = (): boolean => {
   const { blocks: anchorBlocks, orders: anchorOrders } = getVisibleAnchorItems()
-  if (props.currentPrice <= 0 && anchorBlocks.length === 0 && anchorOrders.length === 0) return
+  if (props.currentPrice <= 0 && anchorBlocks.length === 0 && anchorOrders.length === 0) return false
   viewportAnchor.value = createPriceViewportAnchor({
     currentPrice: props.currentPrice,
     blocks: anchorBlocks,
     orders: anchorOrders,
   })
   panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, zoom.value)
+  return true
 }
 
 const viewport = computed(() => {
@@ -709,11 +868,28 @@ const isCurrentPriceInView = computed(() => {
   return currentPriceYPct.value >= 1 && currentPriceYPct.value <= 99
 })
 
-const visibleBlocks = computed(() => {
-  const pad = viewport.value.span * 0.08
-  return props.blocks.filter(
-    block => block.entryPrice >= viewport.value.minPrice - pad && block.entryPrice <= viewport.value.maxPrice + pad
+// Compute collision-free layout across ALL blocks first so scrolling blocks across viewport edges never shifts neighbors
+const blockLayout = computed(() => {
+  return computeBlockLayoutPositions(
+    props.blocks,
+    viewport.value.minPrice,
+    viewport.value.maxPrice,
+    canvasHeight.value,
+    30
   )
+})
+
+const visibleBlocks = computed(() => {
+  const height = canvasHeight.value
+  const padPx = 48
+  return props.blocks.filter((block) => {
+    const pos = blockLayout.value[block.id]
+    if (!pos) return false
+    return (
+      (pos.displayY >= -padPx && pos.displayY <= height + padPx)
+      || (pos.anchorY >= -padPx && pos.anchorY <= height + padPx)
+    )
+  })
 })
 
 const visibleOrders = computed(() => {
@@ -730,6 +906,10 @@ const visibleServerTriggerRules = computed(() => {
     if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) return true
     return isPriceInView(getRuleDisplayPrice(rule))
   })
+})
+
+const visibleServerTriggerGroups = computed<Array<LadderTriggerGroup<LadderDisplayTrigger>>>(() => {
+  return groupCoincidentArmedTriggers(visibleServerTriggerRules.value, getRuleKey)
 })
 
 const visibleGridPreviewLevels = computed(() => {
@@ -783,21 +963,34 @@ const highlightedOrderIdSet = computed(() => {
   return ids
 })
 
-const isTriggerHighlighted = (rule: LadderAutoSellRule) => {
-  const ruleKey = getRuleKey(rule)
-  if (hoveredTriggerId.value === ruleKey) return true
-  if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === ruleKey) return true
+const isTriggerGroupDragging = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (!draggingTrigger.value) return false
+  const dragKey = getRuleKey(draggingTrigger.value.rule)
+  return group.rules.some(rule => getRuleKey(rule) === dragKey)
+}
+
+const isTriggerGroupHighlighted = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (hoveredTriggerId.value === group.key || expandedTriggerGroupKey.value === group.key) return true
+  if (isTriggerGroupDragging(group)) return true
   const activeBlockId = hoveredBlockId.value ?? expandedBlockId.value
-  return Boolean(activeBlockId && rule.blockId === activeBlockId)
+  if (!activeBlockId) return false
+  return group.rules.some(rule => rule.side === 'sell' && rule.blockId === activeBlockId)
 }
 
 const highlightedBlockIdSet = computed(() => {
   const ids = new Set<string>()
-  if (layers.value.triggers && hoveredTriggerId.value) {
-    const hoveredRule = activeServerTriggerRules.value.find(r => getRuleKey(r) === hoveredTriggerId.value)
-    if (hoveredRule) ids.add(hoveredRule.blockId)
+  const activeGroupKey = expandedTriggerGroupKey.value ?? hoveredTriggerId.value
+  if (layers.value.triggers && activeGroupKey) {
+    const activeGroup = visibleServerTriggerGroups.value.find(g => g.key === activeGroupKey)
+    if (activeGroup) {
+      for (const rule of activeGroup.rules) {
+        if (rule.side === 'sell') ids.add(rule.blockId)
+      }
+    }
   }
-  if (draggingTrigger.value) ids.add(draggingTrigger.value.rule.blockId)
+  if (draggingTrigger.value && draggingTrigger.value.rule.side === 'sell') {
+    ids.add(draggingTrigger.value.rule.blockId)
+  }
 
   const orderId = draggingOrder.value?.order.id ?? hoveredOrderId.value
   if (orderId && visibleOrders.value.some(o => o.id === orderId)) {
@@ -830,29 +1023,24 @@ const orderLivePnlById = computed<Record<string, { pnlUsd: number; pnlPct: numbe
   return result
 })
 
-const blockLayout = computed(() => {
-  return computeBlockLayoutPositions(
-    visibleBlocks.value,
-    viewport.value.minPrice,
-    viewport.value.maxPrice,
-    canvasHeight.value,
-    30
-  )
-})
-
 const visibleBlockYs = computed(() => {
   if (!layers.value.blocks) return [] as number[]
-  return Object.values(blockLayout.value).map(pos => pos.displayY)
+  const ys: number[] = []
+  for (const block of visibleBlocks.value) {
+    const pos = blockLayout.value[block.id]
+    if (pos) ys.push(pos.displayY)
+  }
+  return ys
 })
 
 const isYBlockedByBlock = (yPx: number) => {
   return visibleBlockYs.value.some(blockY => Math.abs(blockY - yPx) < 22)
 }
 
-const shouldShowTriggerBadge = (rule: LadderAutoSellRule) => {
-  if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) return true
-  if (isTriggerHighlighted(rule)) return true
-  const yPct = priceToPercentY(getRuleDisplayPrice(rule), viewport.value.minPrice, viewport.value.maxPrice)
+const shouldShowTriggerGroupBadge = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (isTriggerGroupDragging(group)) return true
+  if (isTriggerGroupHighlighted(group)) return true
+  const yPct = priceToPercentY(getGroupDisplayPrice(group), viewport.value.minPrice, viewport.value.maxPrice)
   const yPx = (yPct / 100) * canvasHeight.value
   return !isYBlockedByBlock(yPx)
 }
@@ -874,6 +1062,7 @@ const cancelHoverTimers = () => {
 
 const clearHoverStates = () => {
   cancelHoverTimers()
+  hoverPrice.value = null
   isHoveringAxis.value = false
   hoveredBlockId.value = null
   hoveredOrderId.value = null
@@ -968,34 +1157,161 @@ const dragMergePreviewPrice = computed(() => {
   return computeMergedPreview([src, dst]).avgPrice
 })
 
-const getRuleLinePrice = (rule: LadderAutoSellRule) => {
-  if (rule.mode === 'trailing' && rule.armed && rule.trailStopPrice && rule.trailStopPrice > 0) {
+const getRuleLinePrice = (rule: LadderDisplayTrigger) => {
+  if ((rule.mode === 'trailing' || rule.mode === 'trailing_buy') && rule.armed && rule.trailStopPrice && rule.trailStopPrice > 0) {
     return rule.trailStopPrice
   }
   return rule.targetPrice
 }
 
-const getRuleDisplayPrice = (rule: LadderAutoSellRule) => {
+const getRuleDisplayPrice = (rule: LadderDisplayTrigger) => {
   if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) {
     return draggingTrigger.value.currentPrice
   }
   return getRuleLinePrice(rule)
 }
 
-const getRuleDisplayLabel = (rule: LadderAutoSellRule) => {
+const getRuleBaseEntry = (rule: LadderDisplayTrigger) => {
+  if (rule.side === 'buy' || rule.targetPrice <= 0 || rule.profitPct <= -100) return 0
+  return rule.targetPrice / (1 + rule.profitPct / 100)
+}
+
+const getDraggingTriggerInvalidReason = (rule: LadderDisplayTrigger): string => {
+  if (!draggingTrigger.value || getRuleKey(draggingTrigger.value.rule) !== getRuleKey(rule)) return ''
+  const nextPrice = draggingTrigger.value.currentPrice
+  if (rule.mode === 'trailing_buy') {
+    return props.currentPrice > 0 && nextPrice >= props.currentPrice ? 'ниже цены!' : ''
+  }
+  const baseEntry = getRuleBaseEntry(rule)
+  if (baseEntry > 0 && nextPrice <= baseEntry) return 'выше входа!'
+  if (props.currentPrice > 0 && nextPrice <= props.currentPrice) return 'выше цены!'
+  return ''
+}
+
+const getRuleTooltip = (rule: LadderDisplayTrigger) => {
+  if (!isTriggerDraggable(rule)) {
+    if (rule.mode === 'trailing_buy') {
+      const low = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
+      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 1)}%`
+    }
+    const baseEntry = getRuleBaseEntry(rule)
+    const entryPart = baseEntry > 0 ? ` · вход ${formatAxisPrice(baseEntry)}` : ''
+    const highPart = rule.highWater && rule.highWater > 0 ? ` · пик ${formatAxisPrice(rule.highWater)}` : ''
+    return `Трейлинг активен${entryPart}${highPart} · стоп −${trimFixed(rule.trailPct ?? 1.5, 1)}%`
+  }
+  return 'Потяни вверх/вниз, чтобы изменить цену активации триггера'
+}
+
+const getRuleDisplayLabel = (rule: LadderDisplayTrigger) => {
+  const invalidReason = getDraggingTriggerInvalidReason(rule)
+  if (rule.mode === 'trailing_buy') {
+    if (invalidReason) return `TRL BUY · ${invalidReason}`
+    const sizeLabel = isQuoteBuyTrigger(rule)
+      ? `$${trimFixed(rule.quoteAmount ?? 0, 2)}`
+      : `${formatQty(rule.qty)} ${props.baseCoin}`
+    if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) {
+      return `TRL BUY · ${sizeLabel} (+${trimFixed(rule.trailPct ?? 1.5, 1)}%)`
+    }
+    return rule.armed
+      ? `BUY STOP · ${sizeLabel} (дно ${formatAxisPrice(rule.lowWater ?? rule.targetPrice)})`
+      : `TRL BUY · ${sizeLabel} (+${trimFixed(rule.trailPct ?? 1.5, 1)}%)`
+  }
   if (draggingTrigger.value && getRuleKey(draggingTrigger.value.rule) === getRuleKey(rule)) {
-    const newPrice = draggingTrigger.value.currentPrice
-    const baseEntry = rule.targetPrice / (1 + rule.profitPct / 100)
-    const livePct = baseEntry > 0 ? ((newPrice - baseEntry) / baseEntry) * 100 : rule.profitPct
     const prefix = rule.mode === 'trailing' ? 'TRL' : 'AUTO'
+    if (invalidReason) return `${prefix} · ${invalidReason}`
+    const newPrice = draggingTrigger.value.currentPrice
+    const baseEntry = getRuleBaseEntry(rule)
+    const livePct = baseEntry > 0 ? ((newPrice - baseEntry) / baseEntry) * 100 : rule.profitPct
     return `${prefix} ${livePct >= 0 ? '+' : ''}${trimFixed(livePct, 1)}% · ${formatQty(rule.qty)}`
   }
   if (rule.mode === 'trailing') {
-    return rule.armed
-      ? `TRAIL STOP · ${formatQty(rule.qty)}`
-      : `TRL +${trimFixed(rule.profitPct, 1)}% (−${trimFixed(rule.trailPct ?? 1.5, 1)}%) · ${formatQty(rule.qty)}`
+    if (rule.armed) {
+      const baseEntry = getRuleBaseEntry(rule)
+      const stopPrice = getRuleLinePrice(rule)
+      const stopPct = baseEntry > 0 && stopPrice > 0 ? ((stopPrice - baseEntry) / baseEntry) * 100 : null
+      const pctPart = stopPct !== null ? ` ${stopPct >= 0 ? '+' : ''}${trimFixed(stopPct, 1)}%` : ''
+      return `TRAIL STOP${pctPart} · ${formatQty(rule.qty)}`
+    }
+    return `TRL +${trimFixed(rule.profitPct, 1)}% (−${trimFixed(rule.trailPct ?? 1.5, 1)}%) · ${formatQty(rule.qty)}`
   }
   return `AUTO +${trimFixed(rule.profitPct, 1)}% · ${formatQty(rule.qty)}`
+}
+
+const getGroupDisplayPrice = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (group.rules.length === 1) return getRuleDisplayPrice(group.rules[0]!)
+  return group.price
+}
+
+const getGroupInvalidReason = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (group.rules.length !== 1) return ''
+  return getDraggingTriggerInvalidReason(group.rules[0]!)
+}
+
+const getGroupExtremeLabel = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (group.mode === 'trailing_buy') {
+    const lows = group.rules.map(r => r.lowWater ?? r.targetPrice).filter(v => v > 0)
+    return lows.length > 0 ? `дно ${formatAxisPrice(Math.min(...lows))}` : ''
+  }
+  const highs = group.rules.map(r => r.highWater ?? 0).filter(v => v > 0)
+  return highs.length > 0 ? `пик ${formatAxisPrice(Math.max(...highs))}` : ''
+}
+
+const getGroupTooltip = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (group.rules.length === 1) return getRuleTooltip(group.rules[0]!)
+  const extreme = getGroupExtremeLabel(group)
+  return `${group.rules.length} активных стопа на этом уровне${extreme ? ` · ${extreme}` : ''} · Нажми, чтобы раскрыть`
+}
+
+const getGroupDisplayLabel = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  if (group.rules.length === 1) return getRuleDisplayLabel(group.rules[0]!)
+  if (group.mode === 'trailing_buy') {
+    const allQuote = group.rules.every(r => isQuoteBuyTrigger(r))
+    const allBase = group.rules.every(r => !isQuoteBuyTrigger(r))
+    if (allQuote) {
+      const totalQuote = group.rules.reduce((sum, r) => sum + (r.quoteAmount ?? 0), 0)
+      return `BUY STOP ×${group.rules.length} · $${trimFixed(totalQuote, 2)}`
+    }
+    if (allBase) {
+      const totalQty = group.rules.reduce((sum, r) => sum + r.qty, 0)
+      return `BUY STOP ×${group.rules.length} · ${formatQty(totalQty)} ${props.baseCoin}`
+    }
+    return `BUY STOP ×${group.rules.length}`
+  }
+  const totalQty = group.rules.reduce((sum, r) => sum + r.qty, 0)
+  return `TRAIL STOP ×${group.rules.length} · ${formatQty(totalQty)}`
+}
+
+const getGroupedRuleSummary = (rule: LadderDisplayTrigger) => {
+  if (rule.mode === 'trailing_buy') {
+    const sizeLabel = isQuoteBuyTrigger(rule)
+      ? `$${trimFixed(rule.quoteAmount ?? 0, 2)}`
+      : `${formatQty(rule.qty)} ${props.baseCoin}`
+    return `${sizeLabel} · +${trimFixed(rule.trailPct ?? 1.5, 1)}%`
+  }
+  const baseEntry = getRuleBaseEntry(rule)
+  const stopPrice = getRuleLinePrice(rule)
+  const stopPct = baseEntry > 0 && stopPrice > 0 ? ((stopPrice - baseEntry) / baseEntry) * 100 : null
+  const entryText = baseEntry > 0 ? `Вход ${formatAxisPrice(baseEntry)}` : 'Блок'
+  const pctText = stopPct !== null ? ` · ${stopPct >= 0 ? '+' : ''}${trimFixed(stopPct, 1)}%` : ''
+  return `${entryText}${pctText} · ${formatQty(rule.qty)}`
+}
+
+const isPriceInLowerHalf = (price: number) => {
+  const yPct = priceToPercentY(price, viewport.value.minPrice, viewport.value.maxPrice)
+  return yPct > 52
+}
+
+const toggleTriggerGroupExpand = (groupKey: string) => {
+  showLayersMenu.value = false
+  expandedBlockId.value = null
+  if (expandedTriggerGroupKey.value === groupKey) {
+    expandedTriggerGroupKey.value = null
+    expandedTriggerRuleKeys = []
+    return
+  }
+  const group = visibleServerTriggerGroups.value.find(g => g.key === groupKey)
+  expandedTriggerGroupKey.value = groupKey
+  expandedTriggerRuleKeys = group ? group.rules.map(getRuleKey) : []
 }
 
 const getOrderDisplayPrice = (order: OrderData) => {
@@ -1026,6 +1342,7 @@ const isBlockInLowerHalf = (blockId: string) => {
 
 const toggleExpand = (blockId: string) => {
   showLayersMenu.value = false
+  expandedTriggerGroupKey.value = null
   expandedBlockId.value = expandedBlockId.value === blockId ? null : blockId
 }
 
@@ -1077,6 +1394,10 @@ const handleEscape = (): boolean => {
     showLayersMenu.value = false
     return true
   }
+  if (expandedTriggerGroupKey.value) {
+    expandedTriggerGroupKey.value = null
+    return true
+  }
   if (expandedBlockId.value) {
     expandedBlockId.value = null
     return true
@@ -1091,33 +1412,60 @@ const handleEscape = (): boolean => {
 const clampPanOffsetRatio = (nextPan: number, targetZoom = zoom.value) => {
   const anchor = viewportAnchor.value
   if (!anchor || anchor.baseSpan <= 0 || anchor.baseCenter <= 0) {
-    return Math.min(MAX_PAN_RATIO, Math.max(-MAX_PAN_RATIO, nextPan))
+    return Math.min(LADDER_MAX_PAN_RATIO, Math.max(-LADDER_MAX_PAN_RATIO, nextPan))
   }
   const clampedZoom = Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, targetZoom))
   const span = anchor.baseSpan / clampedZoom
-  const minPan = Math.max(-MAX_PAN_RATIO, (span * 0.501 - anchor.baseCenter) / anchor.baseSpan)
-  return Math.min(MAX_PAN_RATIO, Math.max(minPan, nextPan))
+  const minPan = Math.max(-LADDER_MAX_PAN_RATIO, (span * 0.501 - anchor.baseCenter) / anchor.baseSpan)
+  return Math.min(LADDER_MAX_PAN_RATIO, Math.max(minPan, nextPan))
 }
 
 const zoomIn = () => {
+  if (!viewportAnchor.value) captureViewportAnchor()
   const nextZoom = Math.min(LADDER_MAX_ZOOM, Number((zoom.value * 1.25).toFixed(3)))
   zoom.value = nextZoom
   panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
+  hoverPrice.value = null
   persistCurrentViewport(true)
 }
 
 const zoomOut = () => {
+  if (!viewportAnchor.value) captureViewportAnchor()
   const nextZoom = Math.max(LADDER_MIN_ZOOM, Number((zoom.value / 1.25).toFixed(3)))
   zoom.value = nextZoom
   panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
+  hoverPrice.value = null
+  persistCurrentViewport(true)
+}
+
+const centerOnCurrentPrice = () => {
+  if (props.currentPrice <= 0) return
+  if (!viewportAnchor.value) {
+    captureViewportAnchor()
+  }
+  const anchor = viewportAnchor.value
+  if (anchor && anchor.baseSpan > 0) {
+    const targetPan = (props.currentPrice - anchor.baseCenter) / anchor.baseSpan
+    if (Math.abs(targetPan) > LADDER_MAX_PAN_RATIO) {
+      viewportAnchor.value = { baseCenter: props.currentPrice, baseSpan: anchor.baseSpan }
+      panOffsetRatio.value = 0
+    } else {
+      panOffsetRatio.value = clampPanOffsetRatio(targetPan, zoom.value)
+    }
+  } else {
+    panOffsetRatio.value = 0
+  }
+  hoverPrice.value = null
   persistCurrentViewport(true)
 }
 
 const resetViewport = () => {
   zoom.value = 1
   panOffsetRatio.value = 0
-  captureViewportAnchor()
-  persistCurrentViewport(true)
+  hoverPrice.value = null
+  if (captureViewportAnchor()) {
+    persistCurrentViewport(true)
+  }
 }
 
 const onWheel = (event: WheelEvent) => {
@@ -1139,6 +1487,7 @@ const onWheel = (event: WheelEvent) => {
   }
 
   if (pixelDeltaY === 0) return
+  if (!viewportAnchor.value) captureViewportAnchor()
 
   // Modifier + wheel (or macOS trackpad pinch, which sets ctrlKey) zooms; plain scroll pans vertically
   if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -1174,10 +1523,12 @@ const startAxisZoom = (event: PointerEvent) => {
   lastAxisDownAt = now
   lastAxisDownY = event.clientY
   syncCanvasRect()
+  expandedTriggerGroupKey.value = null
   clearHoverStates()
   draggingAxisZoom.value = {
     startY: event.clientY,
     startZoom: zoom.value,
+    moved: false,
   }
   canvasRef.value?.setPointerCapture?.(event.pointerId)
 }
@@ -1195,9 +1546,9 @@ const startDragOrder = (order: OrderData, event: PointerEvent) => {
   canvasRef.value?.setPointerCapture?.(event.pointerId)
 }
 
-const startDragTrigger = (rule: LadderAutoSellRule, event: PointerEvent) => {
+const startDragTrigger = (rule: LadderDisplayTrigger, event: PointerEvent) => {
   if (event.button !== 0) return
-  if (rule.mode === 'trailing' && rule.armed) return
+  if (!isTriggerDraggable(rule)) return
   cancelHoverTimers()
   syncCanvasRect()
   draggingTrigger.value = {
@@ -1213,6 +1564,7 @@ const startDragMerge = ({ blockId, event }: { blockId: string; event: PointerEve
   if (event.button !== 0) return
   syncCanvasRect()
   expandedBlockId.value = null
+  expandedTriggerGroupKey.value = null
   draggingMergeBlockId.value = blockId
   dropTargetBlockId.value = null
   canvasRef.value?.setPointerCapture?.(event.pointerId)
@@ -1262,11 +1614,11 @@ const onPointerMove = (event: PointerEvent) => {
       }
     }
     if (hoveredTriggerId.value) {
-      const hoveredRule = visibleServerTriggerRules.value.find(r => getRuleKey(r) === hoveredTriggerId.value)
-      const ruleY = hoveredRule
-        ? (priceToPercentY(getRuleDisplayPrice(hoveredRule), viewport.value.minPrice, viewport.value.maxPrice) / 100) * canvasHeight.value
+      const hoveredGroup = visibleServerTriggerGroups.value.find(g => g.key === hoveredTriggerId.value)
+      const groupY = hoveredGroup
+        ? (priceToPercentY(getGroupDisplayPrice(hoveredGroup), viewport.value.minPrice, viewport.value.maxPrice) / 100) * canvasHeight.value
         : -999
-      if (Math.abs(pos.localY - ruleY) > 26) {
+      if (Math.abs(pos.localY - groupY) > 26) {
         cancelHoverTimers()
         hoveredTriggerId.value = null
       }
@@ -1278,7 +1630,10 @@ const onPointerMove = (event: PointerEvent) => {
     const deltaY = event.clientY - draggingAxisZoom.value.startY
     if (Math.abs(deltaY) > 4) {
       lastAxisDownAt = 0
+      draggingAxisZoom.value.moved = true
+      if (!viewportAnchor.value) captureViewportAnchor()
     }
+    if (!draggingAxisZoom.value.moved) return
     const nextZoom = Math.min(LADDER_MAX_ZOOM, Math.max(LADDER_MIN_ZOOM, Number((draggingAxisZoom.value.startZoom * Math.exp(-deltaY * 0.008)).toFixed(3))))
     zoom.value = nextZoom
     panOffsetRatio.value = clampPanOffsetRatio(panOffsetRatio.value, nextZoom)
@@ -1332,6 +1687,9 @@ const onPointerMove = (event: PointerEvent) => {
   if (Math.abs(deltaX) > Math.abs(deltaY) * 1.5 && Math.abs(deltaX) > 8) {
     return
   }
+  if (!viewportAnchor.value && captureViewportAnchor()) {
+    dragStartPan.value = panOffsetRatio.value
+  }
 
   const panDelta = (deltaY / canvasHeight.value) / zoom.value
   panOffsetRatio.value = clampPanOffsetRatio(dragStartPan.value + panDelta)
@@ -1339,9 +1697,10 @@ const onPointerMove = (event: PointerEvent) => {
 
 const onPointerUp = (event: PointerEvent) => {
   if (draggingAxisZoom.value) {
+    const moved = draggingAxisZoom.value.moved
     draggingAxisZoom.value = null
     canvasRef.value?.releasePointerCapture?.(event.pointerId)
-    persistCurrentViewport(true)
+    if (moved) persistCurrentViewport(true)
     return
   }
 
@@ -1399,10 +1758,15 @@ const onPointerUp = (event: PointerEvent) => {
   if (!pointerMoved.value) {
     if (showLayersMenu.value) {
       showLayersMenu.value = false
+    } else if (expandedTriggerGroupKey.value) {
+      expandedTriggerGroupKey.value = null
     } else if (expandedBlockId.value) {
       expandedBlockId.value = null
-    } else if (hoverPrice.value && hoverPrice.value > 0) {
-      emit('open-buy', hoverPrice.value)
+    } else {
+      const pos = updateHoverFromEvent(event)
+      if (pos && hoverPrice.value && hoverPrice.value > 0) {
+        emit('open-buy', hoverPrice.value)
+      }
     }
   } else {
     persistCurrentViewport(true)
@@ -1410,8 +1774,7 @@ const onPointerUp = (event: PointerEvent) => {
   ;(event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId)
 }
 
-const onPointerCancel = (event: PointerEvent) => {
-  // Never commit live order edits, trigger moves, or block merges on an aborted pointer gesture
+const abortActiveGestures = () => {
   draggingAxisZoom.value = null
   draggingOrder.value = null
   draggingTrigger.value = null
@@ -1421,6 +1784,11 @@ const onPointerCancel = (event: PointerEvent) => {
   pointerMoved.value = false
   hoverPrice.value = null
   clearHoverStates()
+}
+
+const onPointerCancel = (event: PointerEvent) => {
+  // Never commit live order edits, trigger moves, or block merges on an aborted pointer gesture
+  abortActiveGestures()
   try {
     canvasRef.value?.releasePointerCapture?.(event.pointerId)
   } catch {
@@ -1435,16 +1803,92 @@ const onPointerLeave = () => {
   }
 }
 
+const syncViewportFromStorage = (rawJson: string | null = readRawViewportStorage(), allowResetOnMissing = false) => {
+  if (isDragging.value || Boolean(draggingAxisZoom.value)) return
+
+  if (rawJson === null) {
+    if (!allowResetOnMissing) return
+    cancelPendingViewportPersist()
+    viewportAnchor.value = null
+    zoom.value = 1
+    panOffsetRatio.value = 0
+    if ((props.dataReady ?? true) && !props.loading && (props.currentPrice > 0 || props.blocks.length > 0)) {
+      captureViewportAnchor()
+    }
+    return
+  }
+
+  const canonical = normalizeLegacyPair(props.pair, activeExchangeId)
+  if (!canonical) return
+  const nextSaved = parseSavedViewportMap(rawJson, activeExchangeId)[canonical]
+  if (!nextSaved) return
+
+  const currentSaved = getCurrentSavedViewport()
+  const hasSavedAnchor = Boolean(nextSaved.baseCenter && nextSaved.baseSpan)
+  const effectiveNext = hasSavedAnchor
+    ? nextSaved
+    : {
+        zoom: nextSaved.zoom,
+        panOffsetRatio: nextSaved.panOffsetRatio,
+        ...(currentSaved?.baseCenter && currentSaved?.baseSpan
+          ? { baseCenter: currentSaved.baseCenter, baseSpan: currentSaved.baseSpan }
+          : {}),
+      }
+  if (areSavedViewportsEqual(currentSaved, effectiveNext)) return
+
+  cancelPendingViewportPersist()
+  if (hasSavedAnchor) {
+    viewportAnchor.value = {
+      baseCenter: nextSaved.baseCenter!,
+      baseSpan: nextSaved.baseSpan!,
+    }
+  }
+  zoom.value = nextSaved.zoom
+  panOffsetRatio.value = clampPanOffsetRatio(nextSaved.panOffsetRatio, nextSaved.zoom)
+}
+
+const handleViewportStorageSync = (event: StorageEvent) => {
+  if (event.key !== VIEWPORT_STORAGE_KEY && event.key !== null) return
+  syncViewportFromStorage(event.key === null ? null : event.newValue, true)
+}
+
+// Flush pending debounced zoom/pan before Chrome freezes background timers, so stale timers never wake up and overwrite newer scales
+const handleBeforeSuspend = () => {
+  flushPendingViewportPersist()
+  abortActiveGestures()
+}
+
+const handleWindowResume = () => {
+  syncCanvasRect()
+  syncViewportFromStorage()
+}
+
+const handlePageShow = (event: PageTransitionEvent) => {
+  if (event.persisted) handleWindowResume()
+}
+
+const handleVisibilityChange = () => {
+  if (typeof document === 'undefined') return
+  if (document.hidden) {
+    handleBeforeSuspend()
+  } else {
+    handleWindowResume()
+  }
+}
+
 watch(
   [() => props.pair, () => props.dayFilter],
   ([nextPair], [prevPair]) => {
     showLayersMenu.value = false
     expandedBlockId.value = null
+    expandedTriggerGroupKey.value = null
     clearHoverStates()
     selectedBlockIds.value = []
     if (nextPair !== prevPair) {
-      viewportAnchor.value = null
+      abortActiveGestures()
+      flushPendingViewportPersist()
       const saved = loadSavedViewport(nextPair)
+      viewportAnchor.value = saved.anchor
       zoom.value = saved.zoom
       panOffsetRatio.value = saved.panOffsetRatio
     }
@@ -1452,9 +1896,15 @@ watch(
 )
 
 watch(
-  [() => props.loading, () => props.currentPrice, () => props.blocks.length],
-  ([isLoading]) => {
-    if (!isLoading && !viewportAnchor.value && (props.currentPrice > 0 || props.blocks.length > 0)) {
+  [
+    () => props.dataReady ?? true,
+    () => props.loading,
+    () => props.currentPrice,
+    () => props.blocks.length,
+  ],
+  ([isReady, isLoading]) => {
+    // Wait for live price or open buy blocks before locking anchor so far-away moonbag orders never hijack a cold-restored scale
+    if (isReady && !isLoading && !viewportAnchor.value && (props.currentPrice > 0 || props.blocks.length > 0)) {
       captureViewportAnchor()
     }
   },
@@ -1488,13 +1938,39 @@ watch(orderDisplayMeta, (meta) => {
   }
 })
 
-watch(visibleServerTriggerRules, (nextRules) => {
-  if (hoveredTriggerId.value && !nextRules.some(rule => getRuleKey(rule) === hoveredTriggerId.value)) {
+watch(visibleServerTriggerGroups, (nextGroups) => {
+  if (hoveredTriggerId.value && !nextGroups.some(group => group.key === hoveredTriggerId.value)) {
     hoveredTriggerId.value = null
+  }
+  if (expandedTriggerGroupKey.value) {
+    const exact = nextGroups.find(group => group.key === expandedTriggerGroupKey.value && group.rules.length > 1)
+    if (exact) {
+      expandedTriggerRuleKeys = exact.rules.map(getRuleKey)
+      return
+    }
+    // If the group's lead rule was cancelled but 2+ stops remain, follow the surviving group seamlessly
+    const surviving = expandedTriggerRuleKeys.length > 0
+      ? nextGroups.find(group => group.rules.length > 1 && group.rules.some(r => expandedTriggerRuleKeys.includes(getRuleKey(r))))
+      : undefined
+    if (surviving) {
+      expandedTriggerGroupKey.value = surviving.key
+      expandedTriggerRuleKeys = surviving.rules.map(getRuleKey)
+    } else {
+      expandedTriggerGroupKey.value = null
+      expandedTriggerRuleKeys = []
+    }
   }
 })
 
 onMounted(() => {
+  window.addEventListener('storage', handleViewportStorageSync)
+  window.addEventListener('focus', handleWindowResume)
+  window.addEventListener('blur', handleBeforeSuspend)
+  window.addEventListener('pageshow', handlePageShow)
+  window.addEventListener('pagehide', handleBeforeSuspend)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  document.addEventListener('freeze', handleBeforeSuspend)
+  document.addEventListener('resume', handleWindowResume)
   if (!canvasRef.value) return
   syncCanvasRect()
   resizeObserver = new ResizeObserver(() => {
@@ -1504,11 +1980,15 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  if (persistViewportTimer) {
-    clearTimeout(persistViewportTimer)
-    persistViewportTimer = undefined
-    persistCurrentViewport(true)
-  }
+  window.removeEventListener('storage', handleViewportStorageSync)
+  window.removeEventListener('focus', handleWindowResume)
+  window.removeEventListener('blur', handleBeforeSuspend)
+  window.removeEventListener('pageshow', handlePageShow)
+  window.removeEventListener('pagehide', handleBeforeSuspend)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.removeEventListener('freeze', handleBeforeSuspend)
+  document.removeEventListener('resume', handleWindowResume)
+  flushPendingViewportPersist()
   resizeObserver?.disconnect()
   cancelHoverTimers()
 })
@@ -1874,7 +2354,7 @@ defineExpose({
 .ladder-offscreen-price {
   position: absolute;
   right: 6px;
-  z-index: 25;
+  z-index: 46;
   padding: 3px 8px;
   border-radius: 9999px;
   background: var(--color-brand-green);
@@ -1905,6 +2385,10 @@ defineExpose({
   pointer-events: none;
 }
 
+.ladder-auto-target.is-armed {
+  z-index: 18;
+}
+
 .ladder-auto-line {
   flex: 1 1 auto;
   border-top: 1px dashed rgba(59, 130, 246, 0.72);
@@ -1914,8 +2398,16 @@ defineExpose({
   border-color: rgba(168, 85, 247, 0.78);
 }
 
+.ladder-auto-target.is-buy-trailing .ladder-auto-line {
+  border-color: rgba(20, 184, 166, 0.72);
+}
+
 .ladder-auto-target.is-armed .ladder-auto-line {
   border-color: rgba(32, 178, 108, 0.9);
+}
+
+.ladder-auto-target.is-trigger-invalid .ladder-auto-line {
+  border-color: rgba(246, 70, 93, 0.9);
 }
 
 .ladder-auto-badge {
@@ -1939,6 +2431,14 @@ defineExpose({
   cursor: ns-resize;
 }
 
+.ladder-auto-badge.is-expandable {
+  cursor: pointer;
+}
+
+.ladder-auto-target.is-trigger-highlighted {
+  z-index: 34;
+}
+
 .ladder-auto-target:hover,
 .ladder-auto-target.is-trigger-hovered {
   z-index: 38;
@@ -1948,8 +2448,67 @@ defineExpose({
   z-index: 48;
 }
 
-.ladder-auto-target.is-trigger-highlighted {
-  z-index: 30;
+.ladder-auto-target.is-group-expanded {
+  z-index: 52;
+}
+
+.ladder-trigger-group-popover {
+  position: absolute;
+  right: 76px;
+  top: calc(100% + 4px);
+  min-width: 215px;
+  max-width: 280px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(32, 178, 108, 0.55);
+  background: rgba(14, 24, 20, 0.97);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: auto;
+}
+
+.ladder-trigger-group-popover.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.trigger-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 9px;
+  font-weight: 700;
+  color: #6ee7b7;
+}
+
+.trigger-group-extreme {
+  color: var(--color-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.trigger-group-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.trigger-group-row-main {
+  white-space: nowrap;
 }
 
 .ladder-auto-target.is-trigger-highlighted .ladder-auto-badge {
@@ -1962,10 +2521,22 @@ defineExpose({
   color: #e9d5ff;
 }
 
+.ladder-auto-target.is-buy-trailing .ladder-auto-badge {
+  background: #0d2f2c;
+  border-color: rgba(20, 184, 166, 0.7);
+  color: #99f6e4;
+}
+
 .ladder-auto-target.is-armed .ladder-auto-badge {
   background: #123325;
   border-color: rgba(32, 178, 108, 0.72);
   color: #6ee7b7;
+}
+
+.ladder-auto-target.is-trigger-invalid .ladder-auto-badge {
+  background: #36151c;
+  border-color: rgba(246, 70, 93, 0.85);
+  color: #fda4af;
 }
 
 .ladder-auto-axis {
@@ -1981,14 +2552,52 @@ defineExpose({
   cursor: ns-resize;
 }
 
+.ladder-auto-axis.has-group-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 1px 4px;
+  font-size: 8.5px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.trigger-axis-count {
+  flex-shrink: 0;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.trigger-axis-count:hover {
+  background: rgba(16, 185, 129, 0.48);
+  color: #ecfdf5;
+}
+
 .ladder-auto-target.is-trailing .ladder-auto-axis {
   background: #341f4d;
   color: #f3e8ff;
 }
 
+.ladder-auto-target.is-buy-trailing .ladder-auto-axis {
+  background: #0f3d39;
+  color: #ccfbf1;
+}
+
 .ladder-auto-target.is-armed .ladder-auto-axis {
   background: #133c2a;
   color: #d1fae5;
+}
+
+.ladder-auto-target.is-trigger-invalid .ladder-auto-axis {
+  background: #4c1722;
+  color: #ffe4e6;
 }
 
 .ladder-order-row {
@@ -2002,6 +2611,10 @@ defineExpose({
   pointer-events: none;
 }
 
+.ladder-order-row.is-order-highlighted {
+  z-index: 30;
+}
+
 .ladder-order-row:hover,
 .ladder-order-row.is-order-hovered {
   z-index: 38;
@@ -2009,10 +2622,6 @@ defineExpose({
 
 .ladder-order-row.is-order-dragging {
   z-index: 48;
-}
-
-.ladder-order-row.is-order-highlighted {
-  z-index: 30;
 }
 
 .ladder-order-row.is-order-highlighted .ladder-order-line {
@@ -2150,6 +2759,7 @@ defineExpose({
   height: 6px;
   border-radius: 9999px;
   transform: translateY(-50%);
+  transition: transform 120ms ease, box-shadow 120ms ease;
 }
 
 .ladder-anchor-dot.is-profit {
@@ -2158,6 +2768,12 @@ defineExpose({
 
 .ladder-anchor-dot.is-loss {
   background: var(--color-brand-red);
+}
+
+.ladder-anchor-dot.is-highlighted {
+  z-index: 42;
+  transform: translateY(-50%) scale(1.45);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
 }
 
 .ladder-block-slot {

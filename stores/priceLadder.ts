@@ -25,11 +25,14 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
     {}
   )
 
+  const config = useRuntimeConfig()
+  const exchangeId = (config.public.exchange || 'bybit').trim().toLowerCase()
+
   const migrateLegacyRecordKeys = <T>(record: Record<string, T>): { next: Record<string, T>; changed: boolean } => {
     let changed = false
     const next: Record<string, T> = {}
     for (const [pair, val] of Object.entries(record)) {
-      const canonical = normalizeLegacyPair(pair)
+      const canonical = normalizeLegacyPair(pair, exchangeId)
       if (canonical !== pair) changed = true
       if (!(canonical in next) || canonical === pair) {
         next[canonical] = val
@@ -212,6 +215,32 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
     }
   }
 
+  const syncRecordFromStorage = <T>(
+    key: string,
+    target: { value: Record<string, T> }
+  ) => {
+    if (!import.meta.client) return
+    try {
+      const raw = window.localStorage.getItem(key)
+      if (raw === null) {
+        if (Object.keys(target.value).length > 0) target.value = {}
+        return
+      }
+      if (!raw || raw === JSON.stringify(target.value)) return
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+      target.value = migrateLegacyRecordKeys(parsed as Record<string, T>).next
+    } catch {
+      // Ignore malformed storage entries
+    }
+  }
+
+  const syncFromStorage = () => {
+    syncRecordFromStorage('trading_ladder_merged_groups', mergedGroupsByPair)
+    syncRecordFromStorage('trading_ladder_auto_sell_rules', autoSellRulesByPair)
+    syncRecordFromStorage('trading_ladder_sell_attributions', sellAttributionsByPair)
+  }
+
   return {
     mergedGroupsByPair,
     autoSellRulesByPair,
@@ -224,5 +253,6 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
     setAutoSellRule,
     removeAutoSellRule,
     recordBlockSellAttribution,
+    syncFromStorage,
   }
 })

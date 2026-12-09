@@ -1,7 +1,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useAuthStore } from '~/stores/auth'
 import { usePriceLadderStore } from '~/stores/priceLadder'
-import type { ServerAutoTriggerRule, ServerTriggerMode } from '~/utils/autoTriggerMath'
+import { isBuyTriggerRule, isQuoteBuyTrigger, type ServerAutoTriggerRule, type ServerTriggerMode } from '~/utils/autoTriggerMath'
 import { isHttpStatusCode } from '~/utils/httpErrors'
 
 export interface UpsertTriggerPayload {
@@ -11,16 +11,20 @@ export interface UpsertTriggerPayload {
   sourceOrderIds: string[]
   mode: ServerTriggerMode
   entryPrice: number
+  targetPrice?: number
   qty: number
+  quoteAmount?: number
   profitPct: number
   trailPct: number
 }
 
 export const useServerTriggers = ({
+  exchangeName = 'Биржа',
   onToast,
   onTradeAlert,
   onTriggerExecuted,
 }: {
+  exchangeName?: string
   onToast: (tone: 'success' | 'error', message: string) => void
   onTradeAlert: (title: string, body: string, tone: 'success' | 'error') => void
   onTriggerExecuted: () => void
@@ -62,16 +66,26 @@ export const useServerTriggers = ({
         hasNewFinished = true
 
         if (rule.status === 'triggered') {
-          if (rule.sourceOrderIds.length > 1) {
-            ladderStore.recordBlockSellAttribution(rule.pair, rule.sourceOrderIds, rule.qty)
+          if (isBuyTriggerRule(rule)) {
+            const baseCoin = rule.pair.split('/')[0] ?? ''
+            const amountLabel = isQuoteBuyTrigger(rule)
+              ? `$${rule.quoteAmount ?? 0}`
+              : `${rule.qty} ${baseCoin}`.trim()
+            const msg = `Трейл-покупка ${rule.pair}: ${amountLabel} @ ${rule.triggeredPrice ?? rule.targetPrice}`
+            onToast('success', msg)
+            onTradeAlert(`${exchangeName}: трейл-покупка сработала`, msg, 'success')
+          } else {
+            if (rule.sourceOrderIds.length > 1) {
+              ladderStore.recordBlockSellAttribution(rule.pair, rule.sourceOrderIds, rule.qty)
+            }
+            const msg = `${rule.mode === 'trailing' ? 'Трейлинг' : 'Автопродажа'} ${rule.pair}: ${rule.qty} @ ${rule.triggeredPrice ?? rule.targetPrice}`
+            onToast('success', msg)
+            onTradeAlert(`${exchangeName}: автопродажа сработала`, msg, 'success')
           }
-          const msg = `${rule.mode === 'trailing' ? 'Трейлинг' : 'Автопродажа'} ${rule.pair}: ${rule.qty} @ ${rule.triggeredPrice ?? rule.targetPrice}`
-          onToast('success', msg)
-          onTradeAlert('Bybit: автопродажа сработала', msg, 'success')
         } else if (rule.status === 'failed') {
           const msg = `Ошибка триггера ${rule.pair}: ${rule.lastError || 'отклонён биржей'}`
           onToast('error', msg)
-          onTradeAlert('Bybit: ошибка триггера', msg, 'error')
+          onTradeAlert(`${exchangeName}: ошибка триггера`, msg, 'error')
         }
       }
 

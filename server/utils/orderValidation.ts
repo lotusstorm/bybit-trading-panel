@@ -29,12 +29,12 @@ const asRecord = (body: unknown) => {
     return body as Record<string, unknown>
 }
 
-const readSymbol = (value: unknown) => {
+const readSymbol = (value: unknown, exchangeId?: string) => {
     if (typeof value !== 'string') {
         throw createError({ statusCode: 400, statusMessage: 'Symbol is required' })
     }
 
-    const symbol = normalizeLegacySymbol(value)
+    const symbol = normalizeLegacySymbol(value, exchangeId)
     if (!SYMBOL_RE.test(symbol)) {
         throw createError({ statusCode: 400, statusMessage: 'Invalid symbol' })
     }
@@ -87,7 +87,7 @@ const readOptionalOrderLinkId = (value: unknown): string | undefined => {
     return value
 }
 
-export const readValidatedOrder = (body: unknown): ValidatedOrder => {
+export const readValidatedOrder = (body: unknown, exchangeId?: string): ValidatedOrder => {
     const record = asRecord(body)
     const orderType = readOrderType(record.orderType)
     const price = orderType === 'Market'
@@ -95,7 +95,7 @@ export const readValidatedOrder = (body: unknown): ValidatedOrder => {
         : readPositiveNumber(record.price, 'price')
 
     return {
-        symbol: readSymbol(record.symbol),
+        symbol: readSymbol(record.symbol, exchangeId),
         side: readSide(record.side as RawOrderSide),
         orderType,
         qty: readPositiveNumber(record.qty, 'qty'),
@@ -106,49 +106,49 @@ export const readValidatedOrder = (body: unknown): ValidatedOrder => {
     }
 }
 
-export const readValidatedOrderEdit = (body: unknown) => {
+export const readValidatedOrderEdit = (body: unknown, exchangeId?: string) => {
     const record = asRecord(body)
 
     return {
         orderId: readOrderId(record.orderId),
-        symbol: readSymbol(record.symbol),
+        symbol: readSymbol(record.symbol, exchangeId),
         side: readSide(record.side as RawOrderSide),
         qty: readOptionalPositiveNumber(record.qty, 'qty'),
         price: readPositiveNumber(record.price, 'price'),
     }
 }
 
-export const readValidatedOrderCancel = (body: unknown) => {
+export const readValidatedOrderCancel = (body: unknown, exchangeId?: string) => {
     const record = asRecord(body)
 
     return {
         orderId: readOrderId(record.orderId),
-        symbol: readSymbol(record.symbol),
+        symbol: readSymbol(record.symbol, exchangeId),
     }
 }
 
-export const readValidatedSymbolQuery = (value: unknown, fallback: string) => {
-    if (value === undefined || value === null || value === '') return readSymbol(fallback)
-    return readSymbol(value)
+export const readValidatedSymbolQuery = (value: unknown, fallback: string, exchangeId?: string) => {
+    if (value === undefined || value === null || value === '') return readSymbol(fallback, exchangeId)
+    return readSymbol(value, exchangeId)
 }
 
-export const readValidatedCoinQuery = (value: unknown, fallback = 'USDT') => {
+export const readValidatedCoinQuery = (value: unknown, fallback = 'USDT', exchangeId?: string) => {
     const raw = (value === undefined || value === null || value === '') ? fallback : value
     if (typeof raw !== 'string') {
         throw createError({ statusCode: 400, statusMessage: 'Invalid coin' })
     }
-    const coin = normalizeLegacyCoin(raw)
+    const coin = normalizeLegacyCoin(raw, exchangeId)
     if (!COIN_RE.test(coin)) {
         throw createError({ statusCode: 400, statusMessage: 'Invalid coin' })
     }
     return coin
 }
 
-export const readValidatedPair = (value: unknown) => {
+export const readValidatedPair = (value: unknown, exchangeId?: string) => {
     if (typeof value !== 'string') {
         throw createError({ statusCode: 400, statusMessage: 'Invalid pair' })
     }
-    const pair = normalizeLegacyPair(value)
+    const pair = normalizeLegacyPair(value, exchangeId)
     if (!PAIR_RE.test(pair)) {
         throw createError({ statusCode: 400, statusMessage: 'Invalid pair format (expected BASE/QUOTE)' })
     }

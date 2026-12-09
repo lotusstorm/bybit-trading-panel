@@ -1,3 +1,5 @@
+import { useServerExchange } from '~/server/exchanges'
+
 const splitOrigins = (value: unknown) => {
   if (typeof value !== 'string') return []
 
@@ -18,8 +20,13 @@ export default defineNitroPlugin(() => {
   const origins = splitOrigins(config.corsOrigins)
   const apiBase = config.public.apiBase
 
-  if (!hasValue(config.bybitApiKey) || !hasValue(config.bybitApiSecret)) {
-    warnConfig('BYBIT_API_KEY or BYBIT_API_SECRET is missing. Bybit API routes will fail.')
+  try {
+    const exchange = useServerExchange()
+    for (const warning of exchange.getConfigWarnings()) {
+      warnConfig(warning)
+    }
+  } catch (error) {
+    warnConfig(error instanceof Error ? error.message : 'Invalid EXCHANGE_PROVIDER configuration.')
   }
 
   if (!hasValue(config.masterPassword)) {

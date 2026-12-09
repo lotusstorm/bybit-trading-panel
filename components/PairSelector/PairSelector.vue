@@ -55,7 +55,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import { onClickOutside } from '@vueuse/core'
-import { LEGACY_COIN_ALIASES } from '~/utils/constants'
+import { getLegacyCoinAliases } from '~/utils/constants'
 
 const props = defineProps<{
   activePair: string
@@ -71,6 +71,8 @@ const rootRef = ref<HTMLElement | null>(null)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const isOpen = ref(false)
 const marketStore = useMarketStore()
+const config = useRuntimeConfig()
+const legacyAliases = getLegacyCoinAliases(config.public.exchange || 'bybit')
 const search = ref('')
 
 const closeDropdown = () => {
@@ -97,7 +99,7 @@ const allPairs = computed(() => marketStore.availablePairs)
 const filteredPairs = computed(() => {
   if (!search.value) return allPairs.value
   const q = search.value.trim().toLowerCase()
-  const aliasTarget = LEGACY_COIN_ALIASES[q.toUpperCase()]?.toLowerCase()
+  const aliasTarget = legacyAliases[q.toUpperCase()]?.toLowerCase()
   return allPairs.value.filter((p) => {
     const lower = p.toLowerCase()
     return lower.includes(q) || (aliasTarget ? lower.startsWith(`${aliasTarget}/`) : false)

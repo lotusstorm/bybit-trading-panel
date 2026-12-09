@@ -7,7 +7,7 @@ import {
   serializeBybitQuery,
   signBybitV5Payload,
   stripUndefined,
-} from '../server/utils/bybit.ts'
+} from '../server/exchanges/bybit/client.ts'
 import { getErrorMessage } from '../server/utils/error.ts'
 import { normalizeSpotLimitOrder } from '../server/utils/instrumentRules.ts'
 import { getStepDecimals } from '../utils/numberFormat.ts'
@@ -237,5 +237,32 @@ describe('native Bybit V5 REST client helpers', () => {
 
     assert.equal(normalizeSpotPrice(65.321, 'Sell', rules), '65.33')
     assert.equal(normalizeSpotPrice(65.329, 'Buy', rules), '65.32')
+  })
+
+  test('normalizeSpotMarketBuyQuote floors USDT amount to quotePrecision and enforces minOrderAmt', async () => {
+    const { normalizeSpotMarketBuyQuote } = await import('../server/utils/instrumentRules.ts')
+    const prevCreateError = globalThis.createError
+    globalThis.createError = ({ statusCode, statusMessage }) => Object.assign(new Error(statusMessage), { statusCode, statusMessage })
+    const rules = {
+      qtyStep: '0.01',
+      quotePrecision: '0.01',
+      tickSize: '0.01',
+      minOrderQty: 0.01,
+      maxOrderQty: 10000,
+      minOrderAmt: 5,
+      maxOrderAmt: 100000,
+    }
+    try {
+      const ok = normalizeSpotMarketBuyQuote({ symbol: 'SOLUSDT', quoteAmount: 49.999 }, rules)
+      assert.equal(ok.side, 'Buy')
+      assert.equal(ok.qty, '49.99')
+      assert.throws(
+        () => normalizeSpotMarketBuyQuote({ symbol: 'SOLUSDT', quoteAmount: 4.5 }, rules),
+        /below exchange minimum 5/
+      )
+    } finally {
+      if (prevCreateError === undefined) delete globalThis.createError
+      else globalThis.createError = prevCreateError
+    }
   })
 })

@@ -8,7 +8,7 @@ Operational handbook for AI coding agents working in this repository. Keep chang
 
 - **What it is:** Compact (`400px`) Bybit Spot trading terminal with visual price ladder (`Стакан`), server-side 24/7 Auto & Trailing triggers, and PnL analytics (`Статистика`). Runs both as a local web app (`http://localhost:3000/#/`) and as a **Chrome Side Panel MV3 Extension** (`.output/public` + `.output/bybit-trading-panel-extension.zip`).
 - **Stack:** Bun `>= 1.4`, Nuxt `4.7` (`ssr: false`, hash router), Vue `3.5`, Pinia `4`, Tailwind CSS `v4`, TypeScript.
-- **Lean by design:** Only 6 runtime dependencies. Bybit V5 REST (`server/utils/bybit.ts`), HS256 JWT (`server/utils/jwt.ts`), and the 24/7 WS trigger watcher (`server/plugins/auto-trigger-watcher.ts`) are implemented natively with `fetch`, `WebSocket`, and `node:crypto`. Do **not** add heavy external SDKs or UI libraries unless clearly justified.
+- **Lean & decoupled by design (DIP):** Only 6 runtime dependencies. All exchange integrations sit behind Ports & Adapters: `IServerExchange` (`server/exchanges/types.ts` + registry `server/exchanges/index.ts`), `ITradingProvider` (`services/api/`), and `IExchangeRealtimeStream` (`services/realtime/`). Native `fetch`, `WebSocket`, and `node:crypto` power the Bybit adapter (`server/exchanges/bybit/`, `services/realtime/BybitRealtimeStream.ts`), HS256 JWT (`server/utils/jwt.ts`), and the 24/7 trigger watcher (`server/plugins/auto-trigger-watcher.ts`). Do **not** couple app logic, routes, stores, or UI to a specific exchange or add heavy external SDKs.
 - **Browser Support Policy:** Target modern Chromium (Chrome 121+ / Chrome Side Panel) and Baseline Newly Available features. Adopt lightweight CSS fallbacks (`@supports not (...)`) where recommended by Modern Web Guidance; avoid JS polyfill bloat.
 
 ---
@@ -21,10 +21,12 @@ Operational handbook for AI coding agents working in this repository. Keep chang
 | **Layout & Auth gate** | `layouts/default.vue` | `400px` locked shell, accessible modal login `<form>` (`role="dialog"`, `inert` backdrop) |
 | **Ladder & Trading UI** | `components/Cup/` | `PriceLadderCanvas.vue` (canvas/zoom/pan/drag), `LadderBatchBar.vue` (multi-block Limit/Auto/Trailing/Cancel/Market bar), `BuyBlockCard.vue` (block card & drawer), `QuickBuyBar.vue` (Limit/Grid buy + `NEW BE`), `TradingStatsPanel.vue` (PnL, SVG equity, portfolio, CSV) |
 | **Pair controls** | `components/PairSelector/`, `components/TabsPinned/` | Searchable pair picker (with legacy ticker aliases) & pinned pair tabs |
-| **Client composables** | `composables/` | `useBybitWS.ts` (shared public/private WS), `useServerTriggers.ts` (5s trigger polling & CRUD), `usePairSwipe.ts` (horizontal trackpad/touch pair switch), `useTradeAlerts.ts` (Web Audio + `chrome.notifications`), `useApiFetch.ts` |
+| **Client adapters (DIP)** | `services/` | `services/api/` (`HttpTradingProvider` -> `/api/exchange/*`, `useTradingProvider()`), `services/realtime/` (`useExchangeStream()` registry + `BybitRealtimeStream.ts`) |
+| **Client composables** | `composables/` | `useServerTriggers.ts` (5s trigger polling & CRUD), `usePairSwipe.ts` (horizontal trackpad/touch pair switch), `useTradeAlerts.ts` (Web Audio + `chrome.notifications`), `useApiFetch.ts` |
 | **Stores (Pinia)** | `stores/` | `auth.ts`, `market.ts` (pairs, rules, live ticker, legacy alias migration), `orders.ts`, `priceLadder.ts` (merges, sell attributions, limit rule metadata) |
-| **Pure domain logic** | `utils/` | DOM-free trading math & formatters (`tradeMatchingEngine.ts`, `priceLadderModel.ts`, `tradingStatsModel.ts`, `autoTriggerMath.ts`, `numberFormat.ts`, `tradeHistoryCache.ts`, `walletBalance.ts`, `constants.ts`, `httpErrors.ts`). **All new trading math belongs here with unit tests.** |
-| **Server API & 24/7 bot** | `server/` | `server/api/auth/*`, `server/api/bybit/*`, `server/api/triggers/*`, `server/plugins/auto-trigger-watcher.ts` (real-time Bybit Spot WS + REST fallback), `server/middleware/cors.ts`, `server/utils/*` |
+| **Pure domain logic** | `utils/`, `types/exchange.ts` | Exchange-agnostic ports (`ITradingProvider`, `IExchangeRealtimeStream`, `OrderStreamUpdate`) & DOM-free trading math (`tradeMatchingEngine.ts`, `priceLadderModel.ts`, `tradingStatsModel.ts`, `autoTriggerMath.ts`, `numberFormat.ts`, `tradeHistoryCache.ts`, `walletBalance.ts`, `constants.ts`, `httpErrors.ts`). **All new trading math belongs here with unit tests.** |
+| **Server exchanges (DIP)** | `server/exchanges/` | `types.ts` (`IServerExchange`, `IExchangeTickerStream`), `index.ts` (adapter registry + `useServerExchange()`), `bybit/` (isolated Bybit V5 REST/WS/executions adapter) |
+| **Server API & 24/7 bot** | `server/` | `server/api/auth/*`, `server/api/exchange/*`, `server/api/triggers/*`, `server/plugins/auto-trigger-watcher.ts` (exchange-agnostic 24/7 stream + REST fallback), `server/middleware/cors.ts`, `server/utils/*` (`instrumentRules.ts`, `tradeHistoryStore.ts`, `autoTriggerStore.ts`) |
 | **Chrome Extension** | `public/`, `scripts/` | `manifest.json` (MV3), `background.js` (stateless SW), `icons/icon-{16,48,128}.png`, `validate-extension-build.mjs`, `package-extension.mjs` |
 | **Tests** | `tests/*.test.mjs` | Fast Bun unit tests for matching, ladder geometry, stats, JWT, Bybit REST client, executions cache, auto-trigger math |
 
@@ -43,9 +45,9 @@ Operational handbook for AI coding agents working in this repository. Keep chang
 4. **Idempotent 24/7 Trigger Execution:**
    - Reuse a single `orderLinkId` across transient retries in `auto-trigger-watcher.ts` (treat Bybit `110072` duplicate `orderLinkId` as permanent, never retry).
    - Re-verify the active trigger record and `updatedAt` right before calling `submitOrder` so cancelled/edited rules can never fire.
-5. **Testnet Parity:**
-   - Both server (`useBybitClient`, `usePublicBybitClient`, `auto-trigger-watcher.ts`) and browser (`useBybitWS.ts` via `runtimeConfig.public.bybitTestnet`) must switch endpoints cleanly when `BYBIT_TESTNET=true`.
-   - Public endpoints (`/api/bybit/symbols`, `/api/bybit/tickers`) must use `usePublicBybitClient()` so they work even before private API keys are configured.
+5. **Testnet Parity & Public Endpoint Safety:**
+   - Both server adapters (`useServerExchange()`, `auto-trigger-watcher.ts`) and browser realtime adapters (`useExchangeStream()` via `runtimeConfig.public.exchangeTestnet` / `bybitTestnet`) must switch endpoints cleanly when `EXCHANGE_TESTNET=true` or `BYBIT_TESTNET=true`.
+   - Public endpoints (`/api/exchange/symbols`, `/api/exchange/tickers`) must work through `IServerExchange` even before private API keys are configured.
 6. **Atomic Disk Writes & Bounded Memory:**
    - Persist local JSON stores (`.data/auto-triggers.json`, `.data/executions-cache/*.json`) atomically via temp file + `fs.renameSync`.
    - Every in-memory cache (`memoryByPair`, `memoryCache`, `attempts`, `seenFinishedTriggerIds`, `prewarmedAtBySymbol`) must have a hard size cap/LRU or active-set pruning.

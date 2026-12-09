@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { describe, test } from 'bun:test'
+
+import { createServerExchangeRegistry } from '../server/exchanges/index.ts'
+import {
+  getTriggersFilePath,
+  listServerTriggers,
+  removeServerTriggerById,
+  upsertServerTrigger,
+} from '../server/utils/autoTriggerStore.ts'
+import { getAllSpotInstrumentRules, getSpotInstrumentRules, normalizeSpotLimitOrder } from '../server/utils/instrumentRules.ts'
+import { getCachedTradeHistory, invalidateTradeHistoryCache } from '../server/utils/tradeHistoryStore.ts'
+import { resolveExchangeDisplayName } from '../services/api/index.ts'
+import { mapBybitOrderPayload } from '../services/realtime/BybitRealtimeStream.ts'
+import { isTransientExecutionError } from '../utils/autoTriggerMath.ts'
+import { normalizeLegacyCoin, normalizeLegacyPair, normalizeLegacySymbol } from '../utils/constants.ts'
+
+describe('exchange dependency inversion (ports & adapters)', () => {
+  test('resolves swapped exchange adapters by config and isolates caches per exchange id', async () => {
+    const registry = createServerExchangeRegistry()
+    const createFakeExchange = (id, displayName, tickSize) => ({
+      id,
+      displayName,
+      isConfigured: () => true,
+      getConfigWarnings: () => [],
+      fetchSpotInstruments: async () => [
+        {
+          symbol: 'ETHUSDT',
+          pair: 'ETH/USDT',
+          baseCoin: 'ETH',
+          quoteCoin: 'USDT',
+          status: 'Trading',
+          qtyStep: '0.0001',
+          quotePrecision: '0.01',
+          tickSize,
+          minOrderQty: 0.001,
+          maxOrderQty: 1000,
+          minOrderAmt: 5,
+          maxOrderAmt: 1_000_000,
+        },
+      ],
+      fetchSpotInstrument: async (symbol) => ({
+        symbol,
+        pair: 'ETH/USDT',
+        baseCoin: 'ETH',
+        quoteCoin: 'USDT',
+        status: 'Trading',
+        qtyStep: '0.0001',
+        quotePrecision: '0.01',
+        tickSize,
+        minOrderQty: 0.001,
+        maxOrderQty: 1000,
+        minOrderAmt: 5,
+        maxOrderAmt: 1_000_000,
+      }),
+      fetchSpotTickers: async () => ({ ETHUSDT: { price: 2500, change24h: 1.5 } }),
+      openPublicTickerStream: () => ({
+        isOpen: () => true,
+        isSubscribed: () => true,
+        setSymbols: () => {},
+        close: () => {},
+      }),
+      getBalance: async () => 100,
+      getActiveOrders: async () => [],
+      fetchTradeHistoryRange: async () => [],
+      createLimitOrder: async () => ({ orderId: `${id}-order-1` }),
+      createMarketOrder: async () => ({ orderId: `${id}-mkt-1` }),
+      amendOrder: async (req) => ({ orderId: `${id}-replaced-${req.side}-${req.orderId}` }),
+      cancelOrder: async () => {},
+      createRealtimeAuthPayload: async () => ({ listenKey: `${id}-key` }),
+    })
+
+    registry.register('binance-mock', () => createFakeExchange('binance-mock', 'Binance', '0.01'))
+    registry.register('coinbase-mock', () => createFakeExchange('coinbase-mock', 'Coinbase', '0.1'))
+
+    const binance = registry.resolve({ exchangeProvider: 'binance-mock' })
+    const coinbase = registry.resolve({ exchangeProvider: 'coinbase-mock' })
+    assert.equal(binance.displayName, 'Binance')
+    assert.equal(coinbase.displayName, 'Coinbase')
+
+    // Instrument rules cache is isolated by exchange.id — Binance and Coinbase never bleed into each other
+    const binanceRules = await getAllSpotInstrumentRules(binance, 'USDT')
+    const coinbaseRules = await getAllSpotInstrumentRules(coinbase, 'USDT')
+    assert.equal(binanceRules[0].tickSize, '0.01')
+    assert.equal(coinbaseRules[0].tickSize, '0.1')
+
+    const cbSingle = await getSpotInstrumentRules(coinbase, 'ETHUSDT')
+    const normalized = normalizeSpotLimitOrder(
+      { symbol: 'ETHUSDT', side: 'Sell', qty: 0.01, price: 2500.01 },
+      cbSingle
+    )
+    assert.equal(normalized.price, '2500.1')
+
+    assert.throws(
+      () => registry.resolve({ exchangeProvider: 'unknown-dex' }),
+      /Unsupported exchange provider "unknown-dex"/
+    )
+  })
+
+  test('namespaces incremental trade history cache per exchange adapter without Bybit coupling', async () => {
+    const exchangeId = 'zztest_binance'
+    const symbol = 'SOLUSDT'
+    const cacheDir = path.join(process.cwd(), '.data', 'executions-cache', exchangeId)
+    let fetchCalls = 0
+    const now = Date.now()
+
+    const mockExchange = {
+      id: exchangeId,
+      fetchTradeHistoryRange: async () => {
+        fetchCalls += 1
+        return [
+          {
+            id: 'bin-exec-1',
+            orderId: 'bin-ord-1',
+            type: 'BUY',
+            price: 150,
+            qty: 1,
+            amount: 150,
+            timestamp: now - 60_000,
+          },
+        ]
+      },
+    }
+
+    try {
+      const first = await getCachedTradeHistory(mockExchange, symbol, 7, false)
+      assert.equal(first.length, 1)
+      assert.equal(first[0].id, 'bin-exec-1')
+      assert.equal(fetchCalls, 1)
+
+      // Fresh cache hit makes zero exchange requests
+      const second = await getCachedTradeHistory(mockExchange, symbol, 7, false)
+      assert.equal(second.length, 1)
+      assert.equal(fetchCalls, 1)
+
+      // Invalidation forces an incremental refresh on next call
+      invalidateTradeHistoryCache(symbol, exchangeId)
+      await getCachedTradeHistory(mockExchange, symbol, 7, false)
+      assert.equal(fetchCalls, 2)
+
+      assert.ok(fs.existsSync(path.join(cacheDir, `${symbol}.json`)))
+    } finally {
+      fs.rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  test('normalizes raw Bybit WS order payloads and resolves exchange display names', () => {
+    const filled = mapBybitOrderPayload({
+      orderId: 'o1',
+      symbol: 'BTCUSDT',
+      side: 'Buy',
+      price: '48000',
+      qty: '0.01',
+      leavesQty: '0',
+      avgPrice: '47990',
+      orderStatus: 'Filled',
+    })
+    assert.equal(filled.side, 'BUY')
+    assert.equal(filled.isFilled, true)
+    assert.equal(filled.isClosed, true)
+    assert.equal(filled.isActive, false)
+    assert.equal(filled.avgPrice, 47990)
+
+    const active = mapBybitOrderPayload({
+      orderId: 'o2',
+      symbol: 'BTCUSDT',
+      side: 'Sell',
+      price: '50000',
+      qty: '0.02',
+      leavesQty: '0.015',
+      orderStatus: 'PartiallyFilled',
+    })
+    assert.equal(active.side, 'SELL')
+    assert.equal(active.qty, 0.015)
+    assert.equal(active.isActive, true)
+    assert.equal(active.isPartiallyFilled, true)
+    assert.equal(active.isClosed, false)
+
+    assert.equal(resolveExchangeDisplayName('bybit'), 'Bybit')
+    assert.equal(resolveExchangeDisplayName('binance'), 'Binance')
+    assert.equal(resolveExchangeDisplayName('coinbase'), 'Coinbase')
+    assert.equal(resolveExchangeDisplayName('kraken', 'Kraken Pro'), 'Kraken Pro')
+  })
+
+  test('applies Bybit-only legacy TON->GRAM alias exclusively on bybit while keeping TON on Binance/Coinbase', () => {
+    assert.equal(normalizeLegacyCoin('TON', 'bybit'), 'GRAM')
+    assert.equal(normalizeLegacyPair('TON/USDT', 'bybit'), 'GRAM/USDT')
+    assert.equal(normalizeLegacySymbol('TONUSDT', 'bybit'), 'GRAMUSDT')
+
+    assert.equal(normalizeLegacyCoin('TON', 'binance'), 'TON')
+    assert.equal(normalizeLegacyPair('TON/USDT', 'binance'), 'TON/USDT')
+    assert.equal(normalizeLegacySymbol('TONUSDT', 'binance'), 'TONUSDT')
+    assert.equal(normalizeLegacyPair('TON/USD', 'coinbase'), 'TON/USD')
+  })
+
+  test('isolates persisted 24/7 auto-triggers per exchange id and classifies generic duplicate/min errors as permanent', () => {
+    const testExchange = 'zztest_binance'
+    const file = getTriggersFilePath(testExchange)
+    assert.ok(file.endsWith(`auto-triggers-${testExchange}.json`))
+    assert.ok(getTriggersFilePath('bybit').endsWith('auto-triggers.json'))
+
+    try {
+      const rule = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'TON/USDT',
+        blockId: 'order-1',
+        sourceOrderIds: ['order-1'],
+        mode: 'trailing',
+        entryPrice: 5,
+        qty: 10,
+        profitPct: 4,
+        trailPct: 1.5,
+      })
+
+      const binanceList = listServerTriggers('TON/USDT', testExchange)
+      assert.equal(binanceList.length, 1)
+      assert.equal(binanceList[0].id, rule.id)
+      assert.equal(removeServerTriggerById(rule.id, testExchange), true)
+      assert.equal(listServerTriggers('TON/USDT', testExchange).length, 0)
+    } finally {
+      fs.rmSync(file, { force: true })
+    }
+
+    assert.equal(isTransientExecutionError('Duplicate order sent'), false)
+    assert.equal(isTransientExecutionError('order amount is below exchange minimum 5'), false)
+    assert.equal(isTransientExecutionError('Binance HTTP 429 (-1003: Too many requests)'), true)
+  })
+})

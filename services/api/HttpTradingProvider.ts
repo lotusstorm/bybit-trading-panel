@@ -1,11 +1,24 @@
-import type { ITradingProvider, OrderData, TradeData } from '~/types'
+import type { BalanceMode, ExchangeId, ITradingProvider, InstrumentRules, OrderData, SpotTickerPrice, TradeData } from '~/types'
 import type { OrderSide, TimeFilter } from '~/utils/constants'
 import { useAuthStore } from '~/stores/auth'
 import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
 
-export class BybitProvider implements ITradingProvider {
+/**
+ * Exchange-agnostic HTTP Trading Provider.
+ * Talks exclusively to the local backend's /api/exchange/* endpoints, which delegate
+ * to whichever IServerExchange adapter is configured via EXCHANGE_PROVIDER.
+ */
+export class HttpTradingProvider implements ITradingProvider {
+  readonly exchangeId: ExchangeId
+  readonly exchangeName: string
   lastError = ''
   lastCreatedOrderId = ''
+  lastEditedOrderId = ''
+
+  constructor(options: { exchangeId: ExchangeId; exchangeName: string }) {
+    this.exchangeId = options.exchangeId
+    this.exchangeName = options.exchangeName
+  }
 
   async init(): Promise<void> {}
 
@@ -26,22 +39,36 @@ export class BybitProvider implements ITradingProvider {
     console.error(error)
   }
 
+  async getInstrumentRules(): Promise<InstrumentRules[]> {
+    return await useApiFetch<InstrumentRules[]>('/api/exchange/symbols?details=true')
+  }
+
+  async getTickers(pairs: string[]): Promise<Record<string, SpotTickerPrice>> {
+    const symbolsQuery = pairs.map(p => p.replace('/', '')).filter(Boolean).join(',')
+    if (!symbolsQuery) return {}
+    return await useApiFetch<Record<string, SpotTickerPrice>>(
+      `/api/exchange/tickers?symbols=${encodeURIComponent(symbolsQuery)}`
+    )
+  }
+
   async getOrders(pair: string): Promise<OrderData[]> {
     const symbol = encodeURIComponent(pair.replace('/', ''))
-    return await useApiFetch<OrderData[]>(`/api/bybit/orders?symbol=${symbol}`, { headers: this.headers })
+    return await useApiFetch<OrderData[]>(`/api/exchange/orders?symbol=${symbol}`, { headers: this.headers })
   }
 
   async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number | undefined, side: OrderSide): Promise<boolean> {
-    const bybitSymbol = symbol.replace('/', '')
+    const normalizedSymbol = symbol.replace('/', '')
     this.lastError = ''
+    this.lastEditedOrderId = ''
     try {
-      await useApiFetch('/api/bybit/edit-order', {
+      const res = await useApiFetch<{ success?: boolean; orderId?: string }>('/api/exchange/edit-order', {
         method: 'POST',
         headers: this.headers,
         body: newQty !== undefined
-          ? { orderId, price: newPrice, qty: newQty, symbol: bybitSymbol, side }
-          : { orderId, price: newPrice, symbol: bybitSymbol, side },
+          ? { orderId, price: newPrice, qty: newQty, symbol: normalizedSymbol, side }
+          : { orderId, price: newPrice, symbol: normalizedSymbol, side },
       })
+      this.lastEditedOrderId = res?.orderId || orderId
       return true
     } catch (e) {
       this.handleMutationError(e, 'Не удалось изменить ордер')
@@ -50,13 +77,13 @@ export class BybitProvider implements ITradingProvider {
   }
 
   async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
-    const bybitSymbol = symbol.replace('/', '')
+    const normalizedSymbol = symbol.replace('/', '')
     this.lastError = ''
     try {
-      await useApiFetch('/api/bybit/cancel-order', {
+      await useApiFetch('/api/exchange/cancel-order', {
         method: 'POST',
         headers: this.headers,
-        body: { orderId, symbol: bybitSymbol },
+        body: { orderId, symbol: normalizedSymbol },
       })
       return true
     } catch (e) {
@@ -65,9 +92,9 @@ export class BybitProvider implements ITradingProvider {
     }
   }
 
-  async getBalance(asset: string, mode: 'wallet' | 'available' = 'wallet'): Promise<number> {
+  async getBalance(asset: string, mode: BalanceMode = 'wallet'): Promise<number> {
     const modeQuery = mode === 'available' ? '&mode=available' : ''
-    return await useApiFetch<number>(`/api/bybit/balance?coin=${encodeURIComponent(asset)}${modeQuery}`, { headers: this.headers })
+    return await useApiFetch<number>(`/api/exchange/balance?coin=${encodeURIComponent(asset)}${modeQuery}`, { headers: this.headers })
   }
 
   async getTradeHistory(pair: string, timeFilter: TimeFilter, force = false): Promise<TradeData[]> {
@@ -75,7 +102,7 @@ export class BybitProvider implements ITradingProvider {
     const filter = encodeURIComponent(timeFilter)
     const forceParam = force ? '&force=true' : ''
     return await useApiFetch<TradeData[]>(
-      `/api/bybit/history?symbol=${symbol}&timeFilter=${filter}${forceParam}`,
+      `/api/exchange/history?symbol=${symbol}&timeFilter=${filter}${forceParam}`,
       { headers: this.headers }
     )
   }
@@ -90,9 +117,9 @@ export class BybitProvider implements ITradingProvider {
     orderType: 'Limit' | 'Market' = 'Limit',
     orderLinkId?: string
   ): Promise<boolean> {
-    const bybitSymbol = symbol.replace('/', '')
+    const normalizedSymbol = symbol.replace('/', '')
     const body = {
-      symbol: bybitSymbol,
+      symbol: normalizedSymbol,
       side,
       orderType,
       qty,
@@ -105,7 +132,7 @@ export class BybitProvider implements ITradingProvider {
     this.lastError = ''
     this.lastCreatedOrderId = ''
     try {
-      const res = await useApiFetch<{ success?: boolean; orderId?: string }>('/api/bybit/create-order', {
+      const res = await useApiFetch<{ success?: boolean; orderId?: string }>('/api/exchange/create-order', {
         method: 'POST',
         headers: this.headers,
         body,
@@ -113,7 +140,7 @@ export class BybitProvider implements ITradingProvider {
       this.lastCreatedOrderId = res?.orderId ?? ''
       return true
     } catch (e) {
-      this.handleMutationError(e, 'Bybit отклонил ордер')
+      this.handleMutationError(e, `${this.exchangeName} отклонил ордер`)
       return false
     }
   }

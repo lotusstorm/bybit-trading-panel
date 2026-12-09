@@ -127,7 +127,9 @@
         :orders="ordersStore.activeOrders"
         :grid-preview-levels="gridPreviewLevels"
         :auto-sell-rules="effectiveAutoSellRules"
+        :buy-triggers="activeBuyTriggers"
         :instrument-rules="market.activePairRules"
+        :data-ready="pairDataReady"
         :loading="loading"
         :busy-block-id="busyBlockId"
         :busy-block-action="busyBlockAction"
@@ -192,6 +194,7 @@
             @close="closeQuickBuy"
             @submit="handlePlaceBuyOrder"
             @submit-grid="handlePlaceGridBuyOrders"
+            @submit-trailing-buy="handleCreateTrailingBuy"
             @preview-levels="gridPreviewLevels = $event"
             @preview-be="simulatedBePrice = $event" />
         </div>
@@ -206,17 +209,18 @@ import { useLocalStorage } from '@vueuse/core'
 import PriceLadderCanvas from '~/components/Cup/PriceLadderCanvas.vue'
 import QuickBuyBar from '~/components/Cup/QuickBuyBar.vue'
 import TradingStatsPanel, { type PortfolioPairRow } from '~/components/Cup/TradingStatsPanel.vue'
-import { useBybitWS } from '~/composables/useBybitWS'
 import { usePairSwipe } from '~/composables/usePairSwipe'
 import { useServerTriggers } from '~/composables/useServerTriggers'
 import { useTradeAlerts } from '~/composables/useTradeAlerts'
 import { useTradingProvider } from '~/services/api'
+import { useExchangeStream } from '~/services/realtime'
 import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
 import { usePriceLadderStore } from '~/stores/priceLadder'
 import type { TradeData } from '~/types'
 import { UI_SIZE, UI_VARIANT } from '~/types/ui'
+import { isBuyTriggerRule, isQuoteBuyTrigger } from '~/utils/autoTriggerMath'
 import {
   CUP_DAY_FILTERS,
   CUP_HISTORY_FILTER,
@@ -226,7 +230,7 @@ import {
   type CupDayFilter,
 } from '~/utils/constants'
 import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
-import { formatAdaptivePrice, formatAdaptiveQty, formatSignedCurrency } from '~/utils/numberFormat'
+import { formatAdaptivePrice, formatAdaptiveQty, formatSignedCurrency, trimFixed } from '~/utils/numberFormat'
 import {
   applyLivePriceToBlocks,
   buildPriceLadderBlocks,
@@ -253,7 +257,8 @@ const market = useMarketStore()
 const ordersStore = useOrdersStore()
 const ladderStore = usePriceLadderStore()
 const provider = useTradingProvider()
-const { publicStatus, balanceUpdates, orderUpdates } = useBybitWS()
+const exchangeName = provider.exchangeName
+const { publicStatus, balanceUpdates, orderUpdates, ensureConnected } = useExchangeStream()
 const { soundEnabled, toggleSound, notifyTradeEvent } = useTradeAlerts()
 
 const ladderCanvasRef = ref<InstanceType<typeof PriceLadderCanvas> | null>(null)
@@ -267,6 +272,7 @@ const {
   startTriggerPolling,
   stopTriggerPolling,
 } = useServerTriggers({
+  exchangeName,
   onToast: (tone, message) => showToast(tone, message),
   onTradeAlert: notifyTradeEvent,
   onTriggerExecuted: () => schedulePostExecutionRefresh(),
@@ -281,16 +287,22 @@ const connectionStatusClass = computed(() => {
 const connectionStatusTooltip = computed(() => {
   const wsText = publicStatus.value === 'OPEN' ? 'подключён' : 'переподключение...'
   const srvText = serverOnline.value ? 'онлайн (24/7 триггеры активны)' : 'недоступен'
-  return `Bybit WS: ${wsText} · Локальный сервер: ${srvText}`
+  return `${exchangeName} WS: ${wsText} · Локальный сервер: ${srvText}`
 })
 
-const activeView = useLocalStorage<'ladder' | 'stats'>('trading_terminal_view', 'ladder')
-const cupDayFilter = useLocalStorage<CupDayFilter>('cup_day_filter', '30d')
+// Per-window navigation state (persisted for reloads/new windows, never hijacking other open windows)
+const activeView = useLocalStorage<'ladder' | 'stats'>('trading_terminal_view', 'ladder', {
+  listenToStorageChanges: false,
+})
+const cupDayFilter = useLocalStorage<CupDayFilter>('cup_day_filter', '30d', {
+  listenToStorageChanges: false,
+})
 const matchingMethod = useLocalStorage<TradeMatchingMethod>('trading_matching_method', 'grid')
 
 const loading = ref(false)
 const hasLoadedData = ref(false)
 const loadedPair = ref('')
+const pairDataReadyFor = ref('')
 const trades = ref<TradeData[]>([])
 const baseBalance = ref<number | null>(null)
 const usdtBalance = ref<number | null>(null)
@@ -347,8 +359,12 @@ const getLatestTradePrice = (list: TradeData[]): number => {
   return latestPrice
 }
 
+const pairDataReady = computed(() => pairDataReadyFor.value === activePair.value)
+
 const livePrice = computed(() => {
-  if (market.currentTicker.price > 0) return market.currentTicker.price
+  if (market.currentTickerPair === activePair.value && market.currentTicker.price > 0) {
+    return market.currentTicker.price
+  }
   if (loadedPair.value !== activePair.value) return 0
   return getLatestTradePrice(trades.value)
 })
@@ -392,14 +408,14 @@ const effectiveAutoSellRules = computed<Record<string, LadderAutoSellRule[]>>(()
     }
   }
 
-  // 2. Active server-side 24/7 Auto & Trailing rules for this pair (multiple legs per block allowed)
+  // 2. Active server-side 24/7 Auto & Trailing sell rules for this pair (multiple legs per block allowed)
   const pairUpper = activePair.value.toUpperCase()
   for (const srv of serverTriggers.value) {
-    if (srv.status !== 'active' || srv.pair.toUpperCase() !== pairUpper) continue
+    if (srv.status !== 'active' || srv.pair.toUpperCase() !== pairUpper || isBuyTriggerRule(srv)) continue
     pushRule(srv.blockId, {
       id: srv.id,
       blockId: srv.blockId,
-      mode: srv.mode,
+      mode: srv.mode === 'trailing' ? 'trailing' : 'auto',
       profitPct: srv.profitPct,
       trailPct: srv.trailPct,
       qty: srv.qty,
@@ -415,6 +431,13 @@ const effectiveAutoSellRules = computed<Record<string, LadderAutoSellRule[]>>(()
   }
 
   return result
+})
+
+const activeBuyTriggers = computed(() => {
+  const pairUpper = activePair.value.toUpperCase()
+  return serverTriggers.value.filter(
+    srv => srv.status === 'active' && srv.pair.toUpperCase() === pairUpper && isBuyTriggerRule(srv)
+  )
 })
 
 const selectedWindowDays = computed(() => {
@@ -441,6 +464,7 @@ const baseMatchedBlocks = computed(() => {
     currentPrice: 0,
     mergedGroups: pairMergedGroups.value,
     prematchedOpenLots: matchedHistory.value.openLots,
+    qtyStep: market.activePairRules?.qtyStep,
   })
 })
 
@@ -534,7 +558,7 @@ const fetchBalances = async (pair: string) => {
 }
 
 const hydratePairFromCache = async (pair: string): Promise<boolean> => {
-  const syncHit = getCachedPairTradesSync(pair)
+  const syncHit = getCachedPairTradesSync(pair, provider.exchangeId)
   if (syncHit) {
     if (pair !== activePair.value) return false
     trades.value = syncHit
@@ -542,7 +566,7 @@ const hydratePairFromCache = async (pair: string): Promise<boolean> => {
     hasLoadedData.value = true
     return true
   }
-  const diskHit = await loadCachedPairTrades(pair)
+  const diskHit = await loadCachedPairTrades(pair, provider.exchangeId)
   if (!diskHit || pair !== activePair.value) return false
   // Only apply cached snapshot if a live network refresh for this pair hasn't already populated it
   if (loadedPair.value !== pair) {
@@ -568,7 +592,7 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
       fetchServerTriggers(),
     ])
 
-    void saveCachedPairTrades(pair, rawTrades)
+    void saveCachedPairTrades(pair, rawTrades, provider.exchangeId)
 
     if (requestId !== refreshRequestId || pair !== activePair.value) return
 
@@ -580,6 +604,7 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
       usdtBalance.value = balances.quoteBal
     }
     hasLoadedData.value = true
+    pairDataReadyFor.value = pair
   } catch (error) {
     if (requestId !== refreshRequestId) return
     if (isHttpStatusCode(error, 401)) {
@@ -589,7 +614,12 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
     console.error('Failed to load trading data:', error)
     showToast('error', getStatusMessage(error, 'Не удалось загрузить историю сделок'))
   } finally {
-    if (blocking && requestId === refreshRequestId) loading.value = false
+    if (requestId === refreshRequestId) {
+      loading.value = false
+      if (pair === activePair.value && auth.isAuthenticated) {
+        pairDataReadyFor.value = pair
+      }
+    }
   }
 }
 
@@ -600,14 +630,14 @@ const loadPortfolioStats = async (force = false) => {
 
   portfolioLoading.value = true
   try {
+    if (Object.keys(market.availablePairRules).length === 0) {
+      await market.fetchAvailablePairs()
+    }
     const rowsByPair = new Map<string, PortfolioPairRow>()
     const pairs = [...market.pinnedPairs]
     const BATCH_SIZE = 2
-    const symbolsQuery = pairs.map(p => p.replace('/', '')).join(',')
-    const liveTickers = symbolsQuery
-      ? await useApiFetch<Record<string, { price: number; change24h: number }>>(
-          `/api/bybit/tickers?symbols=${encodeURIComponent(symbolsQuery)}`
-        ).catch(() => ({} as Record<string, { price: number; change24h: number }>))
+    const liveTickers = pairs.length > 0
+      ? await provider.getTickers(pairs).catch(() => ({} as Record<string, { price: number; change24h: number }>))
       : {}
 
     const computePairRow = async (pair: string): Promise<PortfolioPairRow> => {
@@ -616,7 +646,7 @@ const loadPortfolioStats = async (force = false) => {
         pairTrades = trades.value
       } else {
         pairTrades = await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force)
-        void saveCachedPairTrades(pair, pairTrades)
+        void saveCachedPairTrades(pair, pairTrades, provider.exchangeId)
       }
       const latestTradePrice = getLatestTradePrice(pairTrades)
       const tickerPrice = liveTickers[pair.replace('/', '').toUpperCase()]?.price ?? 0
@@ -636,6 +666,7 @@ const loadPortfolioStats = async (force = false) => {
         currentPrice: refPrice,
         mergedGroups: ladderStore.getMergedGroups(pair),
         prematchedOpenLots: pairMatched.openLots,
+        qtyStep: market.availablePairRules[pair]?.qtyStep,
       })
       const st = buildTradingStats({
         trades: pairTrades,
@@ -736,7 +767,7 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
     )
 
     if (!ok) {
-      showToast('error', provider.lastError || 'Bybit отклонил рыночную продажу')
+      showToast('error', provider.lastError || `${exchangeName} отклонил рыночную продажу`)
       return
     }
 
@@ -792,7 +823,7 @@ const handleApplyAutoSell = async ({
       )
 
       if (!ok) {
-        showToast('error', provider.lastError || 'Не удалось выставить лимитку Sell на Bybit')
+        showToast('error', provider.lastError || `Не удалось выставить лимитку Sell на ${exchangeName}`)
         return
       }
 
@@ -865,7 +896,39 @@ const handleEditAutoRule = async ({
       && srv.pair.toUpperCase() === pairUpper
       && (ruleId ? srv.id === ruleId : srv.blockId === blockId)
   )
-  if (!existing || existing.entryPrice <= 0) return
+  if (!existing) return
+
+  if (isBuyTriggerRule(existing)) {
+    const isQuote = isQuoteBuyTrigger(existing)
+    if (newTargetPrice <= 0 || (!isQuote && existing.qty <= 0)) return
+    if (livePrice.value > 0 && newTargetPrice >= livePrice.value) {
+      showToast('error', 'Активация трейл-покупки должна быть ниже текущей цены')
+      return
+    }
+    try {
+      await saveServerTriggerRule({
+        id: existing.id,
+        pair,
+        blockId: existing.blockId,
+        sourceOrderIds: [],
+        mode: 'trailing_buy',
+        entryPrice: newTargetPrice,
+        targetPrice: newTargetPrice,
+        qty: isQuote ? 0 : existing.qty,
+        quoteAmount: isQuote ? existing.quoteAmount : undefined,
+        profitPct: 0,
+        trailPct: existing.trailPct || 1.5,
+      })
+      await fetchServerTriggers()
+      showToast('success', `Активация трейл-покупки перенесена на ${formatPrice(newTargetPrice)}`)
+    } catch (error) {
+      void fetchServerTriggers()
+      showToast('error', getStatusMessage(error, 'Не удалось обновить трейл-покупку'))
+    }
+    return
+  }
+
+  if (existing.entryPrice <= 0) return
 
   if (newTargetPrice <= existing.entryPrice) {
     showToast('error', 'Цель триггера должна быть выше цены входа блока')
@@ -873,8 +936,13 @@ const handleEditAutoRule = async ({
   }
 
   const nextProfitPct = Number((((newTargetPrice - existing.entryPrice) / existing.entryPrice) * 100).toFixed(2))
-  if (existing.mode === 'auto' && livePrice.value > 0 && newTargetPrice <= livePrice.value) {
-    showToast('error', 'Цель автопродажи ниже текущей цены')
+  if (livePrice.value > 0 && newTargetPrice <= livePrice.value) {
+    showToast(
+      'error',
+      existing.mode === 'trailing'
+        ? 'Цель трейлинг-продажи должна быть выше текущей цены'
+        : 'Цель автопродажи должна быть выше текущей цены'
+    )
     return
   }
 
@@ -893,6 +961,7 @@ const handleEditAutoRule = async ({
     await fetchServerTriggers()
     showToast('success', `Триггер перенесён на ${formatPrice(newTargetPrice)} (+${Math.max(0.1, nextProfitPct)}%)`)
   } catch (error) {
+    void fetchServerTriggers()
     showToast('error', getStatusMessage(error, 'Не удалось обновить цель триггера'))
   }
 }
@@ -972,7 +1041,7 @@ const handleBatchTakeProfit = async ({
             enabled: true,
           })
         } else {
-          lastErr = provider.lastError || 'ошибка Bybit'
+          lastErr = provider.lastError || `ошибка ${exchangeName}`
         }
         continue
       }
@@ -1013,7 +1082,7 @@ const handleBatchTakeProfit = async ({
         showToast('success', `${label}${skippedSuffix}`)
       }
     } else if (skippedBelowMin > 0 && skippedBelowMin + skippedNoFree === blocks.length) {
-      showToast('error', `Свободный объём выбранных блоков меньше минимума Bybit (${minAmt > 0 ? `$${minAmt}` : minQty})`)
+      showToast('error', `Свободный объём выбранных блоков меньше минимума ${exchangeName} (${minAmt > 0 ? `$${minAmt}` : minQty})`)
     } else if (skippedBelowMarket > 0 && skippedBelowMarket + skippedNoFree + skippedBelowMin === blocks.length) {
       showToast('error', 'Цели автопродажи для выбранных блоков ниже текущей цены — увеличь %')
     } else if (skippedNoFree === blocks.length) {
@@ -1061,7 +1130,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
         cancelledOrders += 1
         ordersStore.removeOrder(orderId)
       } else {
-        lastErr = provider.lastError || 'ошибка Bybit'
+        lastErr = provider.lastError || `ошибка ${exchangeName}`
       }
     }
 
@@ -1141,7 +1210,7 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
           void deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
         }
       } else {
-        lastErr = provider.lastError || 'ошибка Bybit'
+        lastErr = provider.lastError || `ошибка ${exchangeName}`
       }
     }
 
@@ -1150,7 +1219,7 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
       showToast('success', `Продано по рынку: ${sold} бл.${totalSkipped > 0 ? `, пропущено ${totalSkipped}` : ''}`)
       schedulePostExecutionRefresh()
     } else if (skippedBelowMin > 0 && skippedBelowMin + skippedNoFree === blocks.length) {
-      showToast('error', `Свободный объём выбранных блоков меньше минимума Bybit (${minAmt > 0 ? `$${minAmt}` : minQty})`)
+      showToast('error', `Свободный объём выбранных блоков меньше минимума ${exchangeName} (${minAmt > 0 ? `$${minAmt}` : minQty})`)
     } else if (skippedNoFree === blocks.length) {
       showToast('error', 'Свободного объёма для продажи нет (всё в лимитках)')
     } else {
@@ -1219,6 +1288,49 @@ const handleUnmergeBlock = async (blockId: string) => {
   }
 }
 
+const handleCreateTrailingBuy = async ({
+  activationPrice,
+  trailPct,
+  quoteAmount,
+  qty,
+}: {
+  activationPrice: number
+  trailPct: number
+  quoteAmount?: number
+  qty?: number
+}) => {
+  const pair = activePair.value
+  const hasQuote = Boolean(quoteAmount && quoteAmount > 0)
+  const hasQty = Boolean(qty && qty > 0)
+  if (activationPrice <= 0 || trailPct <= 0 || (!hasQuote && !hasQty)) return
+
+  submittingBuy.value = true
+  try {
+    await saveServerTriggerRule({
+      pair,
+      blockId: 'buy_trailing',
+      sourceOrderIds: [],
+      mode: 'trailing_buy',
+      entryPrice: activationPrice,
+      targetPrice: activationPrice,
+      qty: hasQty && !hasQuote ? qty! : 0,
+      quoteAmount: hasQuote ? quoteAmount : undefined,
+      profitPct: 0,
+      trailPct,
+    })
+    await fetchServerTriggers()
+    closeQuickBuy()
+    const sizeText = hasQty && !hasQuote
+      ? `${formatQty(qty!)} ${baseCoin.value}`
+      : `$${trimFixed(quoteAmount!, 2)}`
+    showToast('success', `Серверная трейл-покупка ${sizeText} @ ${formatPrice(activationPrice)} (+${trailPct}%) включена`)
+  } catch (error) {
+    showToast('error', getStatusMessage(error, 'Не удалось создать трейл-покупку'))
+  } finally {
+    submittingBuy.value = false
+  }
+}
+
 const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number }) => {
   const pair = activePair.value
   if (price <= 0 || qty <= 0) return
@@ -1227,7 +1339,7 @@ const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number 
   try {
     const ok = await provider.createOrder(pair, OrderSide.BUY, qty, price, undefined, undefined, 'Limit')
     if (!ok) {
-      showToast('error', provider.lastError || 'Не удалось выставить Buy-ордер на Bybit')
+      showToast('error', provider.lastError || `Не удалось выставить Buy-ордер на ${exchangeName}`)
       return
     }
 
@@ -1274,13 +1386,13 @@ const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
           })
         }
       } else {
-        lastErr = provider.lastError || 'ошибка Bybit'
+        lastErr = provider.lastError || `ошибка ${exchangeName}`
       }
     }
 
     closeQuickBuy()
     if (placed === levels.length) {
-      showToast('success', `Сетка из ${placed} Buy-ордеров выставлена на Bybit`)
+      showToast('success', `Сетка из ${placed} Buy-ордеров выставлена на ${exchangeName}`)
     } else if (placed > 0) {
       showToast('error', `Выставлено ${placed}/${levels.length} ордеров (${lastErr})`)
     } else {
@@ -1304,16 +1416,20 @@ const handleEditOrder = async ({
   qty: number
   side: OrderSide
 }) => {
-  // Omit qty on price-only drag amend so partially filled orders keep their Bybit total qty intact
+  // Omit qty on price-only drag amend so partially filled orders keep their exchange total qty intact
   const ok = await provider.editOrder(activePair.value, orderId, newPrice, undefined, side)
   if (!ok) {
-    showToast('error', provider.lastError || 'Не удалось перенести ордер на Bybit')
+    showToast('error', provider.lastError || `Не удалось перенести ордер на ${exchangeName}`)
     return
   }
 
+  const nextOrderId = provider.lastEditedOrderId || orderId
   const existing = ordersStore.activeOrders.find(o => o.id === orderId)
   if (existing) {
-    ordersStore.upsertOrder({ ...existing, price: newPrice })
+    if (nextOrderId !== orderId) {
+      ordersStore.removeOrder(orderId)
+    }
+    ordersStore.upsertOrder({ ...existing, id: nextOrderId, price: newPrice })
   }
   showToast('success', `${side === OrderSide.BUY ? 'Buy' : 'Sell'} ордер перенесён на ${formatPrice(newPrice)}`)
   scheduleOrdersRefresh()
@@ -1353,15 +1469,15 @@ watch(orderUpdates, (updates) => {
   let hasExecution = false
   let hasOrderStateChange = false
   for (const update of updates) {
-    if (update.orderStatus === 'Filled') {
-      const sideLabel = update.side === 'Buy' ? 'Покупка исполнена' : 'Продажа исполнена'
+    if (update.isFilled) {
+      const sideLabel = update.side === OrderSide.BUY ? 'Покупка исполнена' : 'Продажа исполнена'
       const text = `${update.symbol}: ${update.qty} @ ${update.avgPrice || update.price}`
       showToast('success', `${sideLabel} · ${text}`)
-      notifyTradeEvent(`Bybit: ${sideLabel}`, text, 'success')
+      notifyTradeEvent(`${exchangeName}: ${sideLabel}`, text, 'success')
     }
-    if (update.orderStatus === 'Filled' || update.orderStatus === 'PartiallyFilled') {
+    if (update.isFilled || update.isPartiallyFilled) {
       hasExecution = true
-    } else if (['Cancelled', 'Rejected', 'Deactivated'].includes(update.orderStatus)) {
+    } else if (update.isClosed) {
       hasOrderStateChange = true
     }
   }
@@ -1384,6 +1500,7 @@ watch(() => market.activePair, async (nextPair) => {
   closeQuickBuy()
   // Clear previous pair's orders & base balance immediately so stale prices never contaminate the new pair's viewport scale
   ordersRefreshSeq += 1
+  pairDataReadyFor.value = ''
   ordersStore.setOrders([])
   baseBalance.value = null
   const hadCache = await hydratePairFromCache(nextPair)
@@ -1391,10 +1508,97 @@ watch(() => market.activePair, async (nextPair) => {
   void refreshData({ blocking: !hadCache })
 })
 
-const handleVisibilityChange = () => {
-  if (typeof document !== 'undefined' && !document.hidden && auth.isAuthenticated) {
-    void fetchServerTriggers()
+let lastSuspendedAt = 0
+let lastWakeSyncAt = 0
+let lastWakeFullRefreshAt = 0
+
+const syncSharedStateFromStorage = () => {
+  auth.syncFromStorage()
+  market.syncSharedFromStorage()
+  ladderStore.syncFromStorage()
+  if (typeof window === 'undefined') return
+  try {
+    const storedMatching = window.localStorage.getItem('trading_matching_method')
+    if (
+      (storedMatching === 'grid' || storedMatching === 'lifo' || storedMatching === 'fifo')
+      && matchingMethod.value !== storedMatching
+    ) {
+      matchingMethod.value = storedMatching
+    }
+    const storedSound = window.localStorage.getItem('trading_alerts_sound_enabled')
+    if (storedSound === 'true' || storedSound === 'false') {
+      const nextSound = storedSound === 'true'
+      if (soundEnabled.value !== nextSound) soundEnabled.value = nextSound
+    }
+  } catch {
+    // Ignore restricted storage errors
   }
+}
+
+const handleAppSuspend = () => {
+  if (lastSuspendedAt === 0) {
+    lastSuspendedAt = Date.now()
+  }
+}
+
+const handleAppResume = (forceRefresh = false) => {
+  if (typeof document !== 'undefined' && document.hidden) return
+  const wasAuthenticated = auth.isAuthenticated
+  syncSharedStateFromStorage()
+  ensureConnected()
+
+  if (!auth.isAuthenticated) {
+    lastSuspendedAt = 0
+    return
+  }
+
+  const now = Date.now()
+  const wasSuspendedMs = lastSuspendedAt > 0 ? now - lastSuspendedAt : 0
+  lastSuspendedAt = 0
+
+  // Cross-window login transition is already hydrated & refreshed by watch(() => auth.isAuthenticated)
+  if (!wasAuthenticated) {
+    lastWakeFullRefreshAt = now
+    lastWakeSyncAt = now
+    return
+  }
+
+  const shouldFullRefresh = forceRefresh || wasSuspendedMs >= 5_000
+  if (shouldFullRefresh) {
+    if (now - lastWakeFullRefreshAt < 1_500) return
+    lastWakeFullRefreshAt = now
+    lastWakeSyncAt = now
+    // After suspension/inactivity >= 5s (or browser freeze/bfcache restore), silently refresh orders/trades/balances without touching scale
+    void refreshData({ blocking: false })
+    return
+  }
+
+  if (now - lastWakeSyncAt < 1_500) return
+  lastWakeSyncAt = now
+  void fetchServerTriggers()
+}
+
+const handleVisibilityChange = () => {
+  if (typeof document === 'undefined') return
+  if (document.hidden) {
+    handleAppSuspend()
+  } else {
+    handleAppResume()
+  }
+}
+
+const handleWindowFocus = () => {
+  handleAppResume()
+}
+
+const handlePageShow = (event: PageTransitionEvent) => {
+  if (event.persisted) {
+    handleAppResume(true)
+  }
+}
+
+const handlePageResume = () => {
+  handleAppResume(true)
 }
 
 watch(
@@ -1405,6 +1609,7 @@ watch(
       void refreshData({ blocking: !hadCache })
       startTriggerPolling()
     } else {
+      pairDataReadyFor.value = ''
       stopTriggerPolling()
     }
   }
@@ -1446,6 +1651,12 @@ const handleKeyDown = (event: KeyboardEvent) => {
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  document.addEventListener('freeze', handleAppSuspend)
+  document.addEventListener('resume', handlePageResume)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('blur', handleAppSuspend)
+  window.addEventListener('pageshow', handlePageShow)
+  window.addEventListener('pagehide', handleAppSuspend)
   window.addEventListener('keydown', handleKeyDown)
   await provider.init()
   market.fetchAvailablePairs()
@@ -1458,6 +1669,12 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.removeEventListener('freeze', handleAppSuspend)
+  document.removeEventListener('resume', handlePageResume)
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('blur', handleAppSuspend)
+  window.removeEventListener('pageshow', handlePageShow)
+  window.removeEventListener('pagehide', handleAppSuspend)
   window.removeEventListener('keydown', handleKeyDown)
   if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
   if (ordersRefreshTimer) clearTimeout(ordersRefreshTimer)
@@ -1476,10 +1693,11 @@ onUnmounted(() => {
 }
 
 .terminal-header {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  z-index: 40;
+  z-index: 90;
 }
 
 .topbar-right {
@@ -1592,6 +1810,7 @@ onUnmounted(() => {
 
 .terminal-stage {
   position: relative;
+  z-index: 10;
   display: flex;
   flex: 1 1 auto;
   min-height: 0;

@@ -1,3 +1,4 @@
+import { useServerExchange } from '~/server/exchanges'
 import { checkAuth } from '~/server/utils/jwt'
 import { clearFinishedServerTriggers, removeServerTrigger, removeServerTriggerById } from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
@@ -5,13 +6,14 @@ import { readValidatedPair } from '~/server/utils/orderValidation'
 export default defineEventHandler((event) => {
   checkAuth(event)
   const query = getQuery(event)
+  const exchangeId = useServerExchange().id
   const rawId = typeof query.id === 'string' ? query.id.trim() : ''
   const rawPair = typeof query.pair === 'string' ? query.pair.trim() : ''
   const blockId = typeof query.blockId === 'string' ? query.blockId.trim() : ''
   const clearFinished = query.clearFinished === 'true'
 
   if (clearFinished) {
-    clearFinishedServerTriggers(rawPair ? readValidatedPair(rawPair) : undefined)
+    clearFinishedServerTriggers(rawPair ? readValidatedPair(rawPair, exchangeId) : undefined, exchangeId)
     return { success: true }
   }
 
@@ -19,7 +21,7 @@ export default defineEventHandler((event) => {
     if (rawId.length > 160) {
       throw createError({ statusCode: 400, statusMessage: 'Invalid trigger id' })
     }
-    const removed = removeServerTriggerById(rawId)
+    const removed = removeServerTriggerById(rawId, exchangeId)
     return { success: true, removed }
   }
 
@@ -27,6 +29,6 @@ export default defineEventHandler((event) => {
     throw createError({ statusCode: 400, statusMessage: 'id or (pair and blockId) are required' })
   }
 
-  const removed = removeServerTrigger(readValidatedPair(rawPair), blockId)
+  const removed = removeServerTrigger(readValidatedPair(rawPair, exchangeId), blockId, exchangeId)
   return { success: true, removed }
 })

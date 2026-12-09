@@ -3,12 +3,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, test } from 'bun:test'
 
+import { mapBybitExecutionsToTrades as mapExecutionsToTrades } from '../server/exchanges/bybit/executions.ts'
 import {
   invalidateTradeHistoryCache,
-  mapExecutionsToTrades,
   mergeUniqueTrades,
   planExecutionFetchRanges,
-} from '../server/utils/bybitExecutions.ts'
+} from '../server/utils/tradeHistoryStore.ts'
 
 describe('bybit executions mapping and cache merge', () => {
   test('deducts base-coin fee from bought qty without adding coins to USDT cost', () => {
