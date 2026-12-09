@@ -1,5 +1,6 @@
 <template>
   <button
+    :type="type"
     :class="[
       'inline-flex items-center justify-center gap-2 rounded-[8px] font-bold uppercase transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed',
       sizeClasses,
@@ -19,11 +20,13 @@ import { computed } from 'vue';
 import { type UIVariant, type UISize, UI_VARIANT, UI_SIZE } from '~/types/ui';
 
 const props = withDefaults(defineProps<{
+  type?: 'button' | 'submit' | 'reset';
   variant?: UIVariant;
   size?: UISize;
   loading?: boolean;
   disabled?: boolean;
 }>(), {
+  type: 'button',
   variant: UI_VARIANT.SECONDARY,
   size: UI_SIZE.MD,
   loading: false,

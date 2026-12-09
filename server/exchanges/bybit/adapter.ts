@@ -208,7 +208,8 @@ export class BybitServerExchange implements IServerExchange {
       return computeAvailableCoinBalance(asset, account?.accountType)
     }
 
-    return Number(asset?.walletBalance || 0)
+    const bal = Number(asset?.walletBalance)
+    return Number.isFinite(bal) && bal > 0 ? bal : 0
   }
 
   async getActiveOrders(symbol: string): Promise<OrderData[]> {

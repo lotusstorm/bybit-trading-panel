@@ -53,13 +53,26 @@ export const getStepDecimals = (step?: string, fallback = DEFAULT_DECIMALS) => {
   return decimalPart.replace(/0+$/, '').length
 }
 
+export const floorQtyToStep = (value: number, step?: string): number => {
+  if (!Number.isFinite(value) || value <= 0) return 0
+  const parsedStep = step ? Number(step) : 0
+  if (!Number.isFinite(parsedStep) || parsedStep <= 0) return value
+  const quotient = value / parsedStep
+  const epsilon = Number.EPSILON * Math.max(1, Math.abs(quotient)) * 8
+  const units = Math.floor(quotient + epsilon)
+  if (units <= 0) return 0
+  const decimals = Math.min(10, getStepDecimals(step, 8))
+  return Number((units * parsedStep).toFixed(decimals))
+}
+
 export const trimFixed = (value: number, decimals: number) => {
   if (!Number.isFinite(value)) return '0'
 
-  return value
-    .toFixed(decimals)
+  const trimmed = value
+    .toFixed(Math.min(18, Math.max(0, Math.floor(decimals))))
     .replace(/(\.\d*?)0+$/, '$1')
     .replace(/\.$/, '')
+  return trimmed === '-0' ? '0' : trimmed
 }
 
 export const adaptivePriceDecimals = (value: number, tickSize?: string) => {
@@ -87,9 +100,15 @@ export const formatAdaptiveQty = (value: number, qtyStep?: string) => {
 }
 
 export const formatSignedCurrency = (value: number) => {
-  return `${value >= 0 ? '+' : ''}${compactNumberFormatter.format(value)}`
+  if (!Number.isFinite(value)) return '+0'
+  const normalized = Math.abs(value) < 0.005 ? 0 : value
+  return `${normalized >= 0 ? '+' : ''}${compactNumberFormatter.format(normalized)}`
 }
 
 export const formatSignedPercent = (value: number, decimals = 1) => {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(decimals)}%`
+  const clamped = Math.min(8, Math.max(0, Math.floor(decimals)))
+  if (!Number.isFinite(value)) return `+${(0).toFixed(clamped)}%`
+  const threshold = 0.5 * (10 ** -clamped)
+  const normalized = Math.abs(value) < threshold ? 0 : value
+  return `${normalized >= 0 ? '+' : ''}${normalized.toFixed(clamped)}%`
 }

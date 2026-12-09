@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from 'vue'
 
-const SWIPE_BLOCKED_SELECTOR = 'input, textarea, select, .buy-block-grip, .buy-block-drawer, .quick-buy-bar, .ladder-merge-bar, .ladder-order-chip, .ladder-auto-badge, .ladder-axis-zoom-zone'
+const SWIPE_BLOCKED_SELECTOR = 'input, textarea, select, .buy-block-grip, .buy-block-drawer, .quick-buy-bar, .ladder-merge-bar, .ladder-order-chip, .ladder-auto-badge, .ladder-trigger-group-popover, .ladder-layers-popover, .ladder-axis-zoom-zone'
 const SWIPE_WHEEL_THRESHOLD_PX = 55
 const SWIPE_TOUCH_THRESHOLD_PX = 55
 const SWIPE_COOLDOWN_MS = 500

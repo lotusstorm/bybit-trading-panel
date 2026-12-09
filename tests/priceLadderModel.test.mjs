@@ -180,6 +180,17 @@ describe('price ladder model', () => {
     assert.equal(grid[0].usdt, 100)
     assert.ok(Math.abs(grid[0].qty - 1) < 1e-9)
     assert.ok(Math.abs(grid[1].qty - (100 / 98)) < 1e-9)
+
+    // Steep stepPct truncating levels below 5% still allocates 100% of totalUsdt evenly across surviving levels
+    const steep = buildGridBuyOrders({
+      startPrice: 100,
+      stepPct: 20,
+      levels: 6,
+      totalUsdt: 300,
+    })
+    assert.equal(steep.length, 5)
+    assert.equal(steep[0].usdt, 60)
+    assert.ok(Math.abs(steep.reduce((sum, l) => sum + l.usdt, 0) - 300) < 1e-9)
   })
 
   test('computes per-block sell order and server trigger coverage percentages', () => {
@@ -569,5 +580,126 @@ describe('price ladder model', () => {
     assert.equal(blocks.length, 1)
     assert.equal(blocks[0].id, 'order-o2')
     assert.equal(blocks[0].entryPrice, 47504)
+  })
+
+  test('computeBlockOrderCoverage flags over-allocated trigger stacks while clamping visual bar to 100%', () => {
+    const blocks = buildPriceLadderBlocks({
+      currentPrice: 50800,
+      trades: [
+        { id: 'b1', orderId: 'o1', type: 'BUY', price: 47504, qty: 0.001998, timestamp: 1000 },
+      ],
+    })
+    const blockId = blocks[0].id
+    const cov = computeBlockOrderCoverage({
+      blocks,
+      orders: [],
+      autoSellRules: {
+        [blockId]: [1, 2, 3, 4].map(n => ({
+          id: `trl-${n}`,
+          blockId,
+          mode: 'trailing',
+          profitPct: 5 + n,
+          trailPct: 1.5,
+          qty: 0.001998,
+          targetPrice: 50000 + n * 500,
+          enabled: true,
+          createdAt: n * 1000,
+        })),
+      },
+    })[blockId]
+
+    assert.equal(cov.isOverAllocated, true)
+    assert.ok(Math.abs(cov.rawTriggerQty - 0.007992) < 1e-12)
+    assert.ok(Math.abs(cov.rawCoveredPct - 400) < 1e-6)
+    assert.equal(cov.coveredPct, 100)
+    assert.equal(cov.freeQty, 0)
+  })
+
+  test('computeBlockOrderCoverage keeps orderLinkId Limit Sell on its owning block even when triggers already fill 100%', async () => {
+    const { encodeBlockOrderLinkId } = await import('../utils/tradeMatchingEngine.ts')
+    const blocks = buildPriceLadderBlocks({
+      currentPrice: 50800,
+      trades: [
+        { id: 'b1', orderId: '1111111111', type: 'BUY', price: 47504, qty: 0.002, timestamp: 1000 },
+        { id: 'b2', orderId: '2222222222', type: 'BUY', price: 48000, qty: 0.002, timestamp: 2000 },
+      ],
+    })
+    const b1Id = 'order-1111111111'
+    const b2Id = 'order-2222222222'
+    const linkId = encodeBlockOrderLinkId([b1Id])
+
+    const coverage = computeBlockOrderCoverage({
+      blocks,
+      orders: [
+        // Priced close to b2, explicitly tagged via orderLinkId to b1 while b1 already has a 100% trigger
+        { id: 'sell-lim-b1', type: 'SELL', price: 49500, qty: 0.002, orderLinkId: linkId },
+      ],
+      autoSellRules: {
+        [b1Id]: [{
+          id: 'trl-1',
+          blockId: b1Id,
+          mode: 'trailing',
+          profitPct: 6,
+          trailPct: 1.5,
+          qty: 0.002,
+          targetPrice: 50354,
+          enabled: true,
+          createdAt: 3000,
+        }],
+      },
+    })
+
+    // b1 owns both the tagged limit sell and the 100% trigger => 200% over-allocated
+    assert.equal(coverage[b1Id].limitOrderQty, 0.002)
+    assert.equal(coverage[b1Id].rawTriggerQty, 0.002)
+    assert.ok(Math.abs(coverage[b1Id].rawCoveredPct - 200) < 1e-6)
+    assert.equal(coverage[b1Id].isOverAllocated, true)
+    assert.deepEqual(coverage[b1Id].linkedOrderIds, ['sell-lim-b1'])
+
+    // Neighbor b2 must NOT inherit b1's tagged Limit Sell order
+    assert.equal(coverage[b2Id].limitOrderQty, 0)
+    assert.equal(coverage[b2Id].freeQty, 0.002)
+    assert.equal(coverage[b2Id].isOverAllocated, false)
+
+    // Duplicate single-lot blk_ Limit Sells on b1 BOTH stay on b1 (200%) without hijacking b2,
+    // while an unmerged mrg_ order overflows its excess cleanly onto sibling b2
+    const linkId2 = encodeBlockOrderLinkId([b1Id])
+    const dupCov = computeBlockOrderCoverage({
+      blocks,
+      orders: [
+        { id: 'lim-1', type: 'SELL', price: 49500, qty: 0.002, orderLinkId: linkId },
+        { id: 'lim-2', type: 'SELL', price: 49600, qty: 0.002, orderLinkId: linkId2 },
+      ],
+    })
+    assert.equal(dupCov[b1Id].limitOrderQty, 0.004)
+    assert.ok(Math.abs(dupCov[b1Id].rawCoveredPct - 200) < 1e-6)
+    assert.equal(dupCov[b1Id].isOverAllocated, true)
+    assert.equal(dupCov[b2Id].limitOrderQty, 0)
+
+    const mergedLink = encodeBlockOrderLinkId([b1Id, b2Id])
+    const unmergedCov = computeBlockOrderCoverage({
+      blocks,
+      orders: [
+        { id: 'lim-mrg', type: 'SELL', price: 49500, qty: 0.004, orderLinkId: mergedLink },
+      ],
+    })
+    assert.equal(unmergedCov[b1Id].limitOrderQty, 0.002)
+    assert.equal(unmergedCov[b2Id].limitOrderQty, 0.002)
+    assert.equal(unmergedCov[b1Id].isOverAllocated, false)
+    assert.equal(unmergedCov[b2Id].isOverAllocated, false)
+  })
+
+  test('floorQtyToStep handles floating-point multiples, scientific notation steps, and sub-step dust', async () => {
+    const { floorQtyToStep, formatSignedCurrency, formatSignedPercent, trimFixed } = await import('../utils/numberFormat.ts')
+    assert.equal(floorQtyToStep(0.0019986, '0.000001'), 0.001998)
+    assert.equal(floorQtyToStep(0.3, '0.1'), 0.3)
+    assert.equal(floorQtyToStep(0.019, '0.01'), 0.01)
+    assert.equal(floorQtyToStep(0.0000004, '1e-6'), 0)
+    assert.equal(floorQtyToStep(12.9, '1'), 12)
+    assert.equal(trimFixed(-0.0000001, 2), '0')
+    assert.equal(formatSignedCurrency(-0.001), '+0')
+    assert.equal(formatSignedCurrency(Number.NaN), '+0')
+    assert.equal(formatSignedPercent(-0.001, 1), '+0.0%')
+    assert.equal(formatSignedPercent(Number.NaN, 1), '+0.0%')
   })
 })

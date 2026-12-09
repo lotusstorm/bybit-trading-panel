@@ -40,6 +40,8 @@
             type="button"
             class="outline-none p-0.5 rounded-full hover:bg-white/5 transition-all shrink-0"
             :class="isPinned(pair) ? 'text-brand-green' : 'text-text-dim group-hover:text-text-dim'"
+            :title="isPinned(pair) ? `Открепить ${pair}` : `Закрепить ${pair}`"
+            :aria-label="isPinned(pair) ? `Открепить ${pair}` : `Закрепить ${pair}`"
             @click.stop="togglePin(pair)">
             <LucidePin class="w-3 h-3" />
           </button>

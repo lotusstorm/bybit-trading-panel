@@ -1506,6 +1506,22 @@ const onWheel = (event: WheelEvent) => {
 let lastAxisDownAt = 0
 let lastAxisDownY = 0
 
+const safeSetPointerCapture = (el: HTMLElement | null | undefined, pointerId: number) => {
+  try {
+    el?.setPointerCapture?.(pointerId)
+  } catch {
+    // Ignore synthetic or already-ended pointers
+  }
+}
+
+const safeReleasePointerCapture = (el: HTMLElement | null | undefined, pointerId: number) => {
+  try {
+    el?.releasePointerCapture?.(pointerId)
+  } catch {
+    // Ignore if pointer capture was already released (e.g. window blur or touch cancel)
+  }
+}
+
 const startAxisZoom = (event: PointerEvent) => {
   if (event.button !== 0) return
   const now = performance.now()
@@ -1530,7 +1546,7 @@ const startAxisZoom = (event: PointerEvent) => {
     startZoom: zoom.value,
     moved: false,
   }
-  canvasRef.value?.setPointerCapture?.(event.pointerId)
+  safeSetPointerCapture(canvasRef.value, event.pointerId)
 }
 
 const startDragOrder = (order: OrderData, event: PointerEvent) => {
@@ -1543,7 +1559,7 @@ const startDragOrder = (order: OrderData, event: PointerEvent) => {
     currentPrice: order.price,
     moved: false,
   }
-  canvasRef.value?.setPointerCapture?.(event.pointerId)
+  safeSetPointerCapture(canvasRef.value, event.pointerId)
 }
 
 const startDragTrigger = (rule: LadderDisplayTrigger, event: PointerEvent) => {
@@ -1557,7 +1573,7 @@ const startDragTrigger = (rule: LadderDisplayTrigger, event: PointerEvent) => {
     currentPrice: getRuleLinePrice(rule),
     moved: false,
   }
-  canvasRef.value?.setPointerCapture?.(event.pointerId)
+  safeSetPointerCapture(canvasRef.value, event.pointerId)
 }
 
 const startDragMerge = ({ blockId, event }: { blockId: string; event: PointerEvent }) => {
@@ -1567,7 +1583,7 @@ const startDragMerge = ({ blockId, event }: { blockId: string; event: PointerEve
   expandedTriggerGroupKey.value = null
   draggingMergeBlockId.value = blockId
   dropTargetBlockId.value = null
-  canvasRef.value?.setPointerCapture?.(event.pointerId)
+  safeSetPointerCapture(canvasRef.value, event.pointerId)
 }
 
 const updateHoverFromEvent = (event: PointerEvent) => {
@@ -1588,7 +1604,7 @@ const onPointerDown = (event: PointerEvent) => {
   dragStartX.value = event.clientX
   dragStartY.value = event.clientY
   dragStartPan.value = panOffsetRatio.value
-  ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
+  safeSetPointerCapture(event.currentTarget as HTMLElement | null, event.pointerId)
 }
 
 const onPointerMove = (event: PointerEvent) => {
@@ -1699,7 +1715,7 @@ const onPointerUp = (event: PointerEvent) => {
   if (draggingAxisZoom.value) {
     const moved = draggingAxisZoom.value.moved
     draggingAxisZoom.value = null
-    canvasRef.value?.releasePointerCapture?.(event.pointerId)
+    safeReleasePointerCapture(canvasRef.value, event.pointerId)
     if (moved) persistCurrentViewport(true)
     return
   }
@@ -1708,7 +1724,7 @@ const onPointerUp = (event: PointerEvent) => {
     const dragged = draggingOrder.value
     draggingOrder.value = null
     clearHoverStates()
-    canvasRef.value?.releasePointerCapture?.(event.pointerId)
+    safeReleasePointerCapture(canvasRef.value, event.pointerId)
     if (dragged.moved && dragged.currentPrice > 0) {
       emit('edit-order', {
         orderId: dragged.order.id,
@@ -1724,7 +1740,7 @@ const onPointerUp = (event: PointerEvent) => {
     const dragged = draggingTrigger.value
     draggingTrigger.value = null
     clearHoverStates()
-    canvasRef.value?.releasePointerCapture?.(event.pointerId)
+    safeReleasePointerCapture(canvasRef.value, event.pointerId)
     if (dragged.moved && dragged.currentPrice > 0) {
       emit('edit-auto-rule', {
         ruleId: dragged.rule.id,
@@ -1740,7 +1756,7 @@ const onPointerUp = (event: PointerEvent) => {
     const dstId = dropTargetBlockId.value
     draggingMergeBlockId.value = null
     dropTargetBlockId.value = null
-    canvasRef.value?.releasePointerCapture?.(event.pointerId)
+    safeReleasePointerCapture(canvasRef.value, event.pointerId)
 
     if (dstId && dstId !== srcId) {
       const src = props.blocks.find(b => b.id === srcId)
@@ -1771,7 +1787,7 @@ const onPointerUp = (event: PointerEvent) => {
   } else {
     persistCurrentViewport(true)
   }
-  ;(event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId)
+  safeReleasePointerCapture(event.currentTarget as HTMLElement | null, event.pointerId)
 }
 
 const abortActiveGestures = () => {
@@ -1789,11 +1805,7 @@ const abortActiveGestures = () => {
 const onPointerCancel = (event: PointerEvent) => {
   // Never commit live order edits, trigger moves, or block merges on an aborted pointer gesture
   abortActiveGestures()
-  try {
-    canvasRef.value?.releasePointerCapture?.(event.pointerId)
-  } catch {
-    // Ignore if pointer capture was already released
-  }
+  safeReleasePointerCapture(canvasRef.value, event.pointerId)
 }
 
 const onPointerLeave = () => {
@@ -1922,8 +1934,30 @@ watch(
     if (hoveredBlockId.value && !validIds.has(hoveredBlockId.value)) {
       hoveredBlockId.value = null
     }
+    if (draggingMergeBlockId.value && !validIds.has(draggingMergeBlockId.value)) {
+      draggingMergeBlockId.value = null
+      dropTargetBlockId.value = null
+    }
   }
 )
+
+watch(
+  () => props.orders,
+  (nextOrders) => {
+    if (draggingOrder.value && !nextOrders.some(order => order.id === draggingOrder.value!.order.id)) {
+      draggingOrder.value = null
+    }
+  }
+)
+
+watch(activeServerTriggerRules, (nextRules) => {
+  if (!draggingTrigger.value) return
+  const draggedKey = getRuleKey(draggingTrigger.value.rule)
+  const live = nextRules.find(rule => getRuleKey(rule) === draggedKey)
+  if (!live || !isTriggerDraggable(live)) {
+    draggingTrigger.value = null
+  }
+})
 
 watch(visibleOrders, (nextOrders) => {
   const validIds = new Set(nextOrders.map(order => order.id))

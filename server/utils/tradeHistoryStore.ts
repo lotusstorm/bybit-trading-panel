@@ -20,8 +20,21 @@ interface SymbolExecutionCache {
 }
 
 const MAX_MEMORY_SYMBOLS = 20
+const MAX_INVALIDATION_KEYS = 100
 const memoryCache = new Map<string, SymbolExecutionCache>()
 const inFlightFetches = new Map<string, Promise<TradeData[]>>()
+const invalidationVersions = new Map<string, number>()
+
+const bumpInvalidationVersion = (cacheKey: string) => {
+  const next = (invalidationVersions.get(cacheKey) ?? 0) + 1
+  invalidationVersions.delete(cacheKey)
+  invalidationVersions.set(cacheKey, next)
+  while (invalidationVersions.size > MAX_INVALIDATION_KEYS) {
+    const oldest = invalidationVersions.keys().next().value
+    if (oldest === undefined) break
+    invalidationVersions.delete(oldest)
+  }
+}
 
 const normalizeExchangeKey = (exchangeId?: ExchangeId) => {
   const cleaned = (exchangeId || DEFAULT_EXCHANGE_ID).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
@@ -169,6 +182,8 @@ export const planExecutionFetchRanges = ({
  */
 export const invalidateTradeHistoryCache = (symbol: string, exchangeId?: ExchangeId) => {
   const normalized = symbol.trim().toUpperCase()
+  const cacheKey = getCacheKey(normalized, exchangeId)
+  bumpInvalidationVersion(cacheKey)
   const entry = readDiskCache(normalized, exchangeId)
   if (!entry) return
   entry.lastFetchedAt = Math.max(1, Math.min(entry.lastFetchedAt, Date.now() - CACHE_FRESH_TTL_MS - 1_000))
@@ -207,6 +222,9 @@ export async function getCachedTradeHistory(
   const existingFlight = inFlightFetches.get(inflightKey)
   if (existingFlight) return existingFlight
 
+  const cacheKey = getCacheKey(normalizedSymbol, exchangeId)
+  const startInvalidationVersion = invalidationVersions.get(cacheKey) ?? 0
+
   const task = (async () => {
     try {
       const fetchedTrades: TradeData[] = []
@@ -215,16 +233,21 @@ export async function getCachedTradeHistory(
         if (chunk.length > 0) fetchedTrades.push(...chunk)
       }
 
-      const merged = mergeUniqueTrades(cached?.trades ?? [], fetchedTrades, 0)
-      const prevCoveredFrom = cached?.coveredFromMs ?? requestedStartMs
+      const latestCached = readDiskCache(normalizedSymbol, exchangeId) ?? cached
+      const merged = mergeUniqueTrades(latestCached?.trades ?? [], fetchedTrades, 0)
+      const prevCoveredFrom = latestCached?.coveredFromMs ?? requestedStartMs
       const nextCoveredFrom = Math.min(prevCoveredFrom, requestedStartMs)
-      const nextCoveredDays = Math.max(cached?.coveredDays ?? 0, daysBack)
+      const nextCoveredDays = Math.max(latestCached?.coveredDays ?? 0, daysBack)
+      const invalidatedMidFlight = (invalidationVersions.get(cacheKey) ?? 0) !== startInvalidationVersion
+      const nextLastFetchedAt = invalidatedMidFlight
+        ? Math.max(1, now - CACHE_FRESH_TTL_MS - 1_000)
+        : now
 
       const nextEntry: SymbolExecutionCache = {
         symbol: normalizedSymbol,
         coveredDays: nextCoveredDays,
         coveredFromMs: nextCoveredFrom,
-        lastFetchedAt: Date.now(),
+        lastFetchedAt: nextLastFetchedAt,
         trades: merged,
       }
       writeDiskCache(nextEntry, exchangeId)

@@ -58,15 +58,25 @@ const CLOSED_STATUSES = new Set(['Filled', 'Cancelled', 'Rejected', 'Deactivated
 
 export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate => {
   const leaves = parseFloat(raw.leavesQty ?? '')
-  const remainingQty = Number.isFinite(leaves) && leaves > 0 ? leaves : parseFloat(raw.qty)
+  const cumExec = parseFloat(raw.cumExecQty ?? '')
+  const rawQty = parseFloat(raw.qty)
+  // On Filled orders (especially quote-unit Market Buys where raw.qty is USDT), prefer cumExecQty (actual filled base qty)
+  const qty = raw.orderStatus === 'Filled' && Number.isFinite(cumExec) && cumExec > 0
+    ? cumExec
+    : Number.isFinite(leaves) && leaves > 0
+      ? leaves
+      : Number.isFinite(rawQty)
+        ? rawQty
+        : 0
+  const parsedPrice = parseFloat(raw.price)
   const avgPrice = parseFloat(raw.avgPrice ?? '')
   return {
     orderId: raw.orderId,
     orderLinkId: raw.orderLinkId || undefined,
     symbol: raw.symbol,
     side: raw.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-    price: parseFloat(raw.price),
-    qty: remainingQty,
+    price: Number.isFinite(parsedPrice) ? parsedPrice : 0,
+    qty,
     avgPrice: Number.isFinite(avgPrice) && avgPrice > 0 ? avgPrice : undefined,
     status: raw.orderStatus,
     isActive: ACTIVE_STATUSES.has(raw.orderStatus),
@@ -131,15 +141,21 @@ export const createBybitRealtimeStream = (options: {
       const activePair = market.activePair
       const currentSymbol = activePair.replace('/', '')
       if (msg.topic === `tickers.${currentSymbol}`) {
-        const t = msg.data as TickerPayload
+        const t = msg.data as TickerPayload | undefined
+        if (!t) return
+        const lastPrice = parseFloat(t.lastPrice)
+        if (!Number.isFinite(lastPrice) || lastPrice <= 0) return
+        const high24h = parseFloat(t.highPrice24h)
+        const low24h = parseFloat(t.lowPrice24h)
+        const prev24h = parseFloat(t.prevPrice24h)
         market.updateTicker({
-          price: parseFloat(t.lastPrice),
-          priceUsd: parseFloat(t.lastPrice),
-          high24h: parseFloat(t.highPrice24h),
-          low24h: parseFloat(t.lowPrice24h),
-          change24h: (parseFloat(t.prevPrice24h)
-            ? ((parseFloat(t.lastPrice) - parseFloat(t.prevPrice24h)) / parseFloat(t.prevPrice24h) * 100)
-            : 0),
+          price: lastPrice,
+          priceUsd: lastPrice,
+          ...(Number.isFinite(high24h) && high24h > 0 ? { high24h } : {}),
+          ...(Number.isFinite(low24h) && low24h > 0 ? { low24h } : {}),
+          ...(Number.isFinite(prev24h) && prev24h > 0
+            ? { change24h: ((lastPrice - prev24h) / prev24h) * 100 }
+            : {}),
         }, activePair)
       }
     } catch (e) {

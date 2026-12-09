@@ -82,13 +82,14 @@
           <span
             v-if="autoTriggerBadge"
             class="buy-block-pill buy-block-pill-auto"
+            :class="{ 'is-overallocated': isOverAllocated }"
             :title="autoTriggerBadgeTitle">
             {{ autoTriggerBadge }}
           </span>
           <span
             v-if="trailingTriggerBadge"
             class="buy-block-pill"
-            :class="hasArmedTrailing ? 'buy-block-pill-trail-armed' : 'buy-block-pill-trail'"
+            :class="[hasArmedTrailing ? 'buy-block-pill-trail-armed' : 'buy-block-pill-trail', { 'is-overallocated': isOverAllocated }]"
             :title="trailingTriggerBadgeTitle">
             {{ trailingTriggerBadge }}
           </span>
@@ -138,10 +139,15 @@
       </div>
 
       <!-- Order Coverage Breakdown (when part/all of this block is already placed in sell orders / triggers) -->
-      <div v-if="hasCoverage || activeServerRules.length > 0 || linkedOrders.length > 0" class="coverage-drawer-box">
+      <div
+        v-if="hasCoverage || activeServerRules.length > 0 || linkedOrders.length > 0"
+        class="coverage-drawer-box"
+        :class="{ 'is-overallocated': isOverAllocated }">
         <div class="coverage-drawer-row">
           <span class="coverage-drawer-text">
-            Распределено: <strong>{{ formatQty(coverage?.totalCoveredQty ?? 0) }} {{ baseCoin }}</strong> ({{ Math.round(coverage?.coveredPct ?? 0) }}%)
+            {{ isOverAllocated ? 'Перебор:' : 'Распределено:' }}
+            <strong>{{ formatQty(isOverAllocated ? (coverage?.rawTotalCoveredQty ?? 0) : (coverage?.totalCoveredQty ?? 0)) }} {{ baseCoin }}</strong>
+            ({{ Math.round(isOverAllocated ? (coverage?.rawCoveredPct ?? 0) : (coverage?.coveredPct ?? 0)) }}%)
           </span>
           <button
             v-if="(coverage?.freeQty ?? 0) > 0"
@@ -151,8 +157,16 @@
             @click="applyFreeQty">
             Свободно: {{ formatQty(coverage?.freeQty ?? 0) }}
           </button>
+          <span v-else-if="isOverAllocated" class="coverage-over-label">&gt;100% · удали лишнее</span>
           <span v-else class="coverage-done-label">100% выставлено</span>
         </div>
+        <p v-if="isOverAllocated" class="coverage-over-hint">
+          {{
+            (coverage?.limitOrderQty ?? 0) > 1e-9
+              ? 'Сумма лимиток и триггеров превышает объём блока — сними лишний ордер или триггер вручную.'
+              : 'Сумма триггеров превышает объём блока — при срабатывании одного остальные лишние автоматически отменятся сервером, но лучше снять их вручную.'
+          }}
+        </p>
         <div class="coverage-drawer-bar" aria-hidden="true">
           <div v-if="limitCoveragePct > 0" class="coverage-strip-limit" :style="{ width: `${limitCoveragePct}%` }" />
           <div v-if="triggerCoveragePct > 0" class="coverage-strip-trigger" :style="{ width: `${triggerCoveragePct}%` }" />
@@ -366,7 +380,7 @@
             class="auto-apply-btn"
             :class="applyBtnClass"
             :title="autoSellBlocking || undefined"
-            :disabled="busy || sellQty <= 0 || profitPct <= 0 || isAutoTargetAlreadyReached || Boolean(autoSellBlocking)"
+            :disabled="busy || sellQty <= 0 || !isProfitPctValid || isTrailPctInvalid || isAutoTargetAlreadyReached || Boolean(autoSellBlocking)"
             @click="handleAutoSellApply">
             <LucideLoader2 v-if="busyAction === 'auto'" class="w-3.5 h-3.5 animate-spin" />
             <template v-else-if="autoMode === 'limit'">
@@ -384,11 +398,15 @@
           </button>
         </div>
 
-        <p v-if="autoMode !== 'limit'" class="auto-note" :class="{ 'is-warn': isAutoTargetAlreadyReached }">
+        <p v-if="autoMode !== 'limit'" class="auto-note" :class="{ 'is-warn': isAutoTargetAlreadyReached || isTrailPctInvalid }">
           {{
-            isAutoTargetAlreadyReached
-              ? 'Цель ниже текущей цены — подними % выше текущего профита.'
-              : 'Работает на локальном сервере по всем парам, даже при закрытой панели.'
+            isTrailPctInvalid
+              ? 'Откат трейлинга должен быть от 0.2% до 30%.'
+              : isAutoTargetAlreadyReached
+                ? 'Цель ниже текущей цены — подними % выше текущего профита.'
+                : isTrailingInstantArm
+                  ? 'Цель уже достигнута — трейлинг сразу активируется от текущей цены.'
+                  : 'Работает на локальном сервере по всем парам, даже при закрытой панели.'
           }}
         </p>
       </div>
@@ -400,6 +418,7 @@
 import { computed, ref, watch } from 'vue'
 import type { InstrumentRules, OrderData } from '~/types'
 import {
+  floorQtyToStep,
   formatAdaptivePrice,
   formatAdaptiveQty,
   formatSignedCurrency,
@@ -478,12 +497,7 @@ const qtyDecimals = computed(() => getStepDecimals(props.instrumentRules?.qtySte
 const formatPrice = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
 const formatQty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
 
-const floorToStep = (value: number) => {
-  const step = Number(props.instrumentRules?.qtyStep ?? 0)
-  if (!Number.isFinite(step) || step <= 0) return value
-  const units = Math.floor(value / step + 1e-9)
-  return Number((units * step).toFixed(qtyDecimals.value))
-}
+const floorToStep = (value: number) => floorQtyToStep(value, props.instrumentRules?.qtyStep)
 
 const syncQtyText = (val: number) => {
   sellQtyText.value = val > 0 ? trimFixed(val, Math.max(qtyDecimals.value, 4)) : '0'
@@ -502,15 +516,18 @@ const applyFreeQty = () => {
   const free = props.coverage?.freeQty ?? 0
   if (free <= 0 || props.block.qty <= 0) return
   const clamped = Math.min(props.block.qty, free)
-  sellQty.value = clamped
-  sellPct.value = Math.min(100, Math.max(1, (clamped / props.block.qty) * 100))
-  syncQtyText(clamped)
+  const stepped = floorToStep(clamped)
+  const nextQty = stepped > 0 ? Math.min(clamped, stepped) : clamped
+  sellQty.value = nextQty
+  sellPct.value = Math.min(100, Math.max(1, (nextQty / props.block.qty) * 100))
+  syncQtyText(nextQty)
 }
 
 const hasCoverage = computed(() => (props.coverage?.totalCoveredQty ?? 0) > 1e-9)
 const limitCoveragePct = computed(() => props.coverage?.limitPct ?? 0)
 const triggerCoveragePct = computed(() => props.coverage?.triggerPct ?? 0)
 const isFullyOrdered = computed(() => (props.coverage?.coveredPct ?? 0) >= 99.5)
+const isOverAllocated = computed(() => Boolean(props.coverage?.isOverAllocated))
 
 const coverageOrderBadge = computed(() => {
   const cov = props.coverage
@@ -524,8 +541,12 @@ const coverageTooltip = computed(() => {
   if (!cov) return ''
   const parts: string[] = []
   if (cov.limitOrderQty > 1e-9) parts.push(`В лимитках на бирже: ${formatQty(cov.limitOrderQty)} ${props.baseCoin}`)
-  if (cov.triggerQty > 1e-9) parts.push(`В триггерах: ${formatQty(cov.triggerQty)} ${props.baseCoin}`)
-  parts.push(`Свободно: ${formatQty(cov.freeQty)} ${props.baseCoin}`)
+  if (cov.rawTriggerQty > 1e-9) parts.push(`В триггерах: ${formatQty(cov.rawTriggerQty)} ${props.baseCoin}`)
+  if (cov.isOverAllocated) {
+    parts.push(`Перебор (${Math.round(cov.rawCoveredPct)}%)`)
+  } else {
+    parts.push(`Свободно: ${formatQty(cov.freeQty)} ${props.baseCoin}`)
+  }
   return parts.join(' · ')
 })
 
@@ -584,41 +605,73 @@ const estimatedMarketUsdt = computed(() => {
 
 const targetSellPrice = computed(() => calculateAutoSellTargetPrice(props.block.entryPrice, Number(profitPct.value) || 0))
 
+const isProfitPctValid = computed(() => {
+  const pct = Number(profitPct.value)
+  return Number.isFinite(pct) && pct > 0 && pct <= 10_000
+})
+
+const isTrailPctInvalid = computed(() => {
+  if (autoMode.value !== 'trailing') return false
+  const trail = Number(trailPct.value)
+  return !Number.isFinite(trail) || trail < 0.2 || trail > 30
+})
+
 const isAutoTargetAlreadyReached = computed(() => {
   return autoMode.value === 'auto' && props.currentPrice > 0 && targetSellPrice.value <= props.currentPrice
+})
+
+const isTrailingInstantArm = computed(() => {
+  return autoMode.value === 'trailing' && props.currentPrice > 0 && targetSellPrice.value <= props.currentPrice
 })
 
 const estimatedTargetProfitUsd = computed(() => {
   return Math.max(0, (targetSellPrice.value - props.block.entryPrice) * sellQty.value)
 })
 
-const validateSellAmount = (usdtValue: number) => {
+const validateSellAmount = (unitPrice: number) => {
   const rules = props.instrumentRules
   if (!rules || sellQty.value <= 0) return ''
-  if (rules.minOrderQty > 0 && sellQty.value < rules.minOrderQty) {
+  const effectiveQty = floorToStep(sellQty.value)
+  if (effectiveQty <= 0) {
+    return `Ниже шага биржи: шаг ${rules.qtyStep} ${props.baseCoin}`
+  }
+  if (rules.minOrderQty > 0 && effectiveQty < rules.minOrderQty) {
     return `Ниже минимума биржи: мин. ${formatQty(rules.minOrderQty)} ${props.baseCoin}`
   }
+  const usdtValue = unitPrice > 0 ? effectiveQty * unitPrice : 0
   if (rules.minOrderAmt > 0 && usdtValue > 0 && usdtValue < rules.minOrderAmt) {
     return `Ниже минимума биржи: мин. $${trimFixed(rules.minOrderAmt, 2)}`
   }
   return ''
 }
 
-const marketSellBlocking = computed(() => validateSellAmount(estimatedMarketUsdt.value))
+const marketSellBlocking = computed(() => {
+  const price = props.currentPrice > 0 ? props.currentPrice : props.block.entryPrice
+  return validateSellAmount(price)
+})
+const overFreeQtyBlocking = computed(() => {
+  if (!hasCoverage.value) return ''
+  const freeQty = props.coverage?.freeQty ?? props.block.qty
+  const freeTolerance = Math.max(1e-8, Math.abs(freeQty) * 1e-9)
+  if (sellQty.value <= freeQty + freeTolerance) return ''
+  if (freeQty <= 1e-8) {
+    return 'Весь объём блока уже распределён — сними ордер или триггер'
+  }
+  return `Превышает свободный остаток блока (${formatQty(freeQty)} ${props.baseCoin})`
+})
 const autoSellBlocking = computed(() => {
+  if (overFreeQtyBlocking.value) return overFreeQtyBlocking.value
   const effectivePrice = autoMode.value === 'trailing'
     ? targetSellPrice.value * (1 - Math.max(0.2, Math.min(30, Number(trailPct.value) || 1.5)) / 100)
     : targetSellPrice.value
-  return validateSellAmount(sellQty.value * effectivePrice)
+  return validateSellAmount(effectivePrice)
 })
 
 const sellValidationWarning = computed(() => {
   if (marketSellBlocking.value && autoSellBlocking.value) return marketSellBlocking.value
   if (marketSellBlocking.value) return `${marketSellBlocking.value} (по рынку — продажа по цели доступна)`
+  if (overFreeQtyBlocking.value) return overFreeQtyBlocking.value
   if (autoSellBlocking.value) return `${autoSellBlocking.value} (по цели)`
-  if (hasCoverage.value && sellQty.value > (props.coverage?.freeQty ?? props.block.qty) + 1e-8) {
-    return `Внимание: свободный остаток блока ${formatQty(props.coverage?.freeQty ?? 0)} ${props.baseCoin}`
-  }
   if (
     typeof props.availableBaseBalance === 'number'
     && props.availableBaseBalance >= 0
@@ -687,12 +740,12 @@ const handleMarketSell = () => {
 
 const handleAutoSellApply = () => {
   const pct = Number(profitPct.value)
-  if (sellQty.value <= 0 || !Number.isFinite(pct) || pct <= 0 || isAutoTargetAlreadyReached.value || autoSellBlocking.value) return
+  if (sellQty.value <= 0 || !isProfitPctValid.value || isTrailPctInvalid.value || isAutoTargetAlreadyReached.value || autoSellBlocking.value) return
   emit('apply-auto-sell', {
     block: props.block,
     mode: autoMode.value,
     profitPct: pct,
-    trailPct: autoMode.value === 'trailing' ? Number(trailPct.value) || 1.5 : undefined,
+    trailPct: autoMode.value === 'trailing' ? Number(trailPct.value) : undefined,
     qty: sellQty.value,
     targetPrice: targetSellPrice.value,
   })
@@ -801,6 +854,33 @@ const handleAutoSellApply = () => {
   border-radius: 6px;
   border: 1px solid rgba(245, 158, 11, 0.25);
   background: rgba(245, 158, 11, 0.06);
+}
+
+.coverage-drawer-box.is-overallocated {
+  border-color: rgba(246, 70, 93, 0.55);
+  background: rgba(246, 70, 93, 0.1);
+}
+
+.coverage-drawer-box.is-overallocated .coverage-drawer-text strong {
+  color: #fda4af;
+}
+
+.coverage-over-label {
+  font-size: 9px;
+  font-weight: 700;
+  color: #f6465d;
+}
+
+.coverage-over-hint {
+  margin: 0;
+  font-size: 8.5px;
+  line-height: 1.3;
+  color: #fda4af;
+}
+
+.buy-block-pill.is-overallocated {
+  border: 1px solid rgba(246, 70, 93, 0.78);
+  color: #fda4af;
 }
 
 .coverage-drawer-row {

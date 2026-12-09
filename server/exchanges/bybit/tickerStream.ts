@@ -3,6 +3,7 @@ import type { ExchangeTickerStreamHandlers, IExchangeTickerStream } from '../typ
 const MAINNET_WS_URL = 'wss://stream.bybit.com/v5/public/spot'
 const TESTNET_WS_URL = 'wss://stream-testnet.bybit.com/v5/public/spot'
 const WS_HEARTBEAT_MS = 18_000
+const WS_MAX_ARGS_PER_FRAME = 10
 
 export class BybitPublicTickerStream implements IExchangeTickerStream {
   private ws: WebSocket | null = null
@@ -108,20 +109,23 @@ export class BybitPublicTickerStream implements IExchangeTickerStream {
       if (!this.desiredSymbols.has(sym)) toUnsubscribe.push(sym)
     }
 
-    if (toSubscribe.length > 0) {
-      if (this.sendJson({ op: 'subscribe', args: toSubscribe.map(s => `tickers.${s}`) })) {
-        for (const sym of toSubscribe) this.subscribedSymbols.add(sym)
+    for (let i = 0; i < toSubscribe.length; i += WS_MAX_ARGS_PER_FRAME) {
+      const batch = toSubscribe.slice(i, i + WS_MAX_ARGS_PER_FRAME)
+      if (this.sendJson({ op: 'subscribe', args: batch.map(s => `tickers.${s}`) })) {
+        for (const sym of batch) this.subscribedSymbols.add(sym)
       } else {
         this.closeAndNotify()
         return
       }
     }
 
-    if (toUnsubscribe.length > 0) {
-      if (this.sendJson({ op: 'unsubscribe', args: toUnsubscribe.map(s => `tickers.${s}`) })) {
-        for (const sym of toUnsubscribe) this.subscribedSymbols.delete(sym)
+    for (let i = 0; i < toUnsubscribe.length; i += WS_MAX_ARGS_PER_FRAME) {
+      const batch = toUnsubscribe.slice(i, i + WS_MAX_ARGS_PER_FRAME)
+      if (this.sendJson({ op: 'unsubscribe', args: batch.map(s => `tickers.${s}`) })) {
+        for (const sym of batch) this.subscribedSymbols.delete(sym)
       } else {
         this.closeAndNotify()
+        return
       }
     }
   }

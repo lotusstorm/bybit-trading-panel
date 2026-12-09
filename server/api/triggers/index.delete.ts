@@ -11,9 +11,13 @@ export default defineEventHandler((event) => {
   const rawPair = typeof query.pair === 'string' ? query.pair.trim() : ''
   const blockId = typeof query.blockId === 'string' ? query.blockId.trim() : ''
   const clearFinished = query.clearFinished === 'true'
+  const rawClearIds = typeof query.clearIds === 'string' ? query.clearIds.trim() : ''
 
-  if (clearFinished) {
-    clearFinishedServerTriggers(rawPair ? readValidatedPair(rawPair, exchangeId) : undefined, exchangeId)
+  if (clearFinished || rawClearIds) {
+    const onlyIds = rawClearIds
+      ? rawClearIds.split(',').map(id => id.trim()).filter(id => id.length > 0 && id.length <= 160).slice(0, 100)
+      : undefined
+    clearFinishedServerTriggers(rawPair ? readValidatedPair(rawPair, exchangeId) : undefined, exchangeId, onlyIds)
     return { success: true }
   }
 

@@ -5,9 +5,12 @@ import { describe, test } from 'bun:test'
 
 import { createServerExchangeRegistry } from '../server/exchanges/index.ts'
 import {
+  applySiblingTriggerReconciliation,
+  clearFinishedServerTriggers,
   getTriggersFilePath,
   listServerTriggers,
   removeServerTriggerById,
+  saveServerTrigger,
   upsertServerTrigger,
 } from '../server/utils/autoTriggerStore.ts'
 import { getAllSpotInstrumentRules, getSpotInstrumentRules, normalizeSpotLimitOrder } from '../server/utils/instrumentRules.ts'
@@ -163,6 +166,22 @@ describe('exchange dependency inversion (ports & adapters)', () => {
     assert.equal(filled.isActive, false)
     assert.equal(filled.avgPrice, 47990)
 
+    // Quote-unit Market Buy (raw.qty is $50 USDT, cumExecQty is 0.001 BTC, raw.price is "0")
+    const quoteMarketFill = mapBybitOrderPayload({
+      orderId: 'o-mkt-quote',
+      symbol: 'BTCUSDT',
+      side: 'Buy',
+      price: '0',
+      qty: '50',
+      leavesQty: '0',
+      cumExecQty: '0.001',
+      avgPrice: '50000',
+      orderStatus: 'Filled',
+    })
+    assert.equal(quoteMarketFill.qty, 0.001)
+    assert.equal(quoteMarketFill.avgPrice, 50000)
+    assert.equal(quoteMarketFill.price, 0)
+
     const active = mapBybitOrderPayload({
       orderId: 'o2',
       symbol: 'BTCUSDT',
@@ -226,5 +245,90 @@ describe('exchange dependency inversion (ports & adapters)', () => {
     assert.equal(isTransientExecutionError('Duplicate order sent'), false)
     assert.equal(isTransientExecutionError('order amount is below exchange minimum 5'), false)
     assert.equal(isTransientExecutionError('Binance HTTP 429 (-1003: Too many requests)'), true)
+  })
+
+  test('clearFinishedServerTriggers with onlyIds preserves newly failed & active triggers and reconciliation persists atomically', () => {
+    const testExchange = 'zztest_store_reconcile'
+    const file = getTriggersFilePath(testExchange)
+    try {
+      const r1 = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'BTC/USDT',
+        blockId: 'b1',
+        sourceOrderIds: ['order-1'],
+        mode: 'trailing',
+        entryPrice: 47000,
+        qty: 0.002,
+        blockQty: 0.004,
+        profitPct: 5,
+        trailPct: 1.5,
+      })
+      const r2 = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'BTC/USDT',
+        blockId: 'b1',
+        sourceOrderIds: ['order-1'],
+        mode: 'trailing',
+        entryPrice: 47000,
+        qty: 0.003,
+        blockQty: 0.004,
+        profitPct: 7,
+        trailPct: 1.5,
+      })
+      const r3 = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'BTC/USDT',
+        blockId: 'b2',
+        sourceOrderIds: ['order-2'],
+        mode: 'auto',
+        entryPrice: 48000,
+        qty: 0.002,
+        blockQty: 0.002,
+        profitPct: 4,
+      })
+
+      // Mark r1 triggered, r3 failed concurrently; clear ONLY r1 (must preserve r3 failed alert + r2 active!)
+      saveServerTrigger({ ...r1, status: 'triggered' }, { exchangeId: testExchange })
+      saveServerTrigger({ ...r3, status: 'failed', lastError: 'Insufficient balance' }, { exchangeId: testExchange })
+      clearFinishedServerTriggers(undefined, testExchange, [r1.id])
+
+      const afterSelectiveClear = listServerTriggers(undefined, testExchange)
+      assert.deepEqual(afterSelectiveClear.map(r => r.id).toSorted(), [r2.id, r3.id].toSorted())
+
+      // Atomic reconciliation trims r2 and removes r3 in one disk write
+      assert.equal(
+        applySiblingTriggerReconciliation([r3.id], [{ ...r2, qty: 0.002, blockQty: 0.002 }], testExchange),
+        true
+      )
+      const afterReconcile = listServerTriggers(undefined, testExchange)
+      assert.equal(afterReconcile.length, 1)
+      assert.equal(afterReconcile[0].id, r2.id)
+      assert.equal(afterReconcile[0].qty, 0.002)
+      assert.equal(afterReconcile[0].blockQty, 0.002)
+    } finally {
+      fs.rmSync(file, { force: true })
+    }
+  })
+
+  test('autoTriggerStore skips corrupted entries on disk instead of crashing the 24/7 watcher', () => {
+    const testExchange = 'zztest_corrupt_store'
+    const file = getTriggersFilePath(testExchange)
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(
+        file,
+        JSON.stringify([
+          null,
+          { bad: true },
+          { id: 'ok-1', pair: 'SOL/USDT', symbol: 'SOLUSDT', blockId: 'b1', sourceOrderIds: [], mode: 'auto', entryPrice: 50, qty: 1, profitPct: 5, targetPrice: 52.5, trailPct: 0, armed: false, highWater: 0, trailStopPrice: 0, status: 'active', createdAt: 1, updatedAt: 1 },
+        ]),
+        'utf8'
+      )
+      const loaded = listServerTriggers(undefined, testExchange)
+      assert.equal(loaded.length, 1)
+      assert.equal(loaded[0].id, 'ok-1')
+    } finally {
+      fs.rmSync(file, { force: true })
+    }
   })
 })

@@ -13,6 +13,7 @@ export interface UpsertTriggerPayload {
   entryPrice: number
   targetPrice?: number
   qty: number
+  blockQty?: number
   quoteAmount?: number
   profitPct: number
   trailPct: number
@@ -57,13 +58,13 @@ export const useServerTriggers = ({
       serverOnline.value = true
       serverTriggers.value = list
 
-      let hasNewFinished = false
+      const finishedIdsToClear: string[] = []
       for (const rule of list) {
         if (rule.status === 'active') continue
         const key = `${rule.id}:${rule.triggeredAt ?? rule.updatedAt}`
         if (seenFinishedTriggerIds.has(key)) continue
         markFinishedSeen(key)
-        hasNewFinished = true
+        finishedIdsToClear.push(rule.id)
 
         if (rule.status === 'triggered') {
           if (isBuyTriggerRule(rule)) {
@@ -89,8 +90,9 @@ export const useServerTriggers = ({
         }
       }
 
-      if (hasNewFinished) {
-        void useApiFetch('/api/triggers?clearFinished=true', {
+      if (finishedIdsToClear.length > 0) {
+        const idsParam = encodeURIComponent(finishedIdsToClear.join(','))
+        void useApiFetch(`/api/triggers?clearIds=${idsParam}`, {
           method: 'DELETE',
           headers: authHeaders(),
         }).catch(() => undefined)
@@ -137,12 +139,16 @@ export const useServerTriggers = ({
     }
   }
 
-  const deleteServerTriggersForBlock = async (pair: string, blockId: string) => {
+  const deleteServerTriggersForBlock = async (pair: string, blockId: string): Promise<boolean> => {
     try {
-      await useApiFetch(`/api/triggers?pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`, {
-        method: 'DELETE',
-        headers: requireAuthHeaders(),
-      })
+      const res = await useApiFetch<{ success?: boolean; removed?: boolean }>(
+        `/api/triggers?pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`,
+        {
+          method: 'DELETE',
+          headers: requireAuthHeaders(),
+        }
+      )
+      return Boolean(res?.removed)
     } catch (error) {
       if (isHttpStatusCode(error, 401)) auth.logout()
       throw error

@@ -38,9 +38,21 @@ const openCacheDb = (): Promise<IDBDatabase | null> => {
           db.createObjectStore(STORE_NAME, { keyPath: 'pair' })
         }
       }
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => resolve(null)
+      request.onsuccess = () => {
+        const db = request.result
+        db.onclose = () => { dbPromise = null }
+        db.onversionchange = () => {
+          db.close()
+          dbPromise = null
+        }
+        resolve(db)
+      }
+      request.onerror = () => {
+        dbPromise = null
+        resolve(null)
+      }
     } catch {
+      dbPromise = null
       resolve(null)
     }
   })
@@ -98,6 +110,7 @@ export const loadCachedPairTrades = async (pair: string, exchangeId = 'bybit'): 
         }
       }
       req.onerror = () => resolve(null)
+      tx.onabort = () => resolve(null)
     } catch {
       resolve(null)
     }
@@ -123,6 +136,7 @@ export const saveCachedPairTrades = async (pair: string, trades: TradeData[], ex
       tx.objectStore(STORE_NAME).put(entry)
       tx.oncomplete = () => resolve()
       tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
     } catch {
       resolve()
     }

@@ -66,7 +66,15 @@ const ensureLoaded = (exchangeId?: ExchangeId): ServerAutoTriggerRule[] => {
       const raw = fs.readFileSync(file, 'utf8')
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed)) {
-        const list = parsed as ServerAutoTriggerRule[]
+        const list = parsed.filter(
+          (item): item is ServerAutoTriggerRule => Boolean(
+            item
+            && typeof item === 'object'
+            && typeof (item as ServerAutoTriggerRule).id === 'string'
+            && typeof (item as ServerAutoTriggerRule).pair === 'string'
+            && typeof (item as ServerAutoTriggerRule).symbol === 'string'
+          )
+        )
         cacheByExchange.set(key, list)
         return list
       }
@@ -159,6 +167,7 @@ export const upsertServerTrigger = (input: {
   mode: ServerTriggerMode
   entryPrice: number
   qty: number
+  blockQty?: number
   quoteAmount?: number
   profitPct: number
   targetPrice?: number
@@ -180,6 +189,9 @@ export const upsertServerTrigger = (input: {
   const now = Date.now()
 
   const isQuoteBuy = isQuoteBuyTrigger({ mode: input.mode, quoteAmount: input.quoteAmount })
+  const normalizedBlockQty = !isBuy && input.blockQty && Number.isFinite(input.blockQty) && input.blockQty > 0
+    ? input.blockQty
+    : existingItem?.blockQty
   const rule: ServerAutoTriggerRule = {
     id,
     pair,
@@ -190,6 +202,7 @@ export const upsertServerTrigger = (input: {
     mode: input.mode,
     entryPrice: isBuy ? targetPrice : input.entryPrice,
     qty: isBuy ? (isQuoteBuy ? 0 : input.qty) : input.qty,
+    blockQty: isBuy ? undefined : normalizedBlockQty,
     quoteAmount: isQuoteBuy ? input.quoteAmount : undefined,
     profitPct: isBuy ? 0 : input.profitPct,
     targetPrice,
@@ -223,6 +236,39 @@ export const saveServerTrigger = (
   }
 }
 
+export const applySiblingTriggerReconciliation = (
+  toCancelIds: string[],
+  toUpdate: ServerAutoTriggerRule[],
+  exchangeId?: ExchangeId
+): boolean => {
+  if (toCancelIds.length === 0 && toUpdate.length === 0) return false
+  const key = resolveExchangeKey(exchangeId)
+  const current = ensureLoaded(key)
+  const cancelSet = new Set(toCancelIds)
+  const updateMap = new Map(toUpdate.map(rule => [rule.id, rule]))
+
+  let changed = false
+  const next: ServerAutoTriggerRule[] = []
+  for (const item of current) {
+    if (cancelSet.has(item.id)) {
+      changed = true
+      continue
+    }
+    const replacement = updateMap.get(item.id)
+    if (replacement) {
+      changed = true
+      next.push(replacement)
+      continue
+    }
+    next.push(item)
+  }
+
+  if (!changed) return false
+  persist(key, next)
+  notifyMutated()
+  return true
+}
+
 export const removeServerTriggerById = (id: string, exchangeId?: ExchangeId): boolean => {
   const targetId = id.trim()
   if (!targetId) return false
@@ -248,13 +294,19 @@ export const removeServerTrigger = (pair: string, blockId: string, exchangeId?: 
   return true
 }
 
-export const clearFinishedServerTriggers = (pair?: string, exchangeId?: ExchangeId) => {
+export const clearFinishedServerTriggers = (
+  pair?: string,
+  exchangeId?: ExchangeId,
+  onlyIds?: string[]
+) => {
   const key = resolveExchangeKey(exchangeId)
   const current = ensureLoaded(key)
   const normalized = pair?.trim().toUpperCase()
+  const idSet = onlyIds && onlyIds.length > 0 ? new Set(onlyIds) : null
   const next = current.filter((item) => {
     if (item.status === 'active') return true
     if (normalized && item.pair.toUpperCase() !== normalized) return true
+    if (idSet && !idSet.has(item.id)) return true
     return false
   })
   if (next.length !== current.length) persist(key, next)

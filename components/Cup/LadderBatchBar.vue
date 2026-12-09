@@ -76,7 +76,7 @@
         <button
           type="button"
           class="batch-tp-btn"
-          :disabled="batchBusy || !(batchTpPct > 0) || (batchTpMode === 'trailing' && !(batchTrailPct > 0))"
+          :disabled="batchBusy || !(batchTpPct > 0) || batchTpPct > 10_000 || (batchTpMode === 'trailing' && (!(batchTrailPct >= 0.2) || batchTrailPct > 30))"
           @click="onConfirmTakeProfit">
           {{ batchTpMode === 'limit' ? 'Лимитка' : batchTpMode === 'auto' ? 'Авто' : 'Трейлинг' }}
         </button>
@@ -152,8 +152,8 @@ const resetArmedSell = () => {
 const onConfirmTakeProfit = () => {
   const pct = Number(batchTpPct.value)
   const trail = Number(batchTrailPct.value)
-  if (!Number.isFinite(pct) || pct <= 0) return
-  if (batchTpMode.value === 'trailing' && (!Number.isFinite(trail) || trail <= 0)) return
+  if (!Number.isFinite(pct) || pct <= 0 || pct > 10_000) return
+  if (batchTpMode.value === 'trailing' && (!Number.isFinite(trail) || trail < 0.2 || trail > 30)) return
   resetArmedSell()
   emit('take-profit', {
     mode: batchTpMode.value,

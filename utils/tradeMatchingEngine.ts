@@ -56,6 +56,9 @@ export const getTradeSourceOrderId = (trade: { id: string; orderId?: string }) =
  * Encodes a compact Bybit orderLinkId (<= 36 chars) that permanently tags a Sell order
  * with the originating Buy lot on Bybit itself.
  */
+const SINGLE_LINK_SUFFIX_MAX = 18
+const MERGED_LINK_SUFFIX_MAX = 14
+
 export const encodeBlockOrderLinkId = (sourceOrderIds: string[]): string | undefined => {
   if (!sourceOrderIds || sourceOrderIds.length === 0) return undefined
   const first = sourceOrderIds[0] ?? ''
@@ -64,9 +67,9 @@ export const encodeBlockOrderLinkId = (sourceOrderIds: string[]): string | undef
 
   const rnd = `${Date.now().toString(36).slice(-3)}${Math.random().toString(36).slice(2, 5)}`
   if (sourceOrderIds.length === 1) {
-    return `blk_${clean.slice(-18)}_${rnd}`.slice(0, 36)
+    return `blk_${clean.slice(-SINGLE_LINK_SUFFIX_MAX)}_${rnd}`.slice(0, 36)
   }
-  return `mrg_${clean.slice(-14)}_${rnd}`.slice(0, 36)
+  return `mrg_${clean.slice(-MERGED_LINK_SUFFIX_MAX)}_${rnd}`.slice(0, 36)
 }
 
 export const decodeBlockOrderLinkId = (
@@ -82,6 +85,22 @@ export const decodeBlockOrderLinkId = (
     return { kind: 'merged', sourceSuffix: mergedMatch[1] }
   }
   return null
+}
+
+/**
+ * Matches a lot sourceOrderId against a decoded orderLinkId tag without false suffix
+ * collisions on short IDs (e.g. "order-11" must not match "blk_1_...").
+ */
+export const sourceIdMatchesOrderLink = (
+  sourceOrderId: string,
+  decoded: { kind: 'single' | 'merged'; sourceSuffix: string }
+): boolean => {
+  const clean = sourceOrderId.replace(/^(order|exec)-/, '').replace(/[^A-Za-z0-9]/g, '')
+  if (!clean || !decoded.sourceSuffix) return false
+  const maxLen = decoded.kind === 'single' ? SINGLE_LINK_SUFFIX_MAX : MERGED_LINK_SUFFIX_MAX
+  return decoded.sourceSuffix.length < maxLen
+    ? clean === decoded.sourceSuffix
+    : clean.endsWith(decoded.sourceSuffix)
 }
 
 const pickNextLotIndex = (
@@ -232,11 +251,7 @@ export const matchTradeHistory = ({
     // 1. Exchange-persisted orderLinkId match (single lot)
     const decodedLink = decodeBlockOrderLinkId(trade.orderLinkId)
     if (decodedLink?.kind === 'single' && remainingSellQty > MATCHING_QTY_EPSILON) {
-      const suffix = decodedLink.sourceSuffix
-      const res = consumeFiltered(remainingSellQty, (lot) => {
-        const clean = lot.sourceOrderId.replace(/^(order|exec)-/, '').replace(/[^A-Za-z0-9]/g, '')
-        return clean.endsWith(suffix)
-      })
+      const res = consumeFiltered(remainingSellQty, lot => sourceIdMatchesOrderLink(lot.sourceOrderId, decodedLink))
       if (res.consumedQty > MATCHING_QTY_EPSILON) {
         remainingSellQty -= res.consumedQty
         matchedQty += res.consumedQty

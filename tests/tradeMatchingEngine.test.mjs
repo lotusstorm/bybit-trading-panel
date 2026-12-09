@@ -110,4 +110,33 @@ describe('trade matching engine (Grid / LIFO / FIFO + orderLinkId + window split
     assert.equal(stats7d.walletReconciliation.status, 'extra_wallet')
     assert.equal(stats7d.walletReconciliation.deltaQty, 0.5)
   })
+
+  test('short order IDs never suffer false suffix collision in orderLinkId matching while 19-digit snowflakes still match', () => {
+    const shortLink = encodeBlockOrderLinkId(['order-1'])
+    const trades = [
+      { id: 'b11', orderId: '11', type: 'BUY', price: 100, qty: 1, timestamp: 1000 },
+      { id: 'b1', orderId: '1', type: 'BUY', price: 120, qty: 1, timestamp: 2000 },
+      // Tagged specifically to order-1 (@ 120); must NOT match order-11 (@ 100) even though "11".endsWith("1")
+      { id: 's1', orderId: 's1', orderLinkId: shortLink, type: 'SELL', price: 125, qty: 1, timestamp: 3000 },
+    ]
+    const res = matchTradeHistory({ trades, method: 'fifo' })
+    assert.equal(res.closedDeals.length, 1)
+    assert.equal(res.closedDeals[0].matchSource, 'link')
+    assert.equal(res.closedDeals[0].avgEntryPrice, 120)
+    assert.equal(res.openLots.length, 1)
+    assert.equal(res.openLots[0].sourceOrderId, 'order-11')
+
+    // 19-digit Bybit snowflake (>18 chars) still matches via its 18-char suffix
+    const longId = '2134567890123456789'
+    const longLink = encodeBlockOrderLinkId([`order-${longId}`])
+    const longRes = matchTradeHistory({
+      trades: [
+        { id: 'bl', orderId: longId, type: 'BUY', price: 50, qty: 2, timestamp: 1000 },
+        { id: 'sl', orderId: 's2', orderLinkId: longLink, type: 'SELL', price: 55, qty: 2, timestamp: 2000 },
+      ],
+      method: 'grid',
+    })
+    assert.equal(longRes.closedDeals[0].matchSource, 'link')
+    assert.equal(longRes.openLots.length, 0)
+  })
 })

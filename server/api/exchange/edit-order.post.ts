@@ -3,6 +3,7 @@ import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
 import { getSpotInstrumentRules, normalizeSpotLimitOrder, normalizeSpotPrice } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
 import { readValidatedOrderEdit } from '~/server/utils/orderValidation'
+import { invalidateTradeHistoryCache } from '~/server/utils/tradeHistoryStore'
 
 export default defineEventHandler(async (event) => {
   checkAuth(event)
@@ -31,6 +32,8 @@ export default defineEventHandler(async (event) => {
         }
 
     const result = await exchange.amendOrder(amendPayload)
+    // An amended price can cross the spread and execute immediately — invalidate trade history TTL
+    invalidateTradeHistoryCache(symbol, exchange.id)
 
     return { success: true, orderId: result.orderId || orderId }
   } catch (error) {

@@ -205,7 +205,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import type { InstrumentRules } from '~/types'
-import { formatAdaptivePrice, formatAdaptiveQty, formatSignedPercent, getStepDecimals, trimFixed } from '~/utils/numberFormat'
+import {
+  floorQtyToStep,
+  formatAdaptivePrice,
+  formatAdaptiveQty,
+  formatSignedPercent,
+  getStepDecimals,
+  trimFixed,
+} from '~/utils/numberFormat'
 import { buildGridBuyOrders, computeSimulatedBreakEven, type GridBuyLevel } from '~/utils/priceLadderModel'
 
 const props = defineProps<{
@@ -347,20 +354,43 @@ const blockingValidationWarning = computed(() => {
       return 'Отскок должен быть от 0.2% до 30%'
     }
   }
+  const qtyStep = props.instrumentRules?.qtyStep
   const minQty = props.instrumentRules?.minOrderQty ?? 0
-  if (minQty > 0 && orderMode.value !== 'grid' && computedQty.value > 0 && computedQty.value < minQty) {
+  const minAmt = props.instrumentRules?.minOrderAmt ?? 0
+
+  if (orderMode.value === 'grid') {
+    if (gridLevels.value.length === 0) return ''
+    for (const level of gridLevels.value) {
+      const stepped = floorQtyToStep(level.qty, qtyStep)
+      if (stepped <= 0) {
+        return `Объём уровня ниже шага биржи (${qtyStep} ${props.baseCoin})`
+      }
+      if (minQty > 0 && stepped < minQty) {
+        return `Объём уровня ниже мин. ${formatQty(minQty)} ${props.baseCoin}`
+      }
+      if (minAmt > 0 && stepped * level.price < minAmt) {
+        return `Каждый ордер сетки ($${trimFixed(stepped * level.price, 2)}) ниже мин. $${trimFixed(minAmt, 2)}`
+      }
+    }
+    return ''
+  }
+
+  const isQuoteTrailingBuy = orderMode.value === 'trailing_buy' && inputMode.value === 'usdt'
+  const effectiveQty = isQuoteTrailingBuy ? computedQty.value : floorQtyToStep(computedQty.value, qtyStep)
+  if (!isQuoteTrailingBuy && computedQty.value > 0 && effectiveQty <= 0) {
+    return `Ниже шага биржи: шаг ${qtyStep} ${props.baseCoin}`
+  }
+  if (minQty > 0 && !isQuoteTrailingBuy && effectiveQty > 0 && effectiveQty < minQty) {
     return `Мин. объём биржи: ${formatQty(minQty)} ${props.baseCoin}`
   }
-  const minAmt = props.instrumentRules?.minOrderAmt ?? 0
   if (minAmt > 0) {
-    const effectiveMinNotional = orderMode.value === 'trailing_buy' && inputMode.value === 'coin'
-      ? Math.min(computedTotalUsdt.value, computedQty.value * computedPrice.value)
-      : computedTotalUsdt.value
-    if (orderMode.value !== 'grid' && effectiveMinNotional > 0 && effectiveMinNotional < minAmt) {
+    const effectiveMinNotional = isQuoteTrailingBuy
+      ? computedUsdtBudget.value
+      : orderMode.value === 'trailing_buy'
+        ? Math.min(effectiveQty * effectiveUnitPrice.value, effectiveQty * computedPrice.value)
+        : effectiveQty * computedPrice.value
+    if (computedQty.value > 0 && effectiveMinNotional > 0 && effectiveMinNotional < minAmt) {
       return `Мин. ордер биржи: $${trimFixed(minAmt, 2)}`
-    }
-    if (orderMode.value === 'grid' && gridPerOrderUsdt.value > 0 && gridPerOrderUsdt.value < minAmt) {
-      return `Каждый ордер сетки ($${trimFixed(gridPerOrderUsdt.value, 2)}) ниже мин. $${trimFixed(minAmt, 2)}`
     }
   }
   return ''
@@ -451,15 +481,21 @@ const applyBalancePercent = (pct: number) => {
   if (orderMode.value === 'grid' || inputMode.value === 'usdt') {
     amountText.value = trimFixed(floorToDecimals(usdt, 2), 2)
   } else if (effectiveUnitPrice.value > 0) {
+    const rawQty = usdt / effectiveUnitPrice.value
+    const stepped = floorQtyToStep(rawQty, props.instrumentRules?.qtyStep)
     const decimals = Math.max(qtyDecimals.value, 4)
-    amountText.value = trimFixed(floorToDecimals(usdt / effectiveUnitPrice.value, decimals), decimals)
+    amountText.value = trimFixed(stepped > 0 ? stepped : floorToDecimals(rawQty, decimals), decimals)
   }
 }
 
 const submitBuy = () => {
   if (!canSubmit.value) return
+  const qtyStep = props.instrumentRules?.qtyStep
   if (orderMode.value === 'grid') {
-    emit('submit-grid', gridLevels.value)
+    emit('submit-grid', gridLevels.value.map(level => ({
+      ...level,
+      qty: floorQtyToStep(level.qty, qtyStep) || level.qty,
+    })))
     return
   }
   if (orderMode.value === 'trailing_buy') {
@@ -468,7 +504,7 @@ const submitBuy = () => {
       emit('submit-trailing-buy', {
         activationPrice: computedPrice.value,
         trailPct,
-        qty: computedQty.value,
+        qty: floorQtyToStep(computedQty.value, qtyStep) || computedQty.value,
       })
     } else {
       emit('submit-trailing-buy', {
@@ -481,7 +517,7 @@ const submitBuy = () => {
   }
   emit('submit', {
     price: computedPrice.value,
-    qty: computedQty.value,
+    qty: floorQtyToStep(computedQty.value, qtyStep) || computedQty.value,
   })
 }
 </script>

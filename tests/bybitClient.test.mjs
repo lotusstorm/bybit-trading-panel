@@ -265,4 +265,38 @@ describe('native Bybit V5 REST client helpers', () => {
       else globalThis.createError = prevCreateError
     }
   })
+
+  test('BybitPublicTickerStream chunks subscribe and unsubscribe frames to at most 10 topics per frame', async () => {
+    const { BybitPublicTickerStream } = await import('../server/exchanges/bybit/tickerStream.ts')
+    const sent = []
+    const origWS = globalThis.WebSocket
+    class FakeWS {
+      static OPEN = 1
+      readyState = 1
+      constructor() { queueMicrotask(() => this.onopen?.()) }
+      send(data) { sent.push(JSON.parse(data)) }
+      close() { this.readyState = 3 }
+    }
+    globalThis.WebSocket = FakeWS
+    try {
+      const stream = new BybitPublicTickerStream(false, { onOpen() {}, onTick() {}, onClose() {} })
+      const syms15 = Array.from({ length: 15 }, (_, i) => `COIN${i}USDT`)
+      stream.setSymbols(syms15)
+      const subFrames = sent.filter(m => m.op === 'subscribe')
+      assert.equal(subFrames.length, 2)
+      assert.equal(subFrames[0].args.length, 10)
+      assert.equal(subFrames[1].args.length, 5)
+      assert.equal(stream.isSubscribed(syms15), true)
+
+      sent.length = 0
+      stream.setSymbols(syms15.slice(0, 3))
+      const unsubFrames = sent.filter(m => m.op === 'unsubscribe')
+      assert.equal(unsubFrames.length, 2)
+      assert.equal(unsubFrames[0].args.length, 10)
+      assert.equal(unsubFrames[1].args.length, 2)
+      stream.close()
+    } finally {
+      globalThis.WebSocket = origWS
+    }
+  })
 })

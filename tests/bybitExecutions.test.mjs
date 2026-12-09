@@ -5,6 +5,7 @@ import { describe, test } from 'bun:test'
 
 import { mapBybitExecutionsToTrades as mapExecutionsToTrades } from '../server/exchanges/bybit/executions.ts'
 import {
+  getCachedTradeHistory,
   invalidateTradeHistoryCache,
   mergeUniqueTrades,
   planExecutionFetchRanges,
@@ -181,6 +182,74 @@ describe('bybit executions mapping and cache merge', () => {
       assert.ok(persisted.lastFetchedAt < freshNow - 180_000, 'disk lastFetchedAt should be older than 3m fresh TTL')
     } finally {
       fs.rmSync(cacheFile, { force: true })
+    }
+  })
+
+  test('leaves base qty untouched for third-party fee tokens (e.g. MNT) and credits negative maker rebates', () => {
+    const trades = mapExecutionsToTrades([
+      {
+        execId: 'e-mnt',
+        orderId: 'o1',
+        side: 'Buy',
+        execPrice: '50000',
+        execQty: '0.01',
+        execValue: '500',
+        execFee: '0.5',
+        feeCurrency: 'MNT',
+        execTime: '1700000000000',
+      },
+      {
+        execId: 'e-rebate',
+        orderId: 'o2',
+        side: 'Sell',
+        execPrice: '51000',
+        execQty: '0.01',
+        execValue: '510',
+        execFee: '-0.05',
+        feeCurrency: 'USDT',
+        execTime: '1700000010000',
+      },
+    ], 'BTCUSDT')
+
+    // MNT fee must NOT be subtracted from 0.01 BTC
+    assert.equal(trades[0].qty, 0.01)
+    assert.equal(trades[0].amount, 500)
+    // Negative maker rebate credits +0.05 USDT to sell proceeds
+    assert.ok(Math.abs(trades[1].amount - 510.05) < 1e-9)
+  })
+
+  test('in-flight getCachedTradeHistory preserves mid-flight invalidateTradeHistoryCache so new fills are never hidden for 3m', async () => {
+    const exchangeId = 'zztest_inflight_inv'
+    const symbol = 'BTCUSDT'
+    const cacheDir = path.join(process.cwd(), '.data', 'executions-cache', exchangeId)
+    let calls = 0
+    const now = Date.now()
+
+    const mockExchange = {
+      id: exchangeId,
+      fetchTradeHistoryRange: async () => {
+        calls += 1
+        if (calls === 1) {
+          // Simulate an order executing mid-flight while history fetch #1 is awaiting the exchange
+          invalidateTradeHistoryCache(symbol, exchangeId)
+          return [{ id: 'old-1', orderId: 'o1', type: 'BUY', price: 50000, qty: 0.01, amount: 500, timestamp: now - 10_000 }]
+        }
+        return [{ id: 'new-2', orderId: 'o2', type: 'SELL', price: 51000, qty: 0.01, amount: 510, timestamp: now }]
+      },
+    }
+
+    try {
+      const first = await getCachedTradeHistory(mockExchange, symbol, 7, false)
+      assert.equal(first.length, 1)
+      assert.equal(calls, 1)
+
+      // Because invalidateTradeHistoryCache ran mid-flight, next non-force call MUST re-fetch instead of returning stale 3m cache!
+      const second = await getCachedTradeHistory(mockExchange, symbol, 7, false)
+      assert.equal(calls, 2)
+      assert.equal(second.length, 2)
+      assert.equal(second[0].id, 'new-2')
+    } finally {
+      fs.rmSync(cacheDir, { recursive: true, force: true })
     }
   })
 })

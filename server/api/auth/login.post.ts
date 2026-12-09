@@ -75,7 +75,7 @@ const getMasterPassword = () => {
 }
 
 const constantTimeEqual = (candidate: unknown, expected: string) => {
-    if (typeof candidate !== 'string') return false
+    if (typeof candidate !== 'string' || candidate.length > 512) return false
 
     // Hash to fixed 32-byte digests so comparison never leaks password length
     const candidateHash = crypto.createHash('sha256').update(candidate).digest()

@@ -26,14 +26,22 @@ export const useAuthStore = defineStore('auth', () => {
     const setToken = (newToken: string) => {
         token.value = newToken
         if (import.meta.client) {
-            localStorage.setItem('auth_token', newToken)
+            try {
+                localStorage.setItem('auth_token', newToken)
+            } catch {
+                // Ignore quota or restricted storage errors
+            }
         }
     }
 
     const logout = () => {
         token.value = null
         if (import.meta.client) {
-            localStorage.removeItem('auth_token')
+            try {
+                localStorage.removeItem('auth_token')
+            } catch {
+                // Ignore restricted storage errors
+            }
         }
     }
 

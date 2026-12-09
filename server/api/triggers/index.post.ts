@@ -1,9 +1,14 @@
 import { useServerExchange } from '~/server/exchanges'
 import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
-import { getServerTriggerById, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
+import { getServerTriggerById, listActiveServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
-import { getTriggerEditConflict, type ServerTriggerMode } from '~/utils/autoTriggerMath'
+import {
+  calculateTargetPrice,
+  getBlockSellOverAllocationError,
+  getTriggerEditConflict,
+  type ServerTriggerMode,
+} from '~/utils/autoTriggerMath'
 
 const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
 const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
@@ -129,14 +134,61 @@ export default defineEventHandler(async (event) => {
   }
 
   const entryPrice = readBoundedPositive(body.entryPrice, 'entryPrice', 1e9)
-  const qty = readBoundedPositive(body.qty, 'qty', 1e12)
-  const profitPct = readBoundedPositive(body.profitPct, 'profitPct', 1000)
+  let normalizedQty = readBoundedPositive(body.qty, 'qty', 1e12)
+  const rawBlockQty = body.blockQty !== undefined && body.blockQty !== null && body.blockQty !== ''
+    ? readBoundedPositive(body.blockQty, 'blockQty', 1e12)
+    : undefined
+  const profitPct = readBoundedPositive(body.profitPct, 'profitPct', 10_000)
   const trailPct = mode === 'trailing' ? readBoundedRange(body.trailPct ?? 1.5, 'trailPct', 0.2, 30) : 0
   const sourceOrderIds = Array.isArray(body.sourceOrderIds)
     ? body.sourceOrderIds
         .filter((id): id is string => typeof id === 'string' && BLOCK_ID_RE.test(id))
         .slice(0, 200)
     : []
+
+  const symbol = pair.replace('/', '')
+  const targetPrice = calculateTargetPrice(entryPrice, profitPct)
+  const effectiveFloorPrice = mode === 'trailing'
+    ? targetPrice * (1 - trailPct / 100)
+    : targetPrice
+
+  try {
+    const rules = await getSpotInstrumentRules(exchange, symbol)
+    const normalized = normalizeSpotMarketOrder(
+      { symbol, side: 'Sell', orderType: 'Market', qty: normalizedQty, price: effectiveFloorPrice },
+      rules
+    )
+    normalizedQty = Number(normalized.qty)
+  } catch (error) {
+    // Re-throw explicit 400 validation errors (e.g., below exchange minOrderAmt/qtyStep); ignore transient public fetch errors
+    if ((error as { statusCode?: number })?.statusCode === 400) {
+      throw error
+    }
+  }
+
+  // Re-verify edit conflict and block sell budget synchronously after async rules fetch (zero TOCTOU gap)
+  assertEditableTrigger(rawId, exchange.id)
+
+  const existingRule = rawId ? getServerTriggerById(rawId, exchange.id) : null
+  const effectiveBlockQty = rawBlockQty ?? existingRule?.blockQty
+  const isPriceOnlyMove = Boolean(
+    existingRule
+    && existingRule.pair === pair
+    && existingRule.blockId === rawBlockId
+    && normalizedQty <= existingRule.qty + 1e-8
+  )
+  if (!isPriceOnlyMove) {
+    const overAllocError = getBlockSellOverAllocationError(listActiveServerTriggers(exchange.id), {
+      pair,
+      blockId: rawBlockId,
+      excludeRuleId: rawId || undefined,
+      newQty: normalizedQty,
+      blockQty: effectiveBlockQty,
+    })
+    if (overAllocError) {
+      throw createError({ statusCode: 400, statusMessage: overAllocError })
+    }
+  }
 
   const rule = upsertServerTrigger({
     id: rawId || undefined,
@@ -146,7 +198,8 @@ export default defineEventHandler(async (event) => {
     sourceOrderIds,
     mode,
     entryPrice,
-    qty,
+    qty: normalizedQty,
+    blockQty: effectiveBlockQty,
     profitPct,
     trailPct,
   })

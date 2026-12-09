@@ -37,9 +37,10 @@ const readPositiveFilterNumber = (value: unknown, fallback = 0) => {
 }
 
 const formatByStep = (value: number, step: string) => {
-  const decimals = getStepDecimals(step, 0)
+  const decimals = Math.min(18, Math.max(0, getStepDecimals(step, 0)))
   const text = value.toFixed(decimals)
-  return text.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '')
+  const trimmed = text.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '')
+  return trimmed === '-0' ? '0' : trimmed
 }
 
 const roundToStep = (value: number, step: string, mode: RoundingMode) => {

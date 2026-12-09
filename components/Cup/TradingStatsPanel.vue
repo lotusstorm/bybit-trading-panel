@@ -293,11 +293,11 @@
             </div>
             <div class="metric-cell">
               <span>Лучшая</span>
-              <strong class="text-brand-green">{{ stats.closedSellCount > 0 ? `${formatSignedCurrency(stats.bestTradePnl)}$` : '—' }}</strong>
+              <strong :class="stats.closedSellCount > 0 ? pnlTone(stats.bestTradePnl) : 'text-text-dim'">{{ stats.closedSellCount > 0 ? `${formatSignedCurrency(stats.bestTradePnl)}$` : '—' }}</strong>
             </div>
             <div class="metric-cell">
               <span>Худшая</span>
-              <strong class="text-brand-red">{{ stats.closedSellCount > 0 ? `${formatSignedCurrency(stats.worstTradePnl)}$` : '—' }}</strong>
+              <strong :class="stats.closedSellCount > 0 ? pnlTone(stats.worstTradePnl) : 'text-text-dim'">{{ stats.closedSellCount > 0 ? `${formatSignedCurrency(stats.worstTradePnl)}$` : '—' }}</strong>
             </div>
             <div class="metric-cell">
               <span>Блоки (+/-)</span>
@@ -504,7 +504,7 @@ const exportDealsCsv = () => {
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
 const openPortfolio = () => {

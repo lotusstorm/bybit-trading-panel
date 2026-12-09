@@ -3,6 +3,7 @@ import {
   decodeBlockOrderLinkId,
   MATCHING_QTY_EPSILON,
   matchTradeHistory,
+  sourceIdMatchesOrderLink,
   type TradeMatchingMethod,
 } from '~/utils/tradeMatchingEngine'
 
@@ -94,11 +95,15 @@ export interface BlockOrderCoverage {
   blockId: string
   limitOrderQty: number
   triggerQty: number
+  rawTriggerQty: number
   totalCoveredQty: number
+  rawTotalCoveredQty: number
   freeQty: number
   limitPct: number
   triggerPct: number
   coveredPct: number
+  rawCoveredPct: number
+  isOverAllocated: boolean
   linkedOrderIds: string[]
 }
 
@@ -112,13 +117,12 @@ const toRuleList = (entry?: LadderAutoSellRule | LadderAutoSellRule[]): LadderAu
   return Array.isArray(entry) ? entry : [entry]
 }
 
-const blockMatchesOrderLink = (block: LadderBuyBlock, orderLinkId?: string): boolean => {
-  const decoded = decodeBlockOrderLinkId(orderLinkId)
+const blockMatchesOrderLink = (
+  block: LadderBuyBlock,
+  decoded: { kind: 'single' | 'merged'; sourceSuffix: string } | null
+): boolean => {
   if (!decoded) return false
-  return block.sourceOrderIds.some((sourceId) => {
-    const clean = sourceId.replace(/^(order|exec)-/, '').replace(/[^A-Za-z0-9]/g, '')
-    return clean.endsWith(decoded.sourceSuffix)
-  })
+  return block.sourceOrderIds.some(sourceId => sourceIdMatchesOrderLink(sourceId, decoded))
 }
 
 export const computeBlockOrderCoverage = ({
@@ -134,6 +138,7 @@ export const computeBlockOrderCoverage = ({
     block: LadderBuyBlock
     limitOrderQty: number
     triggerQty: number
+    rawTriggerQty: number
     linkedOrderIds: Set<string>
   }>()
 
@@ -142,6 +147,7 @@ export const computeBlockOrderCoverage = ({
       block,
       limitOrderQty: 0,
       triggerQty: 0,
+      rawTriggerQty: 0,
       linkedOrderIds: new Set<string>(),
     })
   }
@@ -161,6 +167,7 @@ export const computeBlockOrderCoverage = ({
     }
     if (triggerSum > LADDER_QTY_EPSILON) {
       const entry = stateById.get(block.id)!
+      entry.rawTriggerQty = triggerSum
       entry.triggerQty = Math.min(block.qty, triggerSum)
     }
   }
@@ -171,15 +178,25 @@ export const computeBlockOrderCoverage = ({
     return Math.max(0, entry.block.qty - entry.limitOrderQty - entry.triggerQty)
   }
 
-  // 2a. Exact match by Bybit orderLinkId tag (100% deterministic for panel-created Limit Sell orders)
+  // 2a. Exact match by exchange orderLinkId tag (100% deterministic for panel-created Limit Sell orders).
+  // Single-lot tags (blk_...) always stay on their owning block even if triggers or duplicate limit orders
+  // already exceed 100%, so tagged orders never leak onto neighbor blocks and over-allocation is surfaced.
+  // Merged-group tags (mrg_...) cap at block.qty - limitOrderQty so unmerged groups distribute remainder cleanly.
   for (const sellOrder of realSellOrders) {
     if (sellOrder.remainingQty <= LADDER_QTY_EPSILON || !sellOrder.orderLinkId) continue
-    const matchingBlock = blocks.find(
-      block => remainingCapacity(block.id) > LADDER_QTY_EPSILON && blockMatchesOrderLink(block, sellOrder.orderLinkId)
-    )
+    const decoded = decodeBlockOrderLinkId(sellOrder.orderLinkId)
+    if (!decoded) continue
+    const matchingBlock = blocks.find((block) => {
+      if (!blockMatchesOrderLink(block, decoded)) return false
+      if (decoded.kind === 'single') return true
+      const entry = stateById.get(block.id)
+      return Boolean(entry && entry.block.qty - entry.limitOrderQty > LADDER_QTY_EPSILON)
+    })
     if (!matchingBlock) continue
     const entry = stateById.get(matchingBlock.id)!
-    const take = Math.min(sellOrder.remainingQty, remainingCapacity(matchingBlock.id))
+    const take = decoded.kind === 'single'
+      ? sellOrder.remainingQty
+      : Math.min(sellOrder.remainingQty, Math.max(0, entry.block.qty - entry.limitOrderQty))
     if (take > LADDER_QTY_EPSILON) {
       entry.limitOrderQty += take
       entry.linkedOrderIds.add(sellOrder.id)
@@ -253,21 +270,28 @@ export const computeBlockOrderCoverage = ({
   const result: Record<string, BlockOrderCoverage> = {}
   for (const [blockId, entry] of stateById.entries()) {
     const qty = entry.block.qty
+    const rawTotalCoveredQty = entry.limitOrderQty + entry.rawTriggerQty
     const totalCoveredQty = Math.min(qty, entry.limitOrderQty + entry.triggerQty)
     const freeQty = Math.max(0, qty - totalCoveredQty)
     const limitPct = qty > LADDER_QTY_EPSILON ? Math.min(100, (entry.limitOrderQty / qty) * 100) : 0
     const triggerPct = qty > LADDER_QTY_EPSILON ? Math.min(100 - limitPct, (entry.triggerQty / qty) * 100) : 0
     const coveredPct = Math.min(100, limitPct + triggerPct)
+    const rawCoveredPct = qty > LADDER_QTY_EPSILON ? (rawTotalCoveredQty / qty) * 100 : 0
+    const isOverAllocated = qty > LADDER_QTY_EPSILON && rawTotalCoveredQty > qty * 1.001 + LADDER_QTY_EPSILON
 
     result[blockId] = {
       blockId,
       limitOrderQty: entry.limitOrderQty,
       triggerQty: entry.triggerQty,
+      rawTriggerQty: entry.rawTriggerQty,
       totalCoveredQty,
+      rawTotalCoveredQty,
       freeQty,
       limitPct,
       triggerPct,
       coveredPct,
+      rawCoveredPct,
+      isOverAllocated,
       linkedOrderIds: [...entry.linkedOrderIds],
     }
   }
@@ -376,23 +400,24 @@ export const buildGridBuyOrders = ({
 
   const count = Math.max(1, Math.min(8, Math.floor(levels)))
   const clampedStep = Math.max(0.1, Math.min(25, Number.isFinite(stepPct) ? stepPct : 2))
-  const usdtPerLevel = totalUsdt / count
-  const result: GridBuyLevel[] = []
-
+  const factors: number[] = []
   for (let i = 0; i < count; i++) {
     const factor = 1 - (clampedStep / 100) * i
     if (factor <= 0.05) break
+    factors.push(factor)
+  }
+  if (factors.length === 0) return []
+
+  const usdtPerLevel = totalUsdt / factors.length
+  return factors.map((factor, i) => {
     const price = startPrice * factor
-    const qty = usdtPerLevel / price
-    result.push({
+    return {
       index: i + 1,
       price,
-      qty,
+      qty: usdtPerLevel / price,
       usdt: usdtPerLevel,
-    })
-  }
-
-  return result
+    }
+  })
 }
 
 export interface LadderBuyBlock {

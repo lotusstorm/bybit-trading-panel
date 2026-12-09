@@ -12,7 +12,12 @@
         @click="emit('update:activePair', pair)">
         {{ pair }}
       </span>
-      <button class="outline-none opacity-0 group-hover:opacity-100 transition-opacity" @click.stop="unpin(pair)">
+      <button
+        type="button"
+        class="outline-none opacity-0 group-hover:opacity-100 transition-opacity"
+        :title="`Открепить ${pair}`"
+        :aria-label="`Открепить ${pair}`"
+        @click.stop="unpin(pair)">
         <LucideX class="w-2.5 h-2.5 text-text-dim hover:text-brand-red transition-colors" />
       </button>
     </div>
