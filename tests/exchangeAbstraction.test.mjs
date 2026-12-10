@@ -432,4 +432,45 @@ describe('exchange dependency inversion (ports & adapters)', () => {
       fs.rmSync(file, { force: true })
     }
   })
+
+  test('in-flight execution lock prevents concurrent deletion race on single trigger and owning block', async () => {
+    const { isTriggerExecuting, markTriggerExecuting, unmarkTriggerExecuting } = await import('../server/utils/autoTriggerStore.ts')
+    const testExchange = 'zztest_delete_lock'
+    const file = getTriggersFilePath(testExchange)
+    try {
+      const rule = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'SOL/USDT',
+        blockId: 'order-55',
+        sourceOrderIds: ['order-55'],
+        mode: 'trailing',
+        entryPrice: 56,
+        qty: 2,
+        blockQty: 10,
+        profitPct: 10,
+        trailPct: 1.5,
+      })
+
+      assert.equal(isTriggerExecuting(rule.id), false)
+      markTriggerExecuting(rule.id)
+      assert.equal(isTriggerExecuting(rule.id), true)
+      // Block-level lookup finds the executing trigger so DELETE /api/triggers?pair=...&blockId=... rejects with 409
+      const blockExecuting = listServerTriggers('SOL/USDT', testExchange).some(
+        r => r.blockId === 'order-55' && isTriggerExecuting(r.id)
+      )
+      assert.equal(blockExecuting, true)
+      unmarkTriggerExecuting(rule.id)
+      assert.equal(isTriggerExecuting(rule.id), false)
+
+      // Once a trigger finishes executing (status === 'triggered'), delete guard still detects it so Market Sell cannot double-sell
+      saveServerTrigger({ ...rule, status: 'triggered', triggeredPrice: 62, triggeredAt: Date.now() }, { exchangeId: testExchange })
+      assert.equal(getServerTriggerById(rule.id, testExchange)?.status, 'triggered')
+      const blockTriggered = listServerTriggers('SOL/USDT', testExchange).some(
+        r => r.blockId === 'order-55' && r.status === 'triggered'
+      )
+      assert.equal(blockTriggered, true)
+    } finally {
+      fs.rmSync(file, { force: true })
+    }
+  })
 })

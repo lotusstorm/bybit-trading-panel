@@ -105,6 +105,7 @@ export interface BlockOrderCoverage {
   rawCoveredPct: number
   isOverAllocated: boolean
   linkedOrderIds: string[]
+  linkedOrderAllocations?: Record<string, number>
 }
 
 /**
@@ -140,6 +141,7 @@ export const computeBlockOrderCoverage = ({
     triggerQty: number
     rawTriggerQty: number
     linkedOrderIds: Set<string>
+    linkedOrderAllocations: Record<string, number>
   }>()
 
   for (const block of blocks) {
@@ -149,6 +151,7 @@ export const computeBlockOrderCoverage = ({
       triggerQty: 0,
       rawTriggerQty: 0,
       linkedOrderIds: new Set<string>(),
+      linkedOrderAllocations: {},
     })
   }
 
@@ -200,6 +203,7 @@ export const computeBlockOrderCoverage = ({
     if (take > LADDER_QTY_EPSILON) {
       entry.limitOrderQty += take
       entry.linkedOrderIds.add(sellOrder.id)
+      entry.linkedOrderAllocations[sellOrder.id] = (entry.linkedOrderAllocations[sellOrder.id] ?? 0) + take
       sellOrder.remainingQty -= take
     }
   }
@@ -232,6 +236,7 @@ export const computeBlockOrderCoverage = ({
       if (take > LADDER_QTY_EPSILON) {
         entry.limitOrderQty += take
         entry.linkedOrderIds.add(sellOrder.id)
+        entry.linkedOrderAllocations[sellOrder.id] = (entry.linkedOrderAllocations[sellOrder.id] ?? 0) + take
         sellOrder.remainingQty -= take
       }
     }
@@ -263,6 +268,7 @@ export const computeBlockOrderCoverage = ({
 
       entry.limitOrderQty += take
       entry.linkedOrderIds.add(sellOrder.id)
+      entry.linkedOrderAllocations[sellOrder.id] = (entry.linkedOrderAllocations[sellOrder.id] ?? 0) + take
       sellOrder.remainingQty -= take
     }
   }
@@ -293,10 +299,135 @@ export const computeBlockOrderCoverage = ({
       rawCoveredPct,
       isOverAllocated,
       linkedOrderIds: [...entry.linkedOrderIds],
+      linkedOrderAllocations: entry.linkedOrderAllocations,
     }
   }
 
   return result
+}
+
+export interface EmergencySellCancelPlan {
+  closesBlock: boolean
+  orderIdsToCancel: string[]
+  triggerIdsToCancel: string[]
+  cancelledLimitQty: number
+  cancelledTriggerQty: number
+}
+
+/**
+ * Determines the minimal set of linked Limit Sell orders and active server triggers
+ * on a block that must be force-cancelled before an emergency Market Sell of `sellQty`
+ * so exchange-locked coins are freed and remaining allocations never exceed what is left.
+ */
+export const planEmergencySellCancellations = ({
+  blockQty,
+  entryPrice,
+  sellQty,
+  qtyStep,
+  linkedOrders = [],
+  activeTriggers = [],
+}: {
+  blockQty: number
+  entryPrice: number
+  sellQty: number
+  qtyStep?: string
+  linkedOrders?: Array<{ id: string; qty: number; allocatedQty?: number; price: number }>
+  activeTriggers?: Array<{ id?: string; qty: number; targetPrice: number; armed?: boolean }>
+}): EmergencySellCancelPlan => {
+  if (!Number.isFinite(blockQty) || blockQty <= LADDER_QTY_EPSILON || !Number.isFinite(sellQty) || sellQty <= LADDER_QTY_EPSILON) {
+    return {
+      closesBlock: false,
+      orderIdsToCancel: [],
+      triggerIdsToCancel: [],
+      cancelledLimitQty: 0,
+      cancelledTriggerQty: 0,
+    }
+  }
+
+  const uniqueOrders: Array<{ id: string; qty: number; allocatedQty: number; price: number }> = []
+  const seenOrderIds = new Set<string>()
+  for (const order of linkedOrders) {
+    if (!order.id || seenOrderIds.has(order.id)) continue
+    const qty = Number.isFinite(order.qty) ? Math.max(0, order.qty) : 0
+    if (qty <= LADDER_QTY_EPSILON) continue
+    const rawAlloc = order.allocatedQty !== undefined && Number.isFinite(order.allocatedQty)
+      ? Math.max(0, Math.min(qty, order.allocatedQty))
+      : qty
+    const allocatedQty = rawAlloc > LADDER_QTY_EPSILON ? rawAlloc : qty
+    seenOrderIds.add(order.id)
+    uniqueOrders.push({ id: order.id, qty, allocatedQty, price: Number.isFinite(order.price) ? order.price : 0 })
+  }
+
+  const uniqueTriggers: Array<{ id: string; qty: number; targetPrice: number; armed?: boolean }> = []
+  const seenTriggerIds = new Set<string>()
+  for (const trigger of activeTriggers) {
+    if (!trigger.id || seenTriggerIds.has(trigger.id)) continue
+    const qty = Number.isFinite(trigger.qty) ? Math.max(0, trigger.qty) : 0
+    if (qty <= LADDER_QTY_EPSILON) continue
+    seenTriggerIds.add(trigger.id)
+    uniqueTriggers.push({
+      id: trigger.id,
+      qty,
+      targetPrice: Number.isFinite(trigger.targetPrice) ? trigger.targetPrice : 0,
+      armed: trigger.armed,
+    })
+  }
+
+  const remainingAfterSell = Math.max(0, blockQty - sellQty)
+  const closesBlock = sellQty >= blockQty * 0.995
+    || isDustOpenLot(remainingAfterSell, entryPrice, qtyStep)
+
+  if (closesBlock) {
+    return {
+      closesBlock: true,
+      orderIdsToCancel: uniqueOrders.map(o => o.id),
+      triggerIdsToCancel: uniqueTriggers.map(t => t.id),
+      cancelledLimitQty: uniqueOrders.reduce((sum, o) => sum + o.qty, 0),
+      cancelledTriggerQty: uniqueTriggers.reduce((sum, t) => sum + t.qty, 0),
+    }
+  }
+
+  const tol = Math.max(1e-8, blockQty * 1e-9)
+  const orderIdsToCancel: string[] = []
+  const triggerIdsToCancel: string[] = []
+  let cancelledLimitQty = 0
+  let cancelledTriggerQty = 0
+
+  // 1. Free exchange-locked Limit Sell orders (farthest/highest price first) until remaining block-allocated limits fit inside remainingAfterSell
+  let remainingLimitQty = uniqueOrders.reduce((sum, o) => sum + o.allocatedQty, 0)
+  if (remainingLimitQty > remainingAfterSell + tol) {
+    const ordersByPriority = uniqueOrders.toSorted((a, b) => b.price - a.price)
+    for (const order of ordersByPriority) {
+      if (remainingLimitQty <= remainingAfterSell + tol) break
+      orderIdsToCancel.push(order.id)
+      cancelledLimitQty += order.qty
+      remainingLimitQty = Math.max(0, remainingLimitQty - order.allocatedQty)
+    }
+  }
+
+  // 2. Cancel conflicting server triggers (unarmed & farthest target first) so limits + triggers <= remainingAfterSell
+  const triggerBudget = Math.max(0, remainingAfterSell - remainingLimitQty)
+  let remainingTriggerQty = uniqueTriggers.reduce((sum, t) => sum + t.qty, 0)
+  if (remainingTriggerQty > triggerBudget + tol) {
+    const triggersByPriority = uniqueTriggers.toSorted((a, b) => {
+      if (Boolean(a.armed) !== Boolean(b.armed)) return a.armed ? 1 : -1
+      return b.targetPrice - a.targetPrice
+    })
+    for (const trigger of triggersByPriority) {
+      if (remainingTriggerQty <= triggerBudget + tol) break
+      triggerIdsToCancel.push(trigger.id)
+      cancelledTriggerQty += trigger.qty
+      remainingTriggerQty = Math.max(0, remainingTriggerQty - trigger.qty)
+    }
+  }
+
+  return {
+    closesBlock: false,
+    orderIdsToCancel,
+    triggerIdsToCancel,
+    cancelledLimitQty,
+    cancelledTriggerQty,
+  }
 }
 
 export interface OrderLinkEstimate {

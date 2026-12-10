@@ -1,6 +1,13 @@
 import { useServerExchange } from '~/server/exchanges'
 import { checkAuth } from '~/server/utils/jwt'
-import { clearFinishedServerTriggers, removeServerTrigger, removeServerTriggerById } from '~/server/utils/autoTriggerStore'
+import {
+  clearFinishedServerTriggers,
+  getServerTriggerById,
+  isTriggerExecuting,
+  listServerTriggers,
+  removeServerTrigger,
+  removeServerTriggerById,
+} from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
 
 export default defineEventHandler((event) => {
@@ -25,6 +32,13 @@ export default defineEventHandler((event) => {
     if (rawId.length > 160) {
       throw createError({ statusCode: 400, statusMessage: 'Invalid trigger id' })
     }
+    if (isTriggerExecuting(rawId)) {
+      throw createError({ statusCode: 409, statusMessage: 'Триггер уже исполняется на бирже' })
+    }
+    const existing = getServerTriggerById(rawId, exchangeId)
+    if (existing?.status === 'triggered') {
+      throw createError({ statusCode: 409, statusMessage: 'Триггер уже сработал на бирже' })
+    }
     const removed = removeServerTriggerById(rawId, exchangeId)
     return { success: true, removed }
   }
@@ -33,6 +47,15 @@ export default defineEventHandler((event) => {
     throw createError({ statusCode: 400, statusMessage: 'id or (pair and blockId) are required' })
   }
 
-  const removed = removeServerTrigger(readValidatedPair(rawPair, exchangeId), blockId, exchangeId)
+  const validatedPair = readValidatedPair(rawPair, exchangeId)
+  const blockRules = listServerTriggers(validatedPair, exchangeId).filter(rule => rule.blockId === blockId)
+  if (blockRules.some(rule => isTriggerExecuting(rule.id))) {
+    throw createError({ statusCode: 409, statusMessage: 'Один из триггеров блока уже исполняется на бирже' })
+  }
+  if (blockRules.some(rule => rule.status === 'triggered')) {
+    throw createError({ statusCode: 409, statusMessage: 'Один из триггеров блока уже сработал на бирже' })
+  }
+
+  const removed = removeServerTrigger(validatedPair, blockId, exchangeId)
   return { success: true, removed }
 })

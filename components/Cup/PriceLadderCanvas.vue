@@ -445,7 +445,8 @@
             :coverage="blockCoverage[block.id]"
             :instrument-rules="instrumentRules"
             :expanded="expandedBlockId === block.id"
-            :expand-upward="isBlockInLowerHalf(block.id)"
+            :expand-upward="expandedBlockId === block.id ? (expandedDrawerLayout?.expandUpward ?? false) : false"
+            :drawer-max-height="expandedBlockId === block.id ? expandedDrawerLayout?.maxHeight : undefined"
             :selected="selectedBlockIdSet.has(block.id)"
             :is-drag-source="draggingMergeBlockId === block.id"
             :is-drop-target="dropTargetBlockId === block.id"
@@ -1525,10 +1526,20 @@ const formatAxisPrice = (value: number) => {
 
 const formatQty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
 
-const isBlockInLowerHalf = (blockId: string) => {
+const DRAWER_TOP_CLEARANCE_PX = 40
+const DRAWER_BOTTOM_MARGIN_PX = 8
+const BLOCK_HALF_HEIGHT_PX = 13
+
+const expandedDrawerLayout = computed(() => {
+  const blockId = expandedBlockId.value
+  if (!blockId) return null
   const y = blockLayout.value[blockId]?.displayY ?? 0
-  return y > canvasHeight.value * 0.52
-}
+  const spaceAbove = Math.max(0, y - BLOCK_HALF_HEIGHT_PX - DRAWER_TOP_CLEARANCE_PX)
+  const spaceBelow = Math.max(0, canvasHeight.value - (y + BLOCK_HALF_HEIGHT_PX) - DRAWER_BOTTOM_MARGIN_PX)
+  const expandUpward = spaceAbove > spaceBelow
+  const maxHeight = Math.max(120, Math.floor(expandUpward ? spaceAbove : spaceBelow))
+  return { expandUpward, maxHeight }
+})
 
 const toggleExpand = (blockId: string) => {
   showLayersMenu.value = false
@@ -2254,6 +2265,9 @@ onBeforeUnmount(() => {
 
 defineExpose({
   handleEscape,
+  closeExpandedBlock: () => {
+    expandedBlockId.value = null
+  },
   zoomIn,
   zoomOut,
   resetViewport,

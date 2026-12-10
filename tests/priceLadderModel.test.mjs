@@ -19,6 +19,7 @@ import {
   mergeSavedViewportEntry,
   normalizeSavedPriceViewport,
   parseSavedViewportMap,
+  planEmergencySellCancellations,
   priceToPercentY,
   yRatioToPrice,
 } from '../utils/priceLadderModel.ts'
@@ -709,5 +710,224 @@ describe('price ladder model', () => {
     assert.equal(formatSignedCurrency(Number.NaN), '+0')
     assert.equal(formatSignedPercent(-0.001, 1), '+0.0%')
     assert.equal(formatSignedPercent(Number.NaN, 1), '+0.0%')
+  })
+
+  test('planEmergencySellCancellations cancels only conflicting orders/triggers on partial sell and all on full sell', () => {
+    const linkedOrders = [
+      { id: 'lim-near', qty: 4, price: 65 },
+      { id: 'lim-far', qty: 2, price: 72 },
+    ]
+    const activeTriggers = [
+      { id: 'trl-armed', qty: 2, targetPrice: 63, armed: true },
+      { id: 'trl-wait', qty: 1, targetPrice: 68, armed: false },
+    ]
+
+    // 1. Full sell (10/10) -> closes block, cancels ALL linked orders & active triggers
+    const full = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: 10,
+      qtyStep: '0.01',
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.equal(full.closesBlock, true)
+    assert.deepEqual(full.orderIdsToCancel, ['lim-near', 'lim-far'])
+    assert.deepEqual(full.triggerIdsToCancel, ['trl-armed', 'trl-wait'])
+    assert.equal(full.cancelledLimitQty, 6)
+    assert.equal(full.cancelledTriggerQty, 3)
+
+    // 2. Partial sell within free qty (1 SOL free out of 10) -> cancels NOTHING
+    const withinFree = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: 1,
+      qtyStep: '0.01',
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.equal(withinFree.closesBlock, false)
+    assert.deepEqual(withinFree.orderIdsToCancel, [])
+    assert.deepEqual(withinFree.triggerIdsToCancel, [])
+
+    // 3. Partial sell of 5 SOL (remaining = 5):
+    //    - Limits (6) exceed remaining (5) -> cancels farthest limit (lim-far: 2) leaving lim-near (4)
+    //    - Trigger budget = 5 - 4 = 1; Triggers (3) exceed 1 -> cancels unarmed trl-wait (1) then trl-armed (2)
+    //      Actually after cancelling trl-wait (1), remaining triggers = 2 > 1 -> must also cancel trl-armed (2)
+    const partial5 = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: 5,
+      qtyStep: '0.01',
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.equal(partial5.closesBlock, false)
+    assert.deepEqual(partial5.orderIdsToCancel, ['lim-far'])
+    assert.deepEqual(partial5.triggerIdsToCancel, ['trl-wait', 'trl-armed'])
+    assert.equal(partial5.cancelledLimitQty, 2)
+    assert.equal(partial5.cancelledTriggerQty, 3)
+
+    // 4. Partial sell of 2 SOL (remaining = 8):
+    //    - Limits (6) <= 8 -> all limits stay!
+    //    - Trigger budget = 8 - 6 = 2; Triggers (3) exceed 2 -> cancels ONLY unarmed trl-wait (1), keeping trl-armed (2)!
+    const partial2 = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: 2,
+      qtyStep: '0.01',
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.equal(partial2.closesBlock, false)
+    assert.deepEqual(partial2.orderIdsToCancel, [])
+    assert.deepEqual(partial2.triggerIdsToCancel, ['trl-wait'])
+    assert.equal(partial2.cancelledTriggerQty, 1)
+
+    // 5. Partial sell leaving sub-qtyStep dust closes the whole block and cancels everything
+    const dustClose = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: 9.995,
+      qtyStep: '0.01',
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.equal(dustClose.closesBlock, true)
+    assert.deepEqual(dustClose.orderIdsToCancel, ['lim-near', 'lim-far'])
+    assert.deepEqual(dustClose.triggerIdsToCancel, ['trl-armed', 'trl-wait'])
+
+    // 6. Extreme edge cases: duplicate IDs, zero/NaN/negative qty, missing trigger id, floating-point drift (0.1 + 0.2)
+    const zeroSell = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: 0,
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.equal(zeroSell.closesBlock, false)
+    assert.deepEqual(zeroSell.orderIdsToCancel, [])
+    assert.deepEqual(zeroSell.triggerIdsToCancel, [])
+
+    const nanSell = planEmergencySellCancellations({
+      blockQty: 10,
+      entryPrice: 60,
+      sellQty: Number.NaN,
+      linkedOrders,
+      activeTriggers,
+    })
+    assert.deepEqual(nanSell.orderIdsToCancel, [])
+    assert.deepEqual(nanSell.triggerIdsToCancel, [])
+
+    const dupPlan = planEmergencySellCancellations({
+      blockQty: 0.3,
+      entryPrice: 50000,
+      sellQty: 0.1,
+      qtyStep: '0.01',
+      linkedOrders: [
+        { id: 'o1', qty: 0.1, price: 55000 },
+        { id: 'o1', qty: 0.1, price: 55000 }, // duplicate ID must be ignored
+        { id: '', qty: 0.1, price: 56000 },
+        { id: 'o-zero', qty: 0, price: 57000 },
+      ],
+      activeTriggers: [
+        { id: 't1', qty: 0.1, targetPrice: 54000, armed: false },
+        { id: 't1', qty: 0.1, targetPrice: 54000, armed: false }, // duplicate ID must be ignored
+        { id: undefined, qty: 0.1, targetPrice: 58000, armed: false },
+      ],
+    })
+    // Remaining = 0.3 - 0.1 = 0.2; unique limit (0.1) + unique trigger (0.1) = 0.2 <= 0.2 (0.1+0.2 float drift safe!)
+    assert.equal(dupPlan.closesBlock, false)
+    assert.deepEqual(dupPlan.orderIdsToCancel, [])
+    assert.deepEqual(dupPlan.triggerIdsToCancel, [])
+
+    // 7. Property check across varied allocations (including over-allocated stacks):
+    //    After cancellations, remaining limits + triggers NEVER exceed remaining block qty, and closesBlock cancels 100%.
+    let seed = 42
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+    for (let i = 0; i < 200; i++) {
+      const blockQty = Number((0.01 + nextRand() * 100).toFixed(4))
+      const sellQty = Number((0.001 + nextRand() * blockQty * 1.05).toFixed(4))
+      const orders = Array.from({ length: Math.floor(nextRand() * 4) }, (_, idx) => ({
+        id: `ord-${idx}`,
+        qty: Number((0.001 + nextRand() * blockQty * 0.7).toFixed(4)),
+        price: 50 + idx * 5 + nextRand() * 3,
+      }))
+      const triggers = Array.from({ length: Math.floor(nextRand() * 4) }, (_, idx) => ({
+        id: `trg-${idx}`,
+        qty: Number((0.001 + nextRand() * blockQty * 0.7).toFixed(4)),
+        targetPrice: 52 + idx * 4 + nextRand() * 2,
+        armed: nextRand() > 0.5,
+      }))
+
+      const plan = planEmergencySellCancellations({
+        blockQty,
+        entryPrice: 50,
+        sellQty,
+        qtyStep: '0.0001',
+        linkedOrders: orders,
+        activeTriggers: triggers,
+      })
+
+      assert.equal(new Set(plan.orderIdsToCancel).size, plan.orderIdsToCancel.length)
+      assert.equal(new Set(plan.triggerIdsToCancel).size, plan.triggerIdsToCancel.length)
+
+      const cancelledOrders = new Set(plan.orderIdsToCancel)
+      const cancelledTriggers = new Set(plan.triggerIdsToCancel)
+      const remainingLimitQty = orders.filter(o => !cancelledOrders.has(o.id)).reduce((s, o) => s + o.qty, 0)
+      const remainingTriggerQty = triggers.filter(t => !cancelledTriggers.has(t.id)).reduce((s, t) => s + t.qty, 0)
+      const remainingAfterSell = Math.max(0, blockQty - sellQty)
+      const tol = Math.max(1e-8, blockQty * 1e-9)
+
+      if (plan.closesBlock) {
+        assert.equal(remainingLimitQty, 0)
+        assert.equal(remainingTriggerQty, 0)
+      } else {
+        assert.ok(remainingLimitQty <= remainingAfterSell + tol)
+        assert.ok(remainingLimitQty + remainingTriggerQty <= remainingAfterSell + tol)
+      }
+    }
+
+    // 8. Shared untagged Limit Sell order spanning two blocks:
+    //    Block A (10 SOL) has 5 SOL allocated from shared 10-SOL order + 5 SOL free.
+    //    Partial sell of 2 SOL fits inside free volume (remaining 8 >= 5) -> keeps shared order!
+    //    Partial sell of 6 SOL exceeds free volume (remaining 4 < 5) -> cancels shared order and unlocks full 10 SOL!
+    const sharedBlocks = buildPriceLadderBlocks({
+      currentPrice: 62,
+      trades: [
+        { id: 'bA', orderId: 'oA', type: 'BUY', price: 60, qty: 10, timestamp: 1000 },
+        { id: 'bB', orderId: 'oB', type: 'BUY', price: 61, qty: 5, timestamp: 2000 },
+      ],
+    })
+    const sharedCov = computeBlockOrderCoverage({
+      blocks: sharedBlocks,
+      orders: [{ id: 'ord-shared', type: 'SELL', price: 68, qty: 10 }],
+    })
+    const blockA = sharedBlocks.find(b => b.id === 'order-oA')
+    assert.ok(blockA)
+    assert.equal(sharedCov[blockA.id].linkedOrderAllocations['ord-shared'], 5)
+
+    const keepShared = planEmergencySellCancellations({
+      blockQty: blockA.qty,
+      entryPrice: blockA.entryPrice,
+      sellQty: 2,
+      qtyStep: '0.01',
+      linkedOrders: [{ id: 'ord-shared', qty: 10, allocatedQty: sharedCov[blockA.id].linkedOrderAllocations['ord-shared'], price: 68 }],
+    })
+    assert.deepEqual(keepShared.orderIdsToCancel, [])
+    assert.equal(keepShared.cancelledLimitQty, 0)
+
+    const cancelShared = planEmergencySellCancellations({
+      blockQty: blockA.qty,
+      entryPrice: blockA.entryPrice,
+      sellQty: 6,
+      qtyStep: '0.01',
+      linkedOrders: [{ id: 'ord-shared', qty: 10, allocatedQty: sharedCov[blockA.id].linkedOrderAllocations['ord-shared'], price: 68 }],
+    })
+    assert.deepEqual(cancelShared.orderIdsToCancel, ['ord-shared'])
+    assert.equal(cancelShared.cancelledLimitQty, 10)
   })
 })
