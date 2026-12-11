@@ -82,7 +82,7 @@ export const signToken = (payload: TokenPayload) => {
   return signHs256Token(payload, getJwtSecret(), DEFAULT_TOKEN_TTL_SEC)
 }
 
-export const verifyToken = (token: string) => {
+const verifyToken = (token: string) => {
   return verifyHs256Token(token, getJwtSecret())
 }
 

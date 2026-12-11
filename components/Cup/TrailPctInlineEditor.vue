@@ -8,9 +8,70 @@
     @pointerdown.stop
     @click.stop
     @keydown.escape.stop="emit('cancel')">
-    <div v-if="label" class="trail-editor-title">{{ label }}</div>
+    <div class="trail-editor-head">
+      <div v-if="label" class="trail-editor-title">{{ label }}</div>
+      <div class="trail-strategy-toggle" role="group" aria-label="Режим расчёта отката">
+        <button
+          type="button"
+          class="trail-strat-btn"
+          :class="{ 'is-active': draftStrategy === 'atr' }"
+          :disabled="busy"
+          :title="isBuyMode
+            ? 'Адаптивный ATR(14) 15m + сужение на проливе + анти-шпилька 4с / анти-нож 10с'
+            : 'Адаптивный ATR(14) 15m + сужение в профите + анти-шпилька 4с'"
+          @click="selectStrategy('atr')">
+          Авто ATR
+        </button>
+        <button
+          type="button"
+          class="trail-strat-btn"
+          :class="{ 'is-active': draftStrategy === 'fixed' }"
+          :disabled="busy"
+          title="Фиксированный процент отката"
+          @click="selectStrategy('fixed')">
+          Фикс %
+        </button>
+      </div>
+    </div>
 
-    <div class="trail-editor-row">
+    <div v-if="draftStrategy === 'atr'" class="trail-editor-row">
+      <div class="trail-atr-presets">
+        <button
+          v-for="preset in ATR_PRESET_LIST"
+          :key="preset.id"
+          type="button"
+          class="trail-atr-btn"
+          :class="{ 'is-active': draftAtrPreset === preset.id }"
+          :disabled="busy"
+          @click="selectAtrPreset(preset.id)">
+          <span>{{ preset.shortLabel }}</span>
+          <strong>{{ isBuyMode ? '+' : '−' }}{{ trimFixed(getAtrPresetPct(preset.id), 1) }}%</strong>
+        </button>
+      </div>
+
+      <div class="trail-editor-actions">
+        <button
+          type="submit"
+          class="trail-action-btn is-save"
+          :disabled="busy || Boolean(validation.error)"
+          title="Сохранить режим ATR"
+          aria-label="Сохранить режим ATR">
+          <LucideLoader2 v-if="busy" class="w-3 h-3 animate-spin" />
+          <LucideCheck v-else class="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          class="trail-action-btn is-cancel"
+          :disabled="busy"
+          title="Отмена (Esc)"
+          aria-label="Отменить редактирование"
+          @click="emit('cancel')">
+          <LucideX class="w-3 h-3" />
+        </button>
+      </div>
+    </div>
+
+    <div v-else class="trail-editor-row">
       <div class="trail-editor-input-wrap" :class="{ 'is-invalid': Boolean(validation.error) }">
         <label :for="inputId" class="visually-hidden">
           {{ isBuyMode ? 'Процент отскока трейл-покупки' : 'Процент отката трейлинг-стопа' }}
@@ -84,12 +145,18 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
-import type { InstrumentRules } from '~/types'
+import type { InstrumentRules, SpotVolatilitySnapshot } from '~/types'
 import {
+  ATR_PRESET_LIST,
   computeUpdatedTrailPctRule,
+  getAtrPresetPreviewPct,
+  getEffectiveRuleTrailPct,
   MAX_TRAIL_PCT,
   MIN_TRAIL_PCT,
+  resolveAtrPreset,
+  type AtrTrailPreset,
   type ServerAutoTriggerRule,
+  type TrailStrategy,
 } from '~/utils/autoTriggerMath'
 import { floorQtyToStep, formatAdaptivePrice, trimFixed } from '~/utils/numberFormat'
 
@@ -101,10 +168,20 @@ export interface EditableTrailRuleLike {
   quoteAmount?: number
   targetPrice: number
   trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
+  atrPct?: number
+  antiKnifeActive?: boolean
   armed?: boolean
   highWater?: number
   lowWater?: number
   trailStopPrice?: number
+}
+
+export interface TrailPctEditSavePayload {
+  trailPct: number
+  trailStrategy: TrailStrategy
+  atrPreset?: AtrTrailPreset
 }
 
 const PRESETS = [1, 1.5, 2, 3] as const
@@ -113,12 +190,13 @@ const props = defineProps<{
   rules: EditableTrailRuleLike[]
   currentPrice: number
   instrumentRules?: InstrumentRules
+  volatility?: SpotVolatilitySnapshot | null
   busy?: boolean
   label?: string
 }>()
 
 const emit = defineEmits<{
-  save: [trailPct: number]
+  save: [payload: TrailPctEditSavePayload]
   cancel: []
 }>()
 
@@ -126,37 +204,98 @@ const inputId = useId()
 const hintId = useId()
 const formRef = ref<HTMLFormElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
+const draftStrategy = ref<TrailStrategy>(props.rules[0]?.trailStrategy === 'atr' ? 'atr' : 'fixed')
+const draftAtrPreset = ref<AtrTrailPreset>(resolveAtrPreset(props.rules[0]?.atrPreset))
 const draftPct = ref<number>(props.rules[0]?.trailPct ?? 1.5)
 const hasUserEdited = ref(false)
 
 const isBuyMode = computed(() => props.rules[0]?.mode === 'trailing_buy')
 const formatPrice = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
 
+const effectiveAtrPct = computed(() => {
+  return props.volatility?.atrPct ?? props.rules[0]?.atrPct ?? 0
+})
+
+const effectiveAntiKnife = computed(() => {
+  if (!isBuyMode.value) return false
+  if (props.volatility) return Boolean(props.volatility.fallingKnife)
+  return Boolean(props.rules[0]?.antiKnifeActive)
+})
+
+const getAtrPresetPct = (preset: AtrTrailPreset) => {
+  const fallback = preset === 'tight' ? 1 : preset === 'wide' ? 2.5 : 1.5
+  const single = props.rules.length === 1 ? props.rules[0] : undefined
+  if (single?.armed) {
+    const live = props.currentPrice > 0 ? props.currentPrice : undefined
+    const anchor = single.mode === 'trailing_buy'
+      ? (live && single.lowWater && single.lowWater > 0 ? Math.min(live, single.lowWater) : single.lowWater)
+      : Math.max(live ?? 0, single.highWater ?? 0, single.targetPrice)
+    return getEffectiveRuleTrailPct(
+      {
+        mode: single.mode,
+        trailPct: fallback,
+        trailStrategy: 'atr',
+        atrPreset: preset,
+        atrPct: effectiveAtrPct.value,
+        antiKnifeActive: effectiveAntiKnife.value,
+        targetPrice: single.targetPrice,
+        highWater: single.highWater ?? 0,
+        lowWater: single.lowWater,
+      },
+      anchor
+    )
+  }
+  return getAtrPresetPreviewPct(preset, effectiveAtrPct.value, effectiveAntiKnife.value)
+}
+
+const selectStrategy = (strategy: TrailStrategy) => {
+  hasUserEdited.value = true
+  draftStrategy.value = strategy
+  if (strategy === 'fixed') {
+    void nextTick(() => {
+      inputRef.value?.focus()
+      inputRef.value?.select()
+    })
+  }
+}
+
+const selectAtrPreset = (preset: AtrTrailPreset) => {
+  hasUserEdited.value = true
+  draftAtrPreset.value = preset
+}
+
 const selectPreset = (preset: number) => {
   hasUserEdited.value = true
+  draftStrategy.value = 'fixed'
   draftPct.value = preset
 }
 
 watch(
-  () => props.rules[0]?.trailPct,
-  (nextPct) => {
-    // Only sync remote value if user hasn't started editing, so group churn or live polls never clobber typing
-    if (!hasUserEdited.value && typeof nextPct === 'number' && Number.isFinite(nextPct) && nextPct > 0) {
+  () => [props.rules[0]?.trailPct, props.rules[0]?.trailStrategy, props.rules[0]?.atrPreset] as const,
+  ([nextPct, nextStrategy, nextPreset]) => {
+    // Only sync remote values if user hasn't started editing, so group churn or live polls never clobber typing
+    if (hasUserEdited.value) return
+    if (typeof nextPct === 'number' && Number.isFinite(nextPct) && nextPct > 0) {
       draftPct.value = nextPct
     }
+    draftStrategy.value = nextStrategy === 'atr' ? 'atr' : 'fixed'
+    draftAtrPreset.value = resolveAtrPreset(nextPreset)
   }
 )
 
 onMounted(() => {
   void nextTick(() => {
     formRef.value?.scrollIntoView({ block: 'nearest' })
-    inputRef.value?.focus()
-    inputRef.value?.select()
+    if (draftStrategy.value === 'fixed') {
+      inputRef.value?.focus()
+      inputRef.value?.select()
+    }
   })
 })
 
 const validation = computed(() => {
-  const raw = Number(draftPct.value)
+  const isAtr = draftStrategy.value === 'atr'
+  const raw = isAtr ? getAtrPresetPct(draftAtrPreset.value) : Number(draftPct.value)
   if (!Number.isFinite(raw) || raw < MIN_TRAIL_PCT || raw > MAX_TRAIL_PCT) {
     return {
       error: `От ${MIN_TRAIL_PCT}% до ${MAX_TRAIL_PCT}%`,
@@ -189,6 +328,10 @@ const validation = computed(() => {
       profitPct: 0,
       targetPrice: item.targetPrice,
       trailPct: item.trailPct ?? 1.5,
+      trailStrategy: item.trailStrategy,
+      atrPreset: item.atrPreset,
+      atrPct: item.atrPct,
+      antiKnifeActive: item.antiKnifeActive,
       armed: Boolean(item.armed),
       highWater: item.highWater ?? 0,
       lowWater: item.lowWater ?? 0,
@@ -198,7 +341,14 @@ const validation = computed(() => {
       updatedAt: 0,
     }
 
-    const res = computeUpdatedTrailPctRule(pseudoRule, pct, { livePrice: props.currentPrice })
+    const res = computeUpdatedTrailPctRule(pseudoRule, pct, {
+      livePrice: props.currentPrice,
+      trailStrategy: draftStrategy.value,
+      atrPreset: isAtr ? draftAtrPreset.value : undefined,
+      atrValue: isAtr ? props.volatility?.atr : undefined,
+      atrPct: isAtr ? effectiveAtrPct.value : undefined,
+      antiKnifeActive: isAtr && isBuyMode.value ? effectiveAntiKnife.value : undefined,
+    })
     if (!res.ok) {
       if (res.minSafeTrailPct) {
         if (res.minSafeTrailPct > highestMinSafe) highestMinSafe = res.minSafeTrailPct
@@ -214,8 +364,8 @@ const validation = computed(() => {
       const floorPrice = res.rule.armed
         ? res.newTrailStopPrice
         : (item.mode === 'trailing_buy'
-            ? item.targetPrice * (1 + pct / 100)
-            : item.targetPrice * (1 - pct / 100))
+            ? item.targetPrice * (1 + res.rule.trailPct / 100)
+            : item.targetPrice * (1 - res.rule.trailPct / 100))
       const steppedQty = floorQtyToStep(item.qty, qtyStep)
       const notional = floorPrice > 0 ? steppedQty * floorPrice : 0
       if (minOrderAmt > 0 && floorPrice > 0 && notional < minOrderAmt) {
@@ -237,8 +387,8 @@ const validation = computed(() => {
       if (res.newTrailStopPrice > 0) stops.push(res.newTrailStopPrice)
     } else if (item.targetPrice > 0) {
       const projected = item.mode === 'trailing_buy'
-        ? item.targetPrice * (1 + pct / 100)
-        : item.targetPrice * (1 - pct / 100)
+        ? item.targetPrice * (1 + res.rule.trailPct / 100)
+        : item.targetPrice * (1 - res.rule.trailPct / 100)
       stops.push(projected)
     }
   }
@@ -267,26 +417,48 @@ const validation = computed(() => {
     ? formatPrice(minStop)
     : `${formatPrice(minStop)} – ${formatPrice(maxStop)}`
 
+  const knifeSuffix = isAtr && effectiveAntiKnife.value ? ' · Анти-нож 10с' : ''
   if (anyArmed) {
-    return { error: '', preview: `Новый стоп: ${stopText}` }
+    return { error: '', preview: `Новый стоп: ${stopText}${knifeSuffix}` }
   }
   return {
     error: '',
     preview: isBuyMode.value
-      ? `Отскок после активации: ${stopText}`
+      ? `Отскок после активации: ${stopText}${knifeSuffix}`
       : `Стоп после активации: ${stopText}`,
   }
 })
 
 const handleSubmit = () => {
   if (props.busy || props.rules.length === 0 || validation.value.error) return
+  if (draftStrategy.value === 'atr') {
+    const atrPctVal = getAtrPresetPct(draftAtrPreset.value)
+    const unchanged = props.rules.every(
+      r => r.trailStrategy === 'atr' && resolveAtrPreset(r.atrPreset) === draftAtrPreset.value
+    )
+    if (unchanged) {
+      emit('cancel')
+      return
+    }
+    emit('save', {
+      trailPct: atrPctVal,
+      trailStrategy: 'atr',
+      atrPreset: draftAtrPreset.value,
+    })
+    return
+  }
   const rounded = Math.round(Number(draftPct.value) * 100) / 100
-  const unchanged = props.rules.every(r => Math.abs((r.trailPct ?? 1.5) - rounded) < 1e-6)
+  const unchanged = props.rules.every(
+    r => (r.trailStrategy ?? 'fixed') === 'fixed' && Math.abs((r.trailPct ?? 1.5) - rounded) < 1e-6
+  )
   if (unchanged) {
     emit('cancel')
     return
   }
-  emit('save', rounded)
+  emit('save', {
+    trailPct: rounded,
+    trailStrategy: 'fixed',
+  })
 }
 </script>
 
@@ -306,10 +478,87 @@ const handleSubmit = () => {
   background: rgba(11, 28, 27, 0.96);
 }
 
+.trail-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .trail-editor-title {
   font-size: 8.5px;
   font-weight: 700;
   color: var(--color-text-dim);
+}
+
+.trail-strategy-toggle {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 1px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.35);
+  gap: 1px;
+}
+
+.trail-strat-btn {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 8px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.trail-strat-btn.is-active {
+  background: rgba(168, 85, 247, 0.32);
+  color: #f3e8ff;
+}
+
+.trail-pct-editor.is-buy .trail-strat-btn.is-active {
+  background: rgba(20, 184, 166, 0.32);
+  color: #ccfbf1;
+}
+
+.trail-atr-presets {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.trail-atr-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--color-text-dim);
+  font-size: 8.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.trail-atr-btn strong {
+  color: var(--color-text-primary);
+  font-weight: 700;
+}
+
+.trail-atr-btn.is-active {
+  border-color: rgba(168, 85, 247, 0.65);
+  background: rgba(168, 85, 247, 0.24);
+  color: #e9d5ff;
+}
+
+.trail-pct-editor.is-buy .trail-atr-btn.is-active {
+  border-color: rgba(20, 184, 166, 0.65);
+  background: rgba(20, 184, 166, 0.24);
+  color: #99f6e4;
 }
 
 .trail-editor-row {
@@ -388,6 +637,8 @@ const handleSubmit = () => {
   color: var(--color-text-primary);
 }
 
+.trail-strat-btn:focus-visible,
+.trail-atr-btn:focus-visible,
 .trail-preset-btn:focus-visible,
 .trail-action-btn:focus-visible {
   outline: 2px solid #93c5fd;

@@ -4,6 +4,7 @@ import type {
   ExchangeWsAuthPayload,
   InstrumentRules,
   OrderData,
+  SpotKlineCandle,
   SpotTickerPrice,
   TradeData,
 } from '~/types'
@@ -17,8 +18,6 @@ export interface ExchangeLimitOrderRequest {
   side: 'Buy' | 'Sell'
   qty: string
   price: string
-  takeProfit?: string
-  stopLoss?: string
   orderLinkId?: string
 }
 
@@ -77,6 +76,7 @@ export interface IServerExchange {
   fetchSpotInstruments(): Promise<InstrumentRules[]>
   fetchSpotInstrument(symbol: string): Promise<InstrumentRules | null>
   fetchSpotTickers(symbols?: string[]): Promise<Record<string, SpotTickerPrice>>
+  fetchSpotKlines?(symbol: string, intervalMinutes?: number, limit?: number): Promise<SpotKlineCandle[]>
   openPublicTickerStream(handlers: ExchangeTickerStreamHandlers): IExchangeTickerStream
 
   // Private account & spot trading

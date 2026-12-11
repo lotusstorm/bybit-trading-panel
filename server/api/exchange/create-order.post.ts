@@ -1,5 +1,5 @@
 import { useServerExchange } from '~/server/exchanges'
-import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
+import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { getSpotInstrumentRules, normalizeSpotLimitOrder, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
 import { readValidatedOrder } from '~/server/utils/orderValidation'
@@ -32,8 +32,6 @@ export default defineEventHandler(async (event) => {
             side: normalizedOrder.side,
             qty: normalizedOrder.qty,
             price: normalizedOrder.price,
-            takeProfit: normalizedOrder.takeProfit,
-            stopLoss: normalizedOrder.stopLoss,
             orderLinkId: validatedOrder.orderLinkId,
           })
         })()
@@ -44,7 +42,7 @@ export default defineEventHandler(async (event) => {
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),
-      statusMessage: getErrorMessage(error, 'Failed to create order'),
+      statusMessage: getStatusMessage(error, 'Failed to create order'),
     })
   }
 })

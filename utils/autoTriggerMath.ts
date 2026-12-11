@@ -1,8 +1,74 @@
+import type { SpotKlineCandle, SpotVolatilitySnapshot } from '~/types'
 import { floorQtyToStep } from '~/utils/numberFormat'
 
 export type ServerTriggerMode = 'auto' | 'trailing' | 'trailing_buy'
-export type ServerTriggerSide = 'sell' | 'buy'
-export type ServerTriggerStatus = 'active' | 'triggered' | 'failed'
+type ServerTriggerSide = 'sell' | 'buy'
+type ServerTriggerStatus = 'active' | 'triggered' | 'failed'
+export type TrailStrategy = 'fixed' | 'atr'
+export type AtrTrailPreset = 'tight' | 'balanced' | 'wide'
+
+export const ATR_PERIOD = 14
+export const ATR_INTERVAL_MINUTES = 15
+export const ATR_CONFIRM_DELAY_MS = 4_000
+export const ATR_KNIFE_CONFIRM_DELAY_MS = 10_000
+const ATR_PROFIT_TIGHTEN_CAP_PCT = 12
+const ATR_HARD_STOP_EXTRA_MULT = 0.6
+const ATR_HARD_STOP_FALLBACK_PCT = 0.5
+const ATR_KNIFE_BODY_MULT = 2.2
+const ATR_KNIFE_TWO_BAR_MULT = 2.8
+const ATR_KNIFE_FORMING_MULT = 2.5
+export const ATR_KNIFE_BOUNCE_MULT = 1.15
+
+interface AtrPresetConfig {
+  id: AtrTrailPreset
+  label: string
+  shortLabel: string
+  baseMultiplier: number
+  minMultiplier: number
+  minPct: number
+  maxPct: number
+}
+
+export const ATR_TRAIL_PRESETS: Record<AtrTrailPreset, AtrPresetConfig> = {
+  tight: {
+    id: 'tight',
+    label: 'Узкий',
+    shortLabel: 'Узк',
+    baseMultiplier: 1.5,
+    minMultiplier: 0.8,
+    minPct: 0.35,
+    maxPct: 6,
+  },
+  balanced: {
+    id: 'balanced',
+    label: 'Баланс',
+    shortLabel: 'Бал',
+    baseMultiplier: 2.2,
+    minMultiplier: 1.1,
+    minPct: 0.5,
+    maxPct: 9,
+  },
+  wide: {
+    id: 'wide',
+    label: 'Широкий',
+    shortLabel: 'Шир',
+    baseMultiplier: 3.0,
+    minMultiplier: 2.0,
+    minPct: 0.8,
+    maxPct: 14,
+  },
+}
+
+export const ATR_PRESET_LIST: AtrPresetConfig[] = [
+  ATR_TRAIL_PRESETS.tight,
+  ATR_TRAIL_PRESETS.balanced,
+  ATR_TRAIL_PRESETS.wide,
+]
+
+export const resolveAtrPreset = (value: unknown): AtrTrailPreset => {
+  if (value === 'tight' || value === 'balanced' || value === 'wide') return value
+  return 'balanced'
+}
 
 export interface ServerAutoTriggerRule {
   id: string
@@ -19,6 +85,12 @@ export interface ServerAutoTriggerRule {
   profitPct: number
   targetPrice: number
   trailPct: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
+  atrValue?: number
+  atrPct?: number
+  antiKnifeActive?: boolean
+  breachStartedAt?: number
   armed: boolean
   highWater: number
   lowWater?: number
@@ -36,6 +108,10 @@ export const isBuyTriggerRule = (rule: Pick<ServerAutoTriggerRule, 'mode' | 'sid
   return rule.mode === 'trailing_buy' || rule.side === 'buy'
 }
 
+export const isAtrTrailRule = (rule: Pick<ServerAutoTriggerRule, 'mode' | 'trailStrategy'>): boolean => {
+  return (rule.mode === 'trailing' || rule.mode === 'trailing_buy') && rule.trailStrategy === 'atr'
+}
+
 export const isQuoteBuyTrigger = (
   rule: Pick<ServerAutoTriggerRule, 'mode' | 'side' | 'quoteAmount'>
 ): boolean => {
@@ -45,7 +121,337 @@ export const isQuoteBuyTrigger = (
 export const MIN_TRAIL_PCT = 0.2
 export const MAX_TRAIL_PCT = 30
 
-export type TrailPctUpdateResult =
+/**
+ * Computes the adaptive trailing pullback/bounce percentage from 15m ATR%
+ * with smooth progressive tightening as price moves further into profit (sell)
+ * or further below activation (buy).
+ */
+export const computeAdaptiveTrailPct = ({
+  atrPct,
+  preset = 'balanced',
+  progressPct = 0,
+  fallbackPct = 1.5,
+  knifeBounceMultiplier = 1,
+}: {
+  atrPct?: number
+  preset?: AtrTrailPreset
+  progressPct?: number
+  fallbackPct?: number
+  knifeBounceMultiplier?: number
+}): number => {
+  const cfg = ATR_TRAIL_PRESETS[resolveAtrPreset(preset)]
+  const safeProgress = Number.isFinite(progressPct) && progressPct > 0 ? progressPct : 0
+  const tightenRatio = Math.min(1, safeProgress / ATR_PROFIT_TIGHTEN_CAP_PCT)
+  const multiplier = cfg.baseMultiplier - (cfg.baseMultiplier - cfg.minMultiplier) * tightenRatio
+  const safeKnifeMult = Number.isFinite(knifeBounceMultiplier) && knifeBounceMultiplier > 1
+    ? Math.min(2.5, knifeBounceMultiplier)
+    : 1
+
+  if (!Number.isFinite(atrPct) || !(atrPct! > 0)) {
+    const safeFallback = Number.isFinite(fallbackPct) && fallbackPct > 0 ? fallbackPct : 1.5
+    return Math.round(Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, safeFallback * safeKnifeMult)) * 100) / 100
+  }
+
+  const rawPct = atrPct! * multiplier * safeKnifeMult
+  const maxBound = Math.min(MAX_TRAIL_PCT, cfg.maxPct * safeKnifeMult)
+  const clamped = Math.min(maxBound, Math.max(cfg.minPct, rawPct))
+  return Math.round(clamped * 100) / 100
+}
+
+export const getAtrPresetPreviewPct = (
+  preset: AtrTrailPreset,
+  atrPct?: number,
+  isKnife = false
+): number => {
+  const fallbackPct = preset === 'tight' ? 1 : preset === 'wide' ? 2.5 : 1.5
+  return computeAdaptiveTrailPct({
+    atrPct,
+    preset,
+    progressPct: 0,
+    fallbackPct,
+    knifeBounceMultiplier: isKnife ? ATR_KNIFE_BOUNCE_MULT : 1,
+  })
+}
+
+/**
+ * Detects a sharp spot selloff ("falling knife") from recent 15m candles + ATR so
+ * ATR Trailing Buy automatically widens its required bounce (×1.15) and extends
+ * bounce confirmation to 10s against dead-cat bounces.
+ */
+export const detectFallingKnife = (
+  closedBars: SpotKlineCandle[],
+  atr: number,
+  formingBar?: SpotKlineCandle | null
+): { active: boolean; dropAtr: number } => {
+  if (!Number.isFinite(atr) || atr <= 0 || closedBars.length === 0) {
+    return { active: false, dropAtr: 0 }
+  }
+
+  const isFiniteBar = (bar: SpotKlineCandle | null | undefined): bar is SpotKlineCandle => Boolean(
+    bar
+    && Number.isFinite(bar.open) && bar.open > 0
+    && Number.isFinite(bar.high) && bar.high > 0
+    && Number.isFinite(bar.low) && bar.low > 0
+    && Number.isFinite(bar.close) && bar.close > 0
+    && bar.high >= bar.low
+  )
+
+  let maxRatio = 0
+  let active = false
+
+  const lastClosed = closedBars[closedBars.length - 1]
+  if (isFiniteBar(lastClosed) && lastClosed.close < lastClosed.open) {
+    const bodyAtr = (lastClosed.open - lastClosed.close) / atr
+    const highToCloseAtr = (lastClosed.high - lastClosed.close) / atr
+    const range = Math.max(lastClosed.high - lastClosed.low, 1e-12)
+    const closeNearBottom = (lastClosed.close - lastClosed.low) / range <= 0.3
+    maxRatio = Math.max(maxRatio, bodyAtr, closeNearBottom ? highToCloseAtr : 0)
+    if (bodyAtr >= ATR_KNIFE_BODY_MULT || (closeNearBottom && highToCloseAtr >= ATR_KNIFE_FORMING_MULT)) {
+      active = true
+    }
+  }
+
+  if (closedBars.length >= 2) {
+    const prevClosed = closedBars[closedBars.length - 2]
+    if (isFiniteBar(prevClosed) && isFiniteBar(lastClosed) && prevClosed.close < prevClosed.open && lastClosed.close < lastClosed.open) {
+      const twoBarDropAtr = (prevClosed.open - lastClosed.close) / atr
+      maxRatio = Math.max(maxRatio, twoBarDropAtr)
+      if (twoBarDropAtr >= ATR_KNIFE_TWO_BAR_MULT) {
+        active = true
+      }
+    }
+  }
+
+  if (isFiniteBar(formingBar) && formingBar.close < formingBar.open) {
+    const formingBodyAtr = (formingBar.open - formingBar.close) / atr
+    const formingHighAtr = (formingBar.high - formingBar.close) / atr
+    maxRatio = Math.max(maxRatio, formingBodyAtr)
+    if (formingBodyAtr >= ATR_KNIFE_FORMING_MULT || formingHighAtr >= ATR_KNIFE_TWO_BAR_MULT) {
+      active = true
+    }
+  }
+
+  return {
+    active,
+    dropAtr: Number.isFinite(maxRatio) ? Math.round(maxRatio * 10) / 10 : 0,
+  }
+}
+
+/**
+ * Computes Wilder's ATR(14) from ascending spot OHLC candles, dropping an
+ * incomplete currently-forming candle when enough closed bars exist.
+ */
+export const computeAtrFromCandles = (
+  candles: SpotKlineCandle[],
+  options?: {
+    symbol?: string
+    period?: number
+    intervalMinutes?: number
+    now?: number
+  }
+): SpotVolatilitySnapshot | null => {
+  const period = options?.period && options.period >= 2 ? Math.floor(options.period) : ATR_PERIOD
+  const intervalMs = (options?.intervalMinutes ?? ATR_INTERVAL_MINUTES) * 60_000
+  const now = options?.now ?? Date.now()
+
+  const valid = candles
+    .filter(c => (
+      Number.isFinite(c.timestamp) && c.timestamp > 0
+      && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close)
+      && c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0 && c.high >= c.low
+    ))
+    .toSorted((a, b) => a.timestamp - b.timestamp)
+
+  if (valid.length === 0) return null
+
+  const last = valid[valid.length - 1]!
+  const isForming = now - last.timestamp >= 0 && now - last.timestamp < intervalMs
+  const formingBar = isForming && valid.length >= period + 2 ? last : null
+  const bars = formingBar ? valid.slice(0, -1) : valid
+
+  const refBar = bars[bars.length - 1]!
+  const closePrice = refBar.close
+  if (!(closePrice > 0)) return null
+
+  let atr: number
+  if (bars.length === 1) {
+    atr = refBar.high - refBar.low
+  } else {
+    const trueRanges: number[] = []
+    for (let i = 1; i < bars.length; i++) {
+      const cur = bars[i]!
+      const prevClose = bars[i - 1]!.close
+      const tr = Math.max(
+        cur.high - cur.low,
+        Math.abs(cur.high - prevClose),
+        Math.abs(cur.low - prevClose)
+      )
+      if (Number.isFinite(tr) && tr >= 0) trueRanges.push(tr)
+    }
+    if (trueRanges.length === 0) return null
+    if (trueRanges.length <= period) {
+      atr = trueRanges.reduce((sum, v) => sum + v, 0) / trueRanges.length
+    } else {
+      atr = trueRanges.slice(0, period).reduce((sum, v) => sum + v, 0) / period
+      for (let i = period; i < trueRanges.length; i++) {
+        atr = (atr * (period - 1) + trueRanges[i]!) / period
+      }
+    }
+  }
+
+  if (!Number.isFinite(atr) || atr <= 0) return null
+  const atrPct = Math.max(0.001, Math.round(((atr / closePrice) * 100) * 1000) / 1000)
+  const knife = detectFallingKnife(bars, atr, formingBar)
+
+  return {
+    symbol: (options?.symbol ?? '').trim().toUpperCase(),
+    atr,
+    atrPct,
+    fetchedAt: now,
+    fallingKnife: knife.active,
+    knifeDropAtr: knife.dropAtr,
+  }
+}
+
+export const getEffectiveRuleTrailPct = (
+  rule: Pick<ServerAutoTriggerRule, 'mode' | 'trailPct' | 'trailStrategy' | 'atrPreset' | 'atrPct' | 'antiKnifeActive' | 'targetPrice' | 'highWater' | 'lowWater'>,
+  anchorPrice?: number
+): number => {
+  const fixedFallback = Number.isFinite(rule.trailPct) && rule.trailPct > 0 ? rule.trailPct : 1.5
+  if (!isAtrTrailRule(rule)) return fixedFallback
+
+  let progressPct = 0
+  if (rule.mode === 'trailing_buy') {
+    const low = anchorPrice && anchorPrice > 0
+      ? anchorPrice
+      : (rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice)
+    if (rule.targetPrice > 0 && low > 0 && low < rule.targetPrice) {
+      progressPct = ((rule.targetPrice - low) / rule.targetPrice) * 100
+    }
+  } else {
+    const high = Math.max(anchorPrice ?? 0, rule.highWater ?? 0, rule.targetPrice ?? 0)
+    if (rule.targetPrice > 0 && high > rule.targetPrice) {
+      progressPct = ((high - rule.targetPrice) / rule.targetPrice) * 100
+    }
+  }
+
+  const knifeBounceMultiplier = rule.mode === 'trailing_buy' && rule.antiKnifeActive
+    ? ATR_KNIFE_BOUNCE_MULT
+    : 1
+
+  return computeAdaptiveTrailPct({
+    atrPct: rule.atrPct,
+    preset: rule.atrPreset,
+    progressPct,
+    fallbackPct: fixedFallback,
+    knifeBounceMultiplier,
+  })
+}
+
+export const getHardStopPrice = (
+  rule: Pick<ServerAutoTriggerRule, 'mode' | 'armed' | 'trailStopPrice' | 'atrValue'>
+): number => {
+  if (!rule.armed || !(rule.trailStopPrice > 0)) return 0
+  const fallbackExtra = rule.trailStopPrice * (ATR_HARD_STOP_FALLBACK_PCT / 100)
+  const atrExtra = rule.atrValue && Number.isFinite(rule.atrValue) && rule.atrValue > 0
+    ? rule.atrValue * ATR_HARD_STOP_EXTRA_MULT
+    : 0
+  const extra = Math.max(fallbackExtra, atrExtra)
+  return rule.mode === 'trailing_buy'
+    ? rule.trailStopPrice + extra
+    : Math.max(0, rule.trailStopPrice - extra)
+}
+
+/**
+ * Applies a fresh 15m ATR snapshot to an active ATR trailing rule.
+ * Monotonic Chandelier guarantee: trailStopPrice only tightens in the profitable direction
+ * and NEVER crosses livePrice purely due to a candle refresh.
+ */
+export const applyAtrRefreshToTriggerRule = (
+  rule: ServerAutoTriggerRule,
+  snapshot: Pick<SpotVolatilitySnapshot, 'atr' | 'atrPct' | 'fallingKnife'> | null | undefined,
+  livePrice = 0,
+  now = Date.now()
+): { rule: ServerAutoTriggerRule; changed: boolean } => {
+  if (rule.status !== 'active' || !isAtrTrailRule(rule) || !snapshot || !(snapshot.atrPct > 0) || !(snapshot.atr > 0)) {
+    return { rule, changed: false }
+  }
+
+  const preset = resolveAtrPreset(rule.atrPreset)
+  const nextAntiKnife = rule.mode === 'trailing_buy' ? Boolean(snapshot.fallingKnife) : undefined
+  const nextBaseRule: ServerAutoTriggerRule = {
+    ...rule,
+    atrPreset: preset,
+    atrValue: snapshot.atr,
+    atrPct: snapshot.atrPct,
+    antiKnifeActive: nextAntiKnife,
+  }
+  const nextTrailPct = getEffectiveRuleTrailPct(nextBaseRule)
+  const safeLive = Number.isFinite(livePrice) && livePrice > 0 ? livePrice : 0
+  const knifeChanged = Boolean(rule.antiKnifeActive) !== Boolean(nextAntiKnife)
+
+  if (!rule.armed) {
+    const changed = nextTrailPct !== rule.trailPct
+      || knifeChanged
+      || Math.abs((rule.atrPct ?? 0) - snapshot.atrPct) > 1e-6
+      || Math.abs((rule.atrValue ?? 0) - snapshot.atr) > 1e-12
+    return {
+      rule: {
+        ...nextBaseRule,
+        trailPct: nextTrailPct,
+        updatedAt: changed ? now : rule.updatedAt,
+      },
+      changed,
+    }
+  }
+
+  let nextStop = rule.trailStopPrice
+  let stopMoved = false
+  if (rule.mode === 'trailing_buy') {
+    const lowWater = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
+    if (lowWater > 0) {
+      const candidate = lowWater * (1 + nextTrailPct / 100)
+      if (nextStop <= 0) {
+        nextStop = candidate
+        stopMoved = true
+      } else if (candidate < nextStop && safeLive > 0 && candidate > safeLive) {
+        nextStop = candidate
+        stopMoved = true
+      }
+    }
+  } else {
+    const highWater = rule.highWater > 0 ? rule.highWater : rule.targetPrice
+    if (highWater > 0) {
+      const candidate = highWater * (1 - nextTrailPct / 100)
+      if (nextStop <= 0) {
+        nextStop = candidate
+        stopMoved = true
+      } else if (candidate > nextStop && safeLive > 0 && candidate < safeLive) {
+        nextStop = candidate
+        stopMoved = true
+      }
+    }
+  }
+
+  const effectiveDisplayedTrailPct = stopMoved ? nextTrailPct : rule.trailPct
+  const changed = Math.abs(nextStop - rule.trailStopPrice) > 1e-12
+    || effectiveDisplayedTrailPct !== rule.trailPct
+    || knifeChanged
+    || Math.abs((rule.atrPct ?? 0) - snapshot.atrPct) > 1e-6
+    || Math.abs((rule.atrValue ?? 0) - snapshot.atr) > 1e-12
+
+  return {
+    rule: {
+      ...nextBaseRule,
+      trailPct: effectiveDisplayedTrailPct,
+      trailStopPrice: nextStop,
+      updatedAt: changed ? now : rule.updatedAt,
+    },
+    changed,
+  }
+}
+
+type TrailPctUpdateResult =
   | {
       ok: true
       rule: ServerAutoTriggerRule
@@ -70,6 +476,11 @@ export const computeUpdatedTrailPctRule = (
   options?: {
     livePrice?: number
     now?: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+    atrValue?: number
+    atrPct?: number
+    antiKnifeActive?: boolean
   }
 ): TrailPctUpdateResult => {
   if (!rule || rule.status !== 'active') {
@@ -88,7 +499,32 @@ export const computeUpdatedTrailPctRule = (
     }
   }
 
-  if (!Number.isFinite(rawTrailPct) || rawTrailPct < MIN_TRAIL_PCT || rawTrailPct > MAX_TRAIL_PCT) {
+  const nextStrategy: TrailStrategy = options?.trailStrategy === 'atr' ? 'atr' : 'fixed'
+  const nextPreset: AtrTrailPreset | undefined = nextStrategy === 'atr'
+    ? resolveAtrPreset(options?.atrPreset ?? rule.atrPreset)
+    : undefined
+  const nextAtrValue = nextStrategy === 'atr'
+    ? (options?.atrValue && options.atrValue > 0 ? options.atrValue : rule.atrValue)
+    : undefined
+  const nextAtrPct = nextStrategy === 'atr'
+    ? (options?.atrPct && options.atrPct > 0 ? options.atrPct : rule.atrPct)
+    : undefined
+  const nextAntiKnife = nextStrategy === 'atr' && rule.mode === 'trailing_buy'
+    ? (options?.antiKnifeActive !== undefined ? Boolean(options.antiKnifeActive) : Boolean(rule.antiKnifeActive))
+    : undefined
+
+  const effectiveInputPct = nextStrategy === 'atr'
+    ? getEffectiveRuleTrailPct({
+        ...rule,
+        trailStrategy: 'atr',
+        atrPreset: nextPreset,
+        atrPct: nextAtrPct,
+        antiKnifeActive: nextAntiKnife,
+        trailPct: Number.isFinite(rawTrailPct) && rawTrailPct > 0 ? rawTrailPct : rule.trailPct,
+      })
+    : rawTrailPct
+
+  if (!Number.isFinite(effectiveInputPct) || effectiveInputPct < MIN_TRAIL_PCT || effectiveInputPct > MAX_TRAIL_PCT) {
     return {
       ok: false,
       statusCode: 400,
@@ -96,11 +532,29 @@ export const computeUpdatedTrailPctRule = (
     }
   }
 
-  const trailPct = Math.round(rawTrailPct * 100) / 100
+  const trailPct = Math.round(effectiveInputPct * 100) / 100
   const now = options?.now ?? Date.now()
   const livePrice = options?.livePrice && Number.isFinite(options.livePrice) && options.livePrice > 0
     ? options.livePrice
     : 0
+
+  const strategyPatch: Partial<ServerAutoTriggerRule> = nextStrategy === 'atr' && nextPreset
+    ? {
+        trailStrategy: 'atr',
+        atrPreset: nextPreset,
+        atrValue: nextAtrValue,
+        atrPct: nextAtrPct,
+        antiKnifeActive: nextAntiKnife,
+        breachStartedAt: 0,
+      }
+    : {
+        trailStrategy: 'fixed',
+        atrPreset: undefined,
+        atrValue: undefined,
+        atrPct: undefined,
+        antiKnifeActive: undefined,
+        breachStartedAt: 0,
+      }
 
   if (!rule.armed) {
     return {
@@ -108,6 +562,7 @@ export const computeUpdatedTrailPctRule = (
       newTrailStopPrice: 0,
       rule: {
         ...rule,
+        ...strategyPatch,
         trailPct,
         updatedAt: now,
       },
@@ -125,7 +580,10 @@ export const computeUpdatedTrailPctRule = (
       }
     }
 
-    const newTrailStopPrice = lowWater * (1 + trailPct / 100)
+    const effectiveBuyPct = nextStrategy === 'atr'
+      ? getEffectiveRuleTrailPct({ ...rule, ...strategyPatch, lowWater, trailPct }, lowWater)
+      : trailPct
+    const newTrailStopPrice = lowWater * (1 + effectiveBuyPct / 100)
     if (livePrice > 0 && newTrailStopPrice <= livePrice) {
       const recoverable = lowWater * (1 + MAX_TRAIL_PCT / 100) > livePrice
       let minSafeTrailPct: number | undefined
@@ -153,8 +611,9 @@ export const computeUpdatedTrailPctRule = (
       newTrailStopPrice,
       rule: {
         ...rule,
+        ...strategyPatch,
         lowWater,
-        trailPct,
+        trailPct: effectiveBuyPct,
         trailStopPrice: newTrailStopPrice,
         updatedAt: now,
       },
@@ -171,7 +630,10 @@ export const computeUpdatedTrailPctRule = (
     }
   }
 
-  const newTrailStopPrice = highWater * (1 - trailPct / 100)
+  const effectiveSellPct = nextStrategy === 'atr'
+    ? getEffectiveRuleTrailPct({ ...rule, ...strategyPatch, highWater, trailPct }, highWater)
+    : trailPct
+  const newTrailStopPrice = highWater * (1 - effectiveSellPct / 100)
   if (livePrice > 0 && newTrailStopPrice >= livePrice) {
     const recoverable = highWater * (1 - MAX_TRAIL_PCT / 100) < livePrice
     let minSafeTrailPct: number | undefined
@@ -199,8 +661,9 @@ export const computeUpdatedTrailPctRule = (
     newTrailStopPrice,
     rule: {
       ...rule,
+      ...strategyPatch,
       highWater,
-      trailPct,
+      trailPct: effectiveSellPct,
       trailStopPrice: newTrailStopPrice,
       updatedAt: now,
     },
@@ -269,7 +732,7 @@ export const getBlockSellOverAllocationError = (
   return null
 }
 
-export interface SiblingTriggerReconciliation {
+interface SiblingTriggerReconciliation {
   toCancelIds: string[]
   toUpdate: ServerAutoTriggerRule[]
 }
@@ -377,13 +840,11 @@ export const reconcileSiblingSellTriggersAfterExecution = (
   return { toCancelIds, toUpdate }
 }
 
-export interface TriggerEvaluationResult {
+interface TriggerEvaluationResult {
   rule: ServerAutoTriggerRule
   changed: boolean
   shouldExecute: boolean
 }
-
-export const buildTriggerId = (pair: string, blockId: string) => `${pair.trim().toUpperCase()}::${blockId}`
 
 export const createTriggerId = (pair: string, blockId: string, mode: ServerTriggerMode) => {
   const rnd = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -412,20 +873,66 @@ export const evaluateTriggerRule = (
     return { rule, changed: false, shouldExecute: false }
   }
 
+  const evaluateBreachConfirmation = (breached: boolean): TriggerEvaluationResult => {
+    const confirmDelayMs = isAtrTrailRule(rule)
+      ? (rule.mode === 'trailing_buy' && rule.antiKnifeActive ? ATR_KNIFE_CONFIRM_DELAY_MS : ATR_CONFIRM_DELAY_MS)
+      : 0
+
+    if (!breached) {
+      if (rule.breachStartedAt && rule.breachStartedAt > 0) {
+        return {
+          rule: { ...rule, breachStartedAt: 0, updatedAt: now },
+          changed: true,
+          shouldExecute: false,
+        }
+      }
+      return { rule, changed: false, shouldExecute: false }
+    }
+
+    if (confirmDelayMs <= 0) {
+      return { rule, changed: false, shouldExecute: true }
+    }
+
+    const hardStop = getHardStopPrice(rule)
+    const isHardBreach = rule.mode === 'trailing_buy'
+      ? (hardStop > 0 && livePrice >= hardStop)
+      : (hardStop > 0 && livePrice <= hardStop)
+    if (isHardBreach) {
+      return { rule, changed: false, shouldExecute: true }
+    }
+
+    if (!(rule.breachStartedAt && rule.breachStartedAt > 0) || rule.breachStartedAt > now) {
+      return {
+        rule: { ...rule, breachStartedAt: now, updatedAt: now },
+        changed: true,
+        shouldExecute: false,
+      }
+    }
+
+    if (now - rule.breachStartedAt >= confirmDelayMs) {
+      return { rule, changed: false, shouldExecute: true }
+    }
+
+    return { rule, changed: false, shouldExecute: false }
+  }
+
   // Trailing buy mode: arms when price drops <= targetPrice, tracks lowWater downward, executes market buy when price bounces +trailPct% from lowWater
   if (rule.mode === 'trailing_buy') {
-    const trailPct = Number.isFinite(rule.trailPct) && rule.trailPct > 0 ? rule.trailPct : 1.5
+    const isAtr = isAtrTrailRule(rule)
 
     if (!rule.armed) {
       if (livePrice <= rule.targetPrice) {
         const lowWater = Math.min(livePrice, rule.targetPrice)
+        const trailPct = getEffectiveRuleTrailPct(rule, lowWater)
         const trailStopPrice = lowWater * (1 + trailPct / 100)
         return {
           rule: {
             ...rule,
             armed: true,
             lowWater,
+            trailPct,
             trailStopPrice,
+            breachStartedAt: 0,
             updatedAt: now,
           },
           changed: true,
@@ -438,12 +945,15 @@ export const evaluateTriggerRule = (
     const currentLow = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
     if (!(rule.trailStopPrice > 0)) {
       const lowWater = Math.min(livePrice, currentLow > 0 ? currentLow : livePrice)
+      const trailPct = getEffectiveRuleTrailPct(rule, lowWater)
       const trailStopPrice = lowWater * (1 + trailPct / 100)
       return {
         rule: {
           ...rule,
           lowWater,
+          trailPct,
           trailStopPrice,
+          breachStartedAt: 0,
           updatedAt: now,
         },
         changed: true,
@@ -452,12 +962,19 @@ export const evaluateTriggerRule = (
     }
     if (livePrice < currentLow) {
       const lowWater = livePrice
-      const trailStopPrice = lowWater * (1 + trailPct / 100)
+      const targetPct = getEffectiveRuleTrailPct(rule, lowWater)
+      const candidateStop = lowWater * (1 + targetPct / 100)
+      const trailStopPrice = isAtr ? Math.min(rule.trailStopPrice, candidateStop) : candidateStop
+      const trailPct = isAtr && trailStopPrice !== candidateStop && lowWater > 0
+        ? Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.round(((trailStopPrice - lowWater) / lowWater) * 10_000) / 100))
+        : targetPct
       return {
         rule: {
           ...rule,
           lowWater,
+          trailPct,
           trailStopPrice,
+          breachStartedAt: 0,
           updatedAt: now,
         },
         changed: true,
@@ -465,26 +982,25 @@ export const evaluateTriggerRule = (
       }
     }
 
-    if (rule.trailStopPrice > 0 && livePrice >= rule.trailStopPrice) {
-      return { rule, changed: false, shouldExecute: true }
-    }
-
-    return { rule, changed: false, shouldExecute: false }
+    return evaluateBreachConfirmation(rule.trailStopPrice > 0 && livePrice >= rule.trailStopPrice)
   }
 
   // Trailing sell mode: arms at targetPrice (+profitPct%), tracks highWater, executes when price drops -trailPct% from highWater
-  const trailPct = Number.isFinite(rule.trailPct) && rule.trailPct > 0 ? rule.trailPct : 1.5
+  const isAtr = isAtrTrailRule(rule)
 
   if (!rule.armed) {
     if (livePrice >= rule.targetPrice) {
       const highWater = Math.max(livePrice, rule.targetPrice)
+      const trailPct = getEffectiveRuleTrailPct(rule, highWater)
       const trailStopPrice = highWater * (1 - trailPct / 100)
       return {
         rule: {
           ...rule,
           armed: true,
           highWater,
+          trailPct,
           trailStopPrice,
+          breachStartedAt: 0,
           updatedAt: now,
         },
         changed: true,
@@ -496,12 +1012,15 @@ export const evaluateTriggerRule = (
 
   if (!(rule.trailStopPrice > 0)) {
     const highWater = Math.max(livePrice, rule.highWater > 0 ? rule.highWater : rule.targetPrice)
+    const trailPct = getEffectiveRuleTrailPct(rule, highWater)
     const trailStopPrice = highWater * (1 - trailPct / 100)
     return {
       rule: {
         ...rule,
         highWater,
+        trailPct,
         trailStopPrice,
+        breachStartedAt: 0,
         updatedAt: now,
       },
       changed: true,
@@ -511,12 +1030,19 @@ export const evaluateTriggerRule = (
 
   if (livePrice > rule.highWater) {
     const highWater = livePrice
-    const trailStopPrice = highWater * (1 - trailPct / 100)
+    const targetPct = getEffectiveRuleTrailPct(rule, highWater)
+    const candidateStop = highWater * (1 - targetPct / 100)
+    const trailStopPrice = isAtr ? Math.max(rule.trailStopPrice, candidateStop) : candidateStop
+    const trailPct = isAtr && trailStopPrice !== candidateStop && highWater > 0
+      ? Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.round(((highWater - trailStopPrice) / highWater) * 10_000) / 100))
+      : targetPct
     return {
       rule: {
         ...rule,
         highWater,
+        trailPct,
         trailStopPrice,
+        breachStartedAt: 0,
         updatedAt: now,
       },
       changed: true,
@@ -524,11 +1050,7 @@ export const evaluateTriggerRule = (
     }
   }
 
-  if (rule.trailStopPrice > 0 && livePrice <= rule.trailStopPrice) {
-    return { rule, changed: false, shouldExecute: true }
-  }
-
-  return { rule, changed: false, shouldExecute: false }
+  return evaluateBreachConfirmation(rule.trailStopPrice > 0 && livePrice <= rule.trailStopPrice)
 }
 
 const DUPLICATE_ORDER_LINK_RE = /110072|orderlinkedid|duplicate.*order.?link|duplicate.*client.?order/i

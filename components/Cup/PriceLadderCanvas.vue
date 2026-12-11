@@ -226,10 +226,10 @@
             :class="{ 'is-active': expandedTriggerGroupKey === group.key }"
             :disabled="updatingTrail"
             :aria-expanded="expandedTriggerGroupKey === group.key"
-            title="Изменить % трейлинг-стопа"
+            title="Изменить режим или % трейлинг-стопа"
             @pointerdown.stop
             @click.stop="toggleSingleTrailEdit(group)">
-            {{ group.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(group.rules[0]!.trailPct ?? 1.5, 2) }}%
+            {{ group.rules[0]!.trailStrategy === 'atr' ? 'ATR ' : '' }}{{ group.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(group.rules[0]!.trailPct ?? 1.5, group.rules[0]!.trailStrategy === 'atr' ? 1 : 2) }}%
           </button>
           <LucideChevronDown
             v-if="group.rules.length > 1"
@@ -262,6 +262,7 @@
             :rules="toEditableTrailRules(group.rules)"
             :current-price="currentPrice"
             :instrument-rules="instrumentRules"
+            :volatility="volatility"
             :busy="updatingTrail"
             @save="submitTrailPctUpdate(group.rules, $event, true)"
             @cancel="closeTriggerPopover" />
@@ -297,6 +298,7 @@
             :rules="toEditableTrailRules(group.rules)"
             :current-price="currentPrice"
             :instrument-rules="instrumentRules"
+            :volatility="volatility"
             :busy="updatingTrail"
             :label="`Для всех ${group.rules.length} стопов`"
             @save="submitTrailPctUpdate(group.rules, $event, true)"
@@ -315,10 +317,10 @@
                   :class="{ 'is-active': editingGroupRuleId === rule.id }"
                   :disabled="updatingTrail"
                   :aria-expanded="editingGroupRuleId === rule.id"
-                  title="Изменить % этого стопа"
+                  title="Изменить режим или % этого стопа"
                   @pointerdown.stop
                   @click.stop="toggleGroupRowTrailEdit(rule.id)">
-                  {{ rule.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%
+                  {{ rule.trailStrategy === 'atr' ? 'ATR ' : '' }}{{ rule.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(rule.trailPct ?? 1.5, rule.trailStrategy === 'atr' ? 1 : 2) }}%
                 </button>
                 <button
                   type="button"
@@ -336,6 +338,7 @@
               :rules="toEditableTrailRules([rule])"
               :current-price="currentPrice"
               :instrument-rules="instrumentRules"
+              :volatility="volatility"
               :busy="updatingTrail"
               @save="submitTrailPctUpdate([rule], $event, false)"
               @cancel="editingGroupRuleId = null" />
@@ -444,6 +447,7 @@
             :available-base-balance="availableBaseBalance"
             :coverage="blockCoverage[block.id]"
             :instrument-rules="instrumentRules"
+            :volatility="volatility"
             :expanded="expandedBlockId === block.id"
             :expand-upward="expandedBlockId === block.id ? (expandedDrawerLayout?.expandUpward ?? false) : false"
             :drawer-max-height="expandedBlockId === block.id ? expandedDrawerLayout?.maxHeight : undefined"
@@ -484,6 +488,7 @@
       :base-coin="baseCoin"
       :formatted-avg-price="formatAxisPrice(mergePreview.avgPrice)"
       :cancellable-count="selectedCancellableCount"
+      :volatility="volatility"
       :batch-busy="batchBusy"
       @clear="clearSelection"
       @merge="confirmMerge"
@@ -499,9 +504,19 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import BuyBlockCard from '~/components/Cup/BuyBlockCard.vue'
 import LadderBatchBar from '~/components/Cup/LadderBatchBar.vue'
-import TrailPctInlineEditor, { type EditableTrailRuleLike } from '~/components/Cup/TrailPctInlineEditor.vue'
-import type { InstrumentRules, OrderData } from '~/types'
-import { isQuoteBuyTrigger, type ServerAutoTriggerRule } from '~/utils/autoTriggerMath'
+import TrailPctInlineEditor, {
+  type EditableTrailRuleLike,
+  type TrailPctEditSavePayload,
+} from '~/components/Cup/TrailPctInlineEditor.vue'
+import type { InstrumentRules, OrderData, SpotVolatilitySnapshot } from '~/types'
+import {
+  ATR_TRAIL_PRESETS,
+  isQuoteBuyTrigger,
+  resolveAtrPreset,
+  type AtrTrailPreset,
+  type ServerAutoTriggerRule,
+  type TrailStrategy,
+} from '~/utils/autoTriggerMath'
 import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
 import {
   adaptivePriceDecimals,
@@ -558,6 +573,7 @@ const props = defineProps<{
   autoSellRules: Record<string, LadderAutoSellRule[]>
   buyTriggers?: ServerAutoTriggerRule[]
   instrumentRules?: InstrumentRules
+  volatility?: SpotVolatilitySnapshot | null
   dataReady?: boolean
   loading?: boolean
   busyBlockId?: string
@@ -577,15 +593,30 @@ const emit = defineEmits<{
     mode: AutoSellMode
     profitPct: number
     trailPct?: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
     qty: number
     targetPrice: number
   }]
   'edit-auto-rule': [payload: { ruleId?: string; blockId: string; newTargetPrice: number }]
-  'update-auto-rule-trail': [payload: { ruleIds: string[]; trailPct: number; onSuccess?: () => void }]
+  'update-auto-rule-trail': [payload: {
+    ruleIds: string[]
+    trailPct: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+    onSuccess?: () => void
+  }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
   'edit-order': [payload: { orderId: string; newPrice: number; qty: number; side: OrderSide }]
-  'batch-take-profit': [payload: { blocks: LadderBuyBlock[]; mode: AutoSellMode; profitPct: number; trailPct?: number }]
+  'batch-take-profit': [payload: {
+    blocks: LadderBuyBlock[]
+    mode: AutoSellMode
+    profitPct: number
+    trailPct?: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+  }]
   'batch-cancel': [blocks: LadderBuyBlock[]]
   'batch-market-sell': [blocks: LadderBuyBlock[]]
 }>()
@@ -773,6 +804,11 @@ interface LadderDisplayTrigger {
   side: 'sell' | 'buy'
   profitPct: number
   trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
+  atrPct?: number
+  antiKnifeActive?: boolean
+  breachStartedAt?: number
   qty: number
   quoteAmount?: number
   targetPrice: number
@@ -805,6 +841,10 @@ const toEditableTrailRules = (rules: LadderDisplayTrigger[]): EditableTrailRuleL
       quoteAmount: r.quoteAmount,
       targetPrice: r.targetPrice,
       trailPct: r.trailPct,
+      trailStrategy: r.trailStrategy,
+      atrPreset: r.atrPreset,
+      atrPct: r.atrPct,
+      antiKnifeActive: r.antiKnifeActive,
       armed: r.armed,
       highWater: r.highWater,
       lowWater: r.lowWater,
@@ -853,12 +893,18 @@ const toggleGroupRowTrailEdit = (ruleId: string) => {
   editingGroupRuleId.value = editingGroupRuleId.value === ruleId ? null : ruleId
 }
 
-const submitTrailPctUpdate = (rules: LadderDisplayTrigger[], nextTrailPct: number, closeWholePopover: boolean) => {
+const submitTrailPctUpdate = (
+  rules: LadderDisplayTrigger[],
+  payload: TrailPctEditSavePayload,
+  closeWholePopover: boolean
+) => {
   const ruleIds = rules.map(r => r.id).filter((id): id is string => Boolean(id))
   if (ruleIds.length === 0) return
   emit('update-auto-rule-trail', {
     ruleIds,
-    trailPct: nextTrailPct,
+    trailPct: payload.trailPct,
+    trailStrategy: payload.trailStrategy,
+    atrPreset: payload.atrPreset,
     onSuccess: () => {
       if (closeWholePopover) {
         closeTriggerPopover()
@@ -964,6 +1010,11 @@ const activeServerTriggerRules = computed<LadderDisplayTrigger[]>(() => {
         side: 'buy',
         profitPct: 0,
         trailPct: srv.trailPct,
+        trailStrategy: srv.trailStrategy,
+        atrPreset: srv.atrPreset,
+        atrPct: srv.atrPct,
+        antiKnifeActive: srv.antiKnifeActive,
+        breachStartedAt: srv.breachStartedAt,
         qty: srv.qty,
         quoteAmount: srv.quoteAmount,
         targetPrice: srv.targetPrice,
@@ -1369,17 +1420,23 @@ const getDraggingTriggerInvalidReason = (rule: LadderDisplayTrigger): string => 
 }
 
 const getRuleTooltip = (rule: LadderDisplayTrigger) => {
+  const isKnifeBuy = rule.mode === 'trailing_buy' && Boolean(rule.antiKnifeActive)
+  const wickText = isKnifeBuy ? 'анти-нож 10с' : 'анти-шпилька 4с'
+  const atrNote = rule.trailStrategy === 'atr'
+    ? ` · ATR (${ATR_TRAIL_PRESETS[resolveAtrPreset(rule.atrPreset)].label}, 15m${rule.atrPct ? ` ${trimFixed(rule.atrPct, 2)}%` : ''}) · ${wickText}`
+    : ''
+  const breachNote = rule.breachStartedAt && rule.breachStartedAt > 0 ? ' · подтверждение пробоя...' : ''
   if (!isTriggerDraggable(rule)) {
     if (rule.mode === 'trailing_buy') {
       const low = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
-      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 2)}% · Нажми, чтобы изменить %`
+      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 2)}%${atrNote}${breachNote} · Нажми, чтобы изменить`
     }
     const baseEntry = getRuleBaseEntry(rule)
     const entryPart = baseEntry > 0 ? ` · вход ${formatAxisPrice(baseEntry)}` : ''
     const highPart = rule.highWater && rule.highWater > 0 ? ` · пик ${formatAxisPrice(rule.highWater)}` : ''
-    return `Трейлинг активен${entryPart}${highPart} · стоп −${trimFixed(rule.trailPct ?? 1.5, 2)}% · Нажми, чтобы изменить %`
+    return `Трейлинг активен${entryPart}${highPart} · стоп −${trimFixed(rule.trailPct ?? 1.5, 2)}%${atrNote}${breachNote} · Нажми, чтобы изменить`
   }
-  return 'Потяни вверх/вниз, чтобы изменить цену активации триггера'
+  return `Потяни вверх/вниз, чтобы изменить цену активации триггера${atrNote}`
 }
 
 const getRuleDisplayLabel = (rule: LadderDisplayTrigger) => {
@@ -1567,13 +1624,21 @@ const confirmMerge = () => {
   expandedBlockId.value = null
 }
 
-const confirmBatchTp = (payload: { mode: AutoSellMode; profitPct: number; trailPct?: number }) => {
+const confirmBatchTp = (payload: {
+  mode: AutoSellMode
+  profitPct: number
+  trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
+}) => {
   if (selectedBlocks.value.length < 2) return
   emit('batch-take-profit', {
     blocks: [...selectedBlocks.value],
     mode: payload.mode,
     profitPct: payload.profitPct,
     trailPct: payload.trailPct,
+    trailStrategy: payload.trailStrategy,
+    atrPreset: payload.atrPreset,
   })
   clearSelection()
 }

@@ -3,6 +3,7 @@ import {
   applySiblingTriggerReconciliation,
   flushServerTriggersStore,
   getActiveServerTrigger,
+  getRecentTriggerLivePrice,
   isTriggerExecuting,
   listActiveServerTriggers,
   markTriggerExecuting,
@@ -11,11 +12,13 @@ import {
   saveServerTrigger,
   unmarkTriggerExecuting,
 } from '~/server/utils/autoTriggerStore'
-import { getErrorMessage } from '~/server/utils/error'
 import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
 import { invalidateTradeHistoryCache } from '~/server/utils/tradeHistoryStore'
+import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
+  applyAtrRefreshToTriggerRule,
   evaluateTriggerRule,
+  isAtrTrailRule,
   isBuyTriggerRule,
   isDuplicateOrderLinkError,
   isQuoteBuyTrigger,
@@ -23,6 +26,7 @@ import {
   reconcileSiblingSellTriggersAfterExecution,
   type ServerAutoTriggerRule,
 } from '~/utils/autoTriggerMath'
+import { getStatusMessage } from '~/utils/httpErrors'
 import { encodeBlockOrderLinkId } from '~/utils/tradeMatchingEngine'
 
 const WS_STALE_TIMEOUT_MS = 30_000
@@ -32,26 +36,34 @@ const WS_RECONNECT_MAX_MS = 30_000
 const REST_FALLBACK_DISCONNECTED_MS = 2_000
 const REST_SAFETY_CHECK_CONNECTED_MS = 30_000
 const RULES_PREWARM_INTERVAL_MS = 8 * 60_000
+const ATR_REFRESH_INTERVAL_MS = 3 * 60_000
+const ATR_HYDRATION_RETRY_MS = 15_000
+const BREACH_CHECK_INTERVAL_MS = 1_000
+const BREACH_CACHE_MAX_AGE_MS = 15_000
 const HIGH_WATER_PERSIST_DEBOUNCE_MS = 1_500
 const EXECUTION_RETRY_DELAYS_MS = [250, 600, 1_200] as const
 
 const executingBlockKeys = new Set<string>()
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 const getSellBlockLockKey = (exchangeId: string, rule: Pick<ServerAutoTriggerRule, 'pair' | 'blockId'>) => {
   return `${exchangeId}:${rule.pair.trim().toUpperCase()}:${rule.blockId}`
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-
-const buildFallbackTriggerOrderLinkId = (prefix: 'tbuy' | 'tsell', ruleId: string) => {
-  const safe = ruleId.replace(/[^A-Za-z0-9_-]/g, '').slice(-26)
-  return `${prefix}_${safe || Date.now().toString(36)}`
+const buildTriggerOrderLinkId = (rule: ServerAutoTriggerRule, isBuy: boolean) => {
+  if (!isBuy) {
+    const encoded = encodeBlockOrderLinkId(rule.sourceOrderIds)
+    if (encoded) return encoded
+  }
+  const safe = rule.id.replace(/[^A-Za-z0-9_-]/g, '').slice(-24)
+  return `${isBuy ? 'tbuy' : 'tsell'}_${safe || Date.now().toString(36)}`.slice(0, 36)
 }
 
 const executeTriggeredOrder = async (
   exchange: IServerExchange,
   rule: ServerAutoTriggerRule,
-  livePrice: number
+  livePrice: number,
+  options?: { isAborted?: () => boolean }
 ) => {
   const isBuy = isBuyTriggerRule(rule)
   const blockLockKey = isBuy ? '' : getSellBlockLockKey(exchange.id, rule)
@@ -61,90 +73,88 @@ const executeTriggeredOrder = async (
   if (blockLockKey) executingBlockKeys.add(blockLockKey)
 
   try {
-    let lastErrorMessage = isBuy ? 'Failed to execute trailing buy' : 'Failed to execute trigger sell'
+    // Reuse one idempotent orderLinkId across transient retries so timeouts can never double-execute
+    const orderLinkId = buildTriggerOrderLinkId(rule, isBuy)
     const maxAttempts = EXECUTION_RETRY_DELAYS_MS.length + 1
-    // Always guarantee a non-empty orderLinkId reused across retries so exchanges deduplicate if attempt 1 succeeded before a timeout
-    const idempotentOrderLinkId = isBuy
-      ? buildFallbackTriggerOrderLinkId('tbuy', rule.id)
-      : (encodeBlockOrderLinkId(rule.sourceOrderIds) ?? buildFallbackTriggerOrderLinkId('tsell', rule.id))
+    let submitAttempts = 0
+    let lastError = isBuy ? 'Failed to execute trailing buy' : 'Failed to execute trigger sell'
 
-    const finalizeExecutedTrigger = (
-      preSubmitRule: ServerAutoTriggerRule,
+    const finalizeTriggered = (
+      targetRule: ServerAutoTriggerRule,
+      execPrice: number,
+      isQuoteBuy: boolean,
       executedQty: number,
-      rules: { qtyStep: string; minOrderQty: number; minOrderAmt: number },
+      executedQuote: number | undefined,
+      instrumentRules?: Awaited<ReturnType<typeof getSpotInstrumentRules>>,
       orderId?: string
     ) => {
-      invalidateTradeHistoryCache(preSubmitRule.symbol, exchange.id)
-
+      invalidateTradeHistoryCache(targetRule.symbol, exchange.id)
       const now = Date.now()
       const executedRule: ServerAutoTriggerRule = {
-        ...preSubmitRule,
-        qty: isQuoteBuyTrigger(preSubmitRule) ? preSubmitRule.qty : executedQty,
+        ...targetRule,
+        qty: isQuoteBuy ? targetRule.qty : executedQty,
+        quoteAmount: isQuoteBuy ? executedQuote : undefined,
         status: 'triggered',
-        triggeredPrice: livePrice,
+        triggeredPrice: execPrice,
         triggeredAt: now,
         orderId,
         updatedAt: now,
       }
       saveServerTrigger(executedRule, { exchangeId: exchange.id })
 
-      if (!isBuy) {
+      if (!isBuy && instrumentRules) {
         const reconciliation = reconcileSiblingSellTriggersAfterExecution(
           executedRule,
           listActiveServerTriggers(exchange.id),
           {
-            livePrice,
-            qtyStep: rules.qtyStep,
-            minOrderQty: rules.minOrderQty,
-            minOrderAmt: rules.minOrderAmt,
+            livePrice: execPrice,
+            qtyStep: instrumentRules.qtyStep,
+            minOrderQty: instrumentRules.minOrderQty,
+            minOrderAmt: instrumentRules.minOrderAmt,
             now,
           }
         )
         if (applySiblingTriggerReconciliation(reconciliation.toCancelIds, reconciliation.toUpdate, exchange.id)) {
           console.info(
-            `[auto-trigger] Reconciled siblings for ${preSubmitRule.pair} (${preSubmitRule.blockId}): cancelled ${reconciliation.toCancelIds.length}, trimmed ${reconciliation.toUpdate.length}`
+            `[auto-trigger] Reconciled siblings for ${targetRule.pair} (${targetRule.blockId}): cancelled ${reconciliation.toCancelIds.length}, trimmed ${reconciliation.toUpdate.length}`
           )
         }
       }
+
+      const sizeText = isQuoteBuy ? `$${(executedQuote ?? 0).toFixed(2)}` : String(executedQty)
+      console.info(
+        `[auto-trigger] Executed ${targetRule.mode} ${isBuy ? 'buy' : 'sell'} on ${exchange.displayName} for ${targetRule.pair}: ${sizeText} @ ${execPrice}`
+      )
     }
 
-    let submitAttempts = 0
-
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      // Guard against cancellation or modification before each attempt
-      const latestRule = getActiveServerTrigger(rule.id, exchange.id)
-      if (!latestRule || latestRule.updatedAt !== rule.updatedAt) return
+      if (options?.isAborted?.()) return
+      const latest = getActiveServerTrigger(rule.id, exchange.id)
+      if (!latest || latest.updatedAt !== rule.updatedAt) return
 
-      let preSubmitRule: ServerAutoTriggerRule | null = null
-      let currentRules: { qtyStep: string; minOrderQty: number; minOrderAmt: number } | null = null
-      let normalizedQtyStr = ''
-      let isQuoteBuy = false
+      const execPrice = getRecentTriggerLivePrice(latest.symbol, exchange.id) || livePrice
+      const isQuoteBuy = isQuoteBuyTrigger(latest)
       let hadPriorSubmit = false
+      let executedQty = latest.qty
+      let executedQuote = latest.quoteAmount
+      let instrumentRules: Awaited<ReturnType<typeof getSpotInstrumentRules>> | undefined
+      let preSubmitRule = latest
 
       try {
-        const rules = await getSpotInstrumentRules(exchange, latestRule.symbol)
-        currentRules = rules
-        isQuoteBuy = isQuoteBuyTrigger(latestRule)
+        instrumentRules = await getSpotInstrumentRules(exchange, latest.symbol)
         const normalized = isQuoteBuy
-          ? normalizeSpotMarketBuyQuote(
-              { symbol: latestRule.symbol, quoteAmount: latestRule.quoteAmount ?? 0 },
-              rules
-            )
+          ? normalizeSpotMarketBuyQuote({ symbol: latest.symbol, quoteAmount: latest.quoteAmount! }, instrumentRules)
           : normalizeSpotMarketOrder(
-              {
-                symbol: latestRule.symbol,
-                side: isBuy ? 'Buy' : 'Sell',
-                orderType: 'Market',
-                qty: latestRule.qty,
-                price: livePrice,
-              },
-              rules
+              { symbol: latest.symbol, side: isBuy ? 'Buy' : 'Sell', orderType: 'Market', qty: latest.qty, price: execPrice },
+              instrumentRules
             )
-        normalizedQtyStr = normalized.qty
+        if (isQuoteBuy) executedQuote = Number(normalized.qty) || latest.quoteAmount
+        else executedQty = Number(normalized.qty) || latest.qty
 
-        // Re-verify right before hitting exchange
-        preSubmitRule = getActiveServerTrigger(rule.id, exchange.id)
-        if (!preSubmitRule || preSubmitRule.updatedAt !== rule.updatedAt) return
+        if (options?.isAborted?.()) return
+        const verified = getActiveServerTrigger(rule.id, exchange.id)
+        if (!verified || verified.updatedAt !== rule.updatedAt) return
+        preSubmitRule = verified
 
         hadPriorSubmit = submitAttempts > 0
         submitAttempts += 1
@@ -154,53 +164,37 @@ const executeTriggeredOrder = async (
           side: isBuy ? 'Buy' : 'Sell',
           qty: normalized.qty,
           marketUnit: isQuoteBuy ? 'quoteCoin' : 'baseCoin',
-          orderLinkId: idempotentOrderLinkId,
+          orderLinkId,
         })
 
-        const executedQty = Number(normalized.qty) || preSubmitRule.qty
-        finalizeExecutedTrigger(preSubmitRule, executedQty, rules, orderId)
-
-        console.info(
-          `[auto-trigger] Executed ${preSubmitRule.mode} ${isBuy ? 'buy' : 'sell'} on ${exchange.displayName} for ${preSubmitRule.pair}: ${isQuoteBuy ? `$${normalized.qty}` : normalized.qty} @ ${livePrice}${attempt > 1 ? ` (attempt ${attempt})` : ''}`
-        )
+        finalizeTriggered(preSubmitRule, execPrice, isQuoteBuy, executedQty, executedQuote, instrumentRules, orderId)
         return
       } catch (error) {
-        lastErrorMessage = getErrorMessage(error, isBuy ? 'Failed to execute trailing buy' : 'Failed to execute trigger sell')
-
-        // If an earlier submit attempt timed out after landing on the exchange, a duplicate orderLinkId error
-        // confirms that attempt 1 already succeeded — finalize & reconcile siblings so we never double-sell!
-        if (hadPriorSubmit && preSubmitRule && currentRules && isDuplicateOrderLinkError(lastErrorMessage)) {
-          const executedQty = Number(normalizedQtyStr) || preSubmitRule.qty
-          finalizeExecutedTrigger(preSubmitRule, executedQty, currentRules)
-          console.info(
-            `[auto-trigger] Confirmed duplicate orderLinkId on retry for ${preSubmitRule.pair} (${preSubmitRule.blockId}) — marked executed & reconciled siblings`
-          )
+        lastError = getStatusMessage(error, lastError)
+        if (hadPriorSubmit && isDuplicateOrderLinkError(lastError)) {
+          finalizeTriggered(preSubmitRule, execPrice, isQuoteBuy, executedQty, executedQuote, instrumentRules)
           return
         }
 
-        const canRetry = attempt < maxAttempts && isTransientExecutionError(lastErrorMessage)
+        const canRetry = attempt < maxAttempts && !options?.isAborted?.() && isTransientExecutionError(lastError)
         if (!canRetry) break
-
-        const delayMs = EXECUTION_RETRY_DELAYS_MS[attempt - 1] ?? 1_000
-        console.warn(
-          `[auto-trigger] Transient failure on ${rule.pair} (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms: ${lastErrorMessage}`
-        )
-        await sleep(delayMs)
+        await sleep(EXECUTION_RETRY_DELAYS_MS[attempt - 1] ?? 1_000)
       }
     }
 
+    if (options?.isAborted?.()) return
     const stillActive = getActiveServerTrigger(rule.id, exchange.id)
     if (!stillActive) return
 
     saveServerTrigger({
       ...stillActive,
       status: 'failed',
-      lastError: lastErrorMessage,
+      lastError,
       triggeredPrice: livePrice,
       triggeredAt: Date.now(),
       updatedAt: Date.now(),
     }, { exchangeId: exchange.id })
-    console.error(`[auto-trigger] Failed ${rule.pair} (${rule.blockId}):`, lastErrorMessage)
+    console.error(`[auto-trigger] Failed ${rule.pair} (${rule.blockId}):`, lastError)
   } finally {
     unmarkTriggerExecuting(rule.id)
     if (blockLockKey) executingBlockKeys.delete(blockLockKey)
@@ -219,10 +213,12 @@ export default defineNitroPlugin((nitroApp) => {
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let staleCheckTimer: ReturnType<typeof setInterval> | undefined
   let fallbackTimer: ReturnType<typeof setInterval> | undefined
+  let breachCheckTimer: ReturnType<typeof setInterval> | undefined
   let restPolling = false
   let lastRestFallbackAt = 0
 
   const prewarmedAtBySymbol = new Map<string, number>()
+  const atrRefreshedAtBySymbol = new Map<string, number>()
 
   const getExchange = (): IServerExchange | null => {
     try {
@@ -241,6 +237,12 @@ export default defineNitroPlugin((nitroApp) => {
     return symbols
   }
 
+  const isStreamHealthy = (desired: Set<string>) => {
+    if (!stream || !stream.isOpen()) return false
+    if (Date.now() - lastFrameAt > WS_STALE_TIMEOUT_MS) return false
+    return stream.isSubscribed(desired)
+  }
+
   const prewarmSymbols = (exchange: IServerExchange, symbols: Iterable<string>) => {
     if (!exchange.isConfigured()) return
     const now = Date.now()
@@ -254,11 +256,61 @@ export default defineNitroPlugin((nitroApp) => {
     }
   }
 
-  const processSymbolPrice = (symbol: string, livePrice: number) => {
+  const refreshAtrSymbol = async (exchange: IServerExchange, symbol: string, force = false) => {
+    try {
+      const snapshot = await getSpotVolatility(exchange, symbol, { force })
+      if (closed || !snapshot) return
+      const liveMaxAge = isStreamHealthy(new Set([symbol])) ? WS_STALE_TIMEOUT_MS : 5_000
+      const livePrice = getRecentTriggerLivePrice(symbol, exchange.id, liveMaxAge)
+      const latestRules = listActiveServerTriggers(exchange.id)
+      for (const rule of latestRules) {
+        if (rule.symbol.toUpperCase() !== symbol || !isAtrTrailRule(rule)) continue
+        if (isTriggerExecuting(rule.id)) continue
+        const freshRule = getActiveServerTrigger(rule.id, exchange.id)
+        if (!freshRule) continue
+        const refreshed = applyAtrRefreshToTriggerRule(freshRule, snapshot, livePrice)
+        if (refreshed.changed) {
+          saveServerTrigger(refreshed.rule, {
+            deferPersistMs: HIGH_WATER_PERSIST_DEBOUNCE_MS,
+            exchangeId: exchange.id,
+          })
+        }
+      }
+    } catch {
+      atrRefreshedAtBySymbol.delete(symbol)
+    }
+  }
+
+  const refreshAtrForActiveRules = (exchange: IServerExchange) => {
+    if (closed || !exchange.isConfigured() || typeof exchange.fetchSpotKlines !== 'function') return
+    const now = Date.now()
+    const activeAtrRules = listActiveServerTriggers(exchange.id).filter(rule => isAtrTrailRule(rule))
+    const activeAtrSymbols = new Set(activeAtrRules.map(rule => rule.symbol.toUpperCase()).filter(Boolean))
+
+    for (const sym of atrRefreshedAtBySymbol.keys()) {
+      if (!activeAtrSymbols.has(sym)) atrRefreshedAtBySymbol.delete(sym)
+    }
+
+    for (const symbol of activeAtrSymbols) {
+      const needsImmediateHydration = activeAtrRules.some(
+        rule => rule.symbol.toUpperCase() === symbol && !(rule.atrPct && rule.atrPct > 0)
+      )
+      const lastRefresh = atrRefreshedAtBySymbol.get(symbol) ?? 0
+      const minInterval = needsImmediateHydration ? ATR_HYDRATION_RETRY_MS : ATR_REFRESH_INTERVAL_MS
+      if (now - lastRefresh < minInterval) continue
+
+      atrRefreshedAtBySymbol.set(symbol, now)
+      void refreshAtrSymbol(exchange, symbol, !needsImmediateHydration)
+    }
+  }
+
+  const processSymbolPrice = (symbol: string, livePrice: number, options?: { recordPrice?: boolean }) => {
     if (closed || !Number.isFinite(livePrice) || livePrice <= 0) return
     const exchange = getExchange()
     if (!exchange || !exchange.isConfigured()) return
-    recordTriggerLivePrice(symbol, livePrice, exchange.id)
+    if (options?.recordPrice !== false) {
+      recordTriggerLivePrice(symbol, livePrice, exchange.id)
+    }
 
     const activeRules = listActiveServerTriggers(exchange.id)
     for (const rule of activeRules) {
@@ -289,7 +341,9 @@ export default defineNitroPlugin((nitroApp) => {
       }
 
       if (evaluation.shouldExecute) {
-        void executeTriggeredOrder(exchange, evaluation.rule, livePrice)
+        void executeTriggeredOrder(exchange, evaluation.rule, livePrice, {
+          isAborted: () => closed,
+        })
       }
     }
   }
@@ -394,7 +448,7 @@ export default defineNitroPlugin((nitroApp) => {
     } catch (error) {
       streamConnecting = false
       stream = null
-      console.error(`[auto-trigger] Failed to open ${exchange.displayName} stream:`, getErrorMessage(error, 'Stream error'))
+      console.error(`[auto-trigger] Failed to open ${exchange.displayName} stream:`, getStatusMessage(error, 'Stream error'))
       scheduleReconnect()
     }
   }
@@ -412,6 +466,7 @@ export default defineNitroPlugin((nitroApp) => {
     }
 
     prewarmSymbols(exchange, desired)
+    refreshAtrForActiveRules(exchange)
 
     if (!stream) {
       if (!streamConnecting && !reconnectTimer) {
@@ -421,12 +476,6 @@ export default defineNitroPlugin((nitroApp) => {
     }
 
     stream.setSymbols(desired)
-  }
-
-  const isStreamHealthy = (desired: Set<string>) => {
-    if (!stream || !stream.isOpen()) return false
-    if (Date.now() - lastFrameAt > WS_STALE_TIMEOUT_MS) return false
-    return stream.isSubscribed(desired)
   }
 
   const pollRestFallbackOnce = async () => {
@@ -460,7 +509,7 @@ export default defineNitroPlugin((nitroApp) => {
         }
       }
     } catch (err) {
-      console.error('[auto-trigger] REST fallback poll failed:', getErrorMessage(err, 'Ticker poll error'))
+      console.error('[auto-trigger] REST fallback poll failed:', getStatusMessage(err, 'Ticker poll error'))
     } finally {
       restPolling = false
     }
@@ -478,12 +527,38 @@ export default defineNitroPlugin((nitroApp) => {
   }, REST_FALLBACK_DISCONNECTED_MS)
   fallbackTimer.unref?.()
 
+  // Lightweight 1s anti-wick confirmation check so low-volume coins confirm breach right on time even with 0 new WS ticks
+  breachCheckTimer = setInterval(() => {
+    if (closed) return
+    const exchange = getExchange()
+    if (!exchange || !exchange.isConfigured()) return
+    const pendingSymbols = new Set<string>()
+    for (const rule of listActiveServerTriggers(exchange.id)) {
+      if (rule.breachStartedAt && rule.breachStartedAt > 0 && !isTriggerExecuting(rule.id)) {
+        pendingSymbols.add(rule.symbol.toUpperCase())
+      }
+    }
+    for (const symbol of pendingSymbols) {
+      // Only confirm breach from cached price when WS is live & subscribed (otherwise 2s REST fallback fetches fresh price)
+      if (!isStreamHealthy(new Set([symbol]))) continue
+      const livePrice = getRecentTriggerLivePrice(symbol, exchange.id, BREACH_CACHE_MAX_AGE_MS)
+      if (livePrice > 0) {
+        processSymbolPrice(symbol, livePrice, { recordPrice: false })
+      }
+    }
+  }, BREACH_CHECK_INTERVAL_MS)
+  breachCheckTimer.unref?.()
+
   nitroApp.hooks.hook('close', () => {
     closed = true
     unsubscribeMutations()
     if (fallbackTimer) {
       clearInterval(fallbackTimer)
       fallbackTimer = undefined
+    }
+    if (breachCheckTimer) {
+      clearInterval(breachCheckTimer)
+      breachCheckTimer = undefined
     }
     teardownStream()
     flushServerTriggersStore()

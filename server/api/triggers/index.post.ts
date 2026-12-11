@@ -3,14 +3,21 @@ import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarke
 import { checkAuth } from '~/server/utils/jwt'
 import { getServerTriggerById, isTriggerExecuting, listActiveServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
+import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
+  ATR_KNIFE_BOUNCE_MULT,
   calculateTargetPrice,
+  computeAdaptiveTrailPct,
   getBlockSellOverAllocationError,
   getTriggerEditConflict,
   MAX_TRAIL_PCT,
   MIN_TRAIL_PCT,
+  resolveAtrPreset,
+  type AtrTrailPreset,
   type ServerTriggerMode,
+  type TrailStrategy,
 } from '~/utils/autoTriggerMath'
+import { isHttpStatusCode } from '~/utils/httpErrors'
 
 const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
 const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
@@ -71,8 +78,20 @@ export default defineEventHandler(async (event) => {
     if (!BLOCK_ID_RE.test(blockId)) {
       throw createError({ statusCode: 400, statusMessage: 'Invalid blockId' })
     }
+    const existingBuyRule = rawId ? getServerTriggerById(rawId, exchange.id) : null
     const targetPrice = readBoundedPositive(body.targetPrice ?? body.entryPrice, 'targetPrice', 1e9)
-    const trailPct = Math.round(readBoundedRange(body.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100) / 100
+    const rawStrategy = body.trailStrategy === 'atr'
+      ? 'atr'
+      : body.trailStrategy === 'fixed'
+        ? 'fixed'
+        : (existingBuyRule?.trailStrategy ?? 'fixed')
+    const trailStrategy: TrailStrategy = rawStrategy === 'atr' ? 'atr' : 'fixed'
+    const atrPreset: AtrTrailPreset | undefined = trailStrategy === 'atr'
+      ? resolveAtrPreset(body.atrPreset ?? existingBuyRule?.atrPreset)
+      : undefined
+    const fallbackTrailPct = Math.round(
+      readBoundedRange(body.trailPct ?? existingBuyRule?.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100
+    ) / 100
     const rawQty = Number(body.qty)
     const rawQuoteAmount = Number(body.quoteAmount)
     const hasQty = Number.isFinite(rawQty) && rawQty > 0
@@ -82,6 +101,19 @@ export default defineEventHandler(async (event) => {
     }
 
     const symbol = pair.replace('/', '')
+    const volatility = trailStrategy === 'atr' ? await getSpotVolatility(exchange, symbol) : null
+    const antiKnifeActive = trailStrategy === 'atr'
+      ? (volatility ? Boolean(volatility.fallingKnife) : Boolean(existingBuyRule?.antiKnifeActive))
+      : false
+    const trailPct = trailStrategy === 'atr'
+      ? computeAdaptiveTrailPct({
+          atrPct: volatility?.atrPct ?? existingBuyRule?.atrPct,
+          preset: atrPreset,
+          progressPct: 0,
+          fallbackPct: fallbackTrailPct,
+          knifeBounceMultiplier: antiKnifeActive ? ATR_KNIFE_BOUNCE_MULT : 1,
+        })
+      : fallbackTrailPct
     let normalizedQty = 0
     let normalizedQuoteAmount: number | undefined
 
@@ -95,7 +127,7 @@ export default defineEventHandler(async (event) => {
       const rules = await getSpotInstrumentRules(exchange, symbol)
       if (hasQty) {
         const normalized = normalizeSpotMarketOrder(
-          { symbol, side: 'Buy', orderType: 'Market', qty: normalizedQty, price: targetPrice },
+          { symbol, side: 'Buy', orderType: 'Market', qty: normalizedQty, price: targetPrice * (1 + trailPct / 100) },
           rules
         )
         normalizedQty = Number(normalized.qty)
@@ -108,7 +140,7 @@ export default defineEventHandler(async (event) => {
       }
     } catch (error) {
       // Re-throw explicit 400 validation errors (e.g., below Bybit minOrderAmt $5); ignore transient public fetch errors
-      if ((error as { statusCode?: number })?.statusCode === 400) {
+      if (isHttpStatusCode(error, 400)) {
         throw error
       }
     }
@@ -129,6 +161,11 @@ export default defineEventHandler(async (event) => {
       quoteAmount: normalizedQuoteAmount,
       profitPct: 0,
       trailPct,
+      trailStrategy,
+      atrPreset,
+      atrValue: volatility?.atr,
+      atrPct: volatility?.atrPct,
+      antiKnifeActive: trailStrategy === 'atr' ? (volatility ? Boolean(volatility.fallingKnife) : existingBuyRule?.antiKnifeActive) : undefined,
     })
 
     return { success: true, rule }
@@ -138,14 +175,25 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Valid blockId is required' })
   }
 
+  const preExistingRule = rawId ? getServerTriggerById(rawId, exchange.id) : null
   const entryPrice = readBoundedPositive(body.entryPrice, 'entryPrice', 1e9)
   let normalizedQty = readBoundedPositive(body.qty, 'qty', 1e12)
   const rawBlockQty = body.blockQty !== undefined && body.blockQty !== null && body.blockQty !== ''
     ? readBoundedPositive(body.blockQty, 'blockQty', 1e12)
     : undefined
   const profitPct = readBoundedPositive(body.profitPct, 'profitPct', 10_000)
-  const trailPct = mode === 'trailing'
-    ? Math.round(readBoundedRange(body.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100) / 100
+  const trailStrategy: TrailStrategy = mode === 'trailing'
+    ? (body.trailStrategy === 'atr'
+        ? 'atr'
+        : body.trailStrategy === 'fixed'
+          ? 'fixed'
+          : (preExistingRule?.trailStrategy ?? 'fixed'))
+    : 'fixed'
+  const atrPreset: AtrTrailPreset | undefined = mode === 'trailing' && trailStrategy === 'atr'
+    ? resolveAtrPreset(body.atrPreset ?? preExistingRule?.atrPreset)
+    : undefined
+  const fallbackTrailPct = mode === 'trailing'
+    ? Math.round(readBoundedRange(body.trailPct ?? preExistingRule?.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100) / 100
     : 0
   const sourceOrderIds = Array.isArray(body.sourceOrderIds)
     ? body.sourceOrderIds
@@ -154,6 +202,19 @@ export default defineEventHandler(async (event) => {
     : []
 
   const symbol = pair.replace('/', '')
+  const volatility = mode === 'trailing' && trailStrategy === 'atr'
+    ? await getSpotVolatility(exchange, symbol)
+    : null
+  const trailPct = mode === 'trailing'
+    ? (trailStrategy === 'atr'
+        ? computeAdaptiveTrailPct({
+            atrPct: volatility?.atrPct ?? preExistingRule?.atrPct,
+            preset: atrPreset,
+            progressPct: 0,
+            fallbackPct: fallbackTrailPct,
+          })
+        : fallbackTrailPct)
+    : 0
   const targetPrice = calculateTargetPrice(entryPrice, profitPct)
   const effectiveFloorPrice = mode === 'trailing'
     ? targetPrice * (1 - trailPct / 100)
@@ -168,7 +229,7 @@ export default defineEventHandler(async (event) => {
     normalizedQty = Number(normalized.qty)
   } catch (error) {
     // Re-throw explicit 400 validation errors (e.g., below exchange minOrderAmt/qtyStep); ignore transient public fetch errors
-    if ((error as { statusCode?: number })?.statusCode === 400) {
+    if (isHttpStatusCode(error, 400)) {
       throw error
     }
   }
@@ -209,6 +270,10 @@ export default defineEventHandler(async (event) => {
     blockQty: effectiveBlockQty,
     profitPct,
     trailPct,
+    trailStrategy: mode === 'trailing' ? trailStrategy : undefined,
+    atrPreset,
+    atrValue: volatility?.atr,
+    atrPct: volatility?.atrPct,
   })
 
   return { success: true, rule }

@@ -7,10 +7,7 @@ import { DEFAULT_PAIR, DEFAULT_PINNED_PAIRS, normalizeLegacyPair } from '~/utils
 
 const createEmptyTicker = (): TickerData => ({
   price: 0,
-  priceUsd: 0,
   change24h: 0,
-  high24h: 0,
-  low24h: 0,
 })
 
 export const useMarketStore = defineStore('market', () => {
@@ -56,10 +53,7 @@ export const useMarketStore = defineStore('market', () => {
     if (
       currentTickerPair.value === normalized
       && (data.price === undefined || data.price === curr.price)
-      && (data.priceUsd === undefined || data.priceUsd === curr.priceUsd)
       && (data.change24h === undefined || data.change24h === curr.change24h)
-      && (data.high24h === undefined || data.high24h === curr.high24h)
-      && (data.low24h === undefined || data.low24h === curr.low24h)
     ) {
       return
     }

@@ -8,13 +8,11 @@ export const DEFAULT_SYMBOL = 'SOLUSDT';
 export const DEFAULT_PINNED_PAIRS = ['SOL/USDT', 'BTC/USDT', 'GRAM/USDT', 'ETH/USDT'];
 
 // Exchange-specific renamed spot tickers (e.g. Bybit renamed TON -> GRAM; Binance/Coinbase keep TON)
-export const EXCHANGE_LEGACY_COIN_ALIASES: Record<string, Record<string, string>> = {
+const EXCHANGE_LEGACY_COIN_ALIASES: Record<string, Record<string, string>> = {
     bybit: {
         TON: 'GRAM',
     },
 };
-
-export const LEGACY_COIN_ALIASES: Record<string, string> = EXCHANGE_LEGACY_COIN_ALIASES.bybit!;
 
 const LEGACY_SYMBOL_QUOTES = ['USDT', 'USDC', 'EUR', 'BTC', 'ETH'] as const;
 
@@ -49,7 +47,6 @@ export const normalizeLegacySymbol = (symbol: string, exchangeId = 'bybit'): str
     }
     return normalized;
 };
-export const TIME_FILTERS = ['7d', '30d', '60d'] as const;
 export const CUP_DAY_FILTERS = ['7d', '30d', '60d', '90d', '180d'] as const;
 export type CupDayFilter = typeof CUP_DAY_FILTERS[number];
 export type TimeFilter = string;

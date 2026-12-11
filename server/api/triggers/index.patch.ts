@@ -12,14 +12,19 @@ import {
   type PublicSpotInstrumentRules,
 } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
+import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
   computeUpdatedTrailPctRule,
   isBuyTriggerRule,
   isQuoteBuyTrigger,
   MAX_TRAIL_PCT,
   MIN_TRAIL_PCT,
+  resolveAtrPreset,
+  type AtrTrailPreset,
   type ServerAutoTriggerRule,
+  type TrailStrategy,
 } from '~/utils/autoTriggerMath'
+import { isHttpStatusCode } from '~/utils/httpErrors'
 
 const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
 
@@ -46,8 +51,12 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Valid trigger id is required' })
   }
 
+  const trailStrategy: TrailStrategy = body?.trailStrategy === 'atr' ? 'atr' : 'fixed'
+  const atrPreset: AtrTrailPreset | undefined = trailStrategy === 'atr'
+    ? resolveAtrPreset(body?.atrPreset)
+    : undefined
   const rawTrailPct = parseTrailPctInput(body?.trailPct)
-  if (!Number.isFinite(rawTrailPct) || rawTrailPct < MIN_TRAIL_PCT || rawTrailPct > MAX_TRAIL_PCT) {
+  if (trailStrategy === 'fixed' && (!Number.isFinite(rawTrailPct) || rawTrailPct < MIN_TRAIL_PCT || rawTrailPct > MAX_TRAIL_PCT)) {
     throw createError({
       statusCode: 400,
       statusMessage: `trailPct must be between ${MIN_TRAIL_PCT} and ${MAX_TRAIL_PCT}`,
@@ -91,7 +100,19 @@ export default defineEventHandler(async (event) => {
     }
   }
 
-  const initial = computeUpdatedTrailPctRule(existing, rawTrailPct, { livePrice })
+  const volatility = trailStrategy === 'atr' ? await getSpotVolatility(exchange, existing.symbol) : null
+  const updateOptions = {
+    trailStrategy,
+    atrPreset,
+    atrValue: volatility?.atr,
+    atrPct: volatility?.atrPct,
+    antiKnifeActive: trailStrategy === 'atr' && isBuyTriggerRule(existing)
+      ? (volatility ? Boolean(volatility.fallingKnife) : undefined)
+      : undefined,
+  }
+  const fallbackPct = Number.isFinite(rawTrailPct) && rawTrailPct > 0 ? rawTrailPct : existing.trailPct
+
+  const initial = computeUpdatedTrailPctRule(existing, fallbackPct, { livePrice, ...updateOptions })
   if (!initial.ok) {
     throw createError({ statusCode: initial.statusCode, statusMessage: initial.error })
   }
@@ -112,7 +133,7 @@ export default defineEventHandler(async (event) => {
         fetchedRules
       )
     } catch (error) {
-      if ((error as { statusCode?: number })?.statusCode === 400) {
+      if (isHttpStatusCode(error, 400)) {
         throw error
       }
     }
@@ -136,7 +157,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже исполняется на бирже' })
   }
 
-  const finalCheck = computeUpdatedTrailPctRule(latest, rawTrailPct, { livePrice: latestLivePrice })
+  const finalCheck = computeUpdatedTrailPctRule(latest, fallbackPct, { livePrice: latestLivePrice, ...updateOptions })
   if (!finalCheck.ok) {
     throw createError({ statusCode: finalCheck.statusCode, statusMessage: finalCheck.error })
   }

@@ -2,7 +2,7 @@ import { OrderSide, normalizeLegacyCoin, normalizeLegacyPair, normalizeLegacySym
 
 type RawOrderSide = OrderSide | 'Buy' | 'Sell' | 'BUY' | 'SELL'
 
-export type SpotOrderType = 'Limit' | 'Market'
+type SpotOrderType = 'Limit' | 'Market'
 
 export interface ValidatedOrder {
     symbol: string
@@ -10,8 +10,6 @@ export interface ValidatedOrder {
     orderType: SpotOrderType
     qty: number
     price: number
-    takeProfit?: number
-    stopLoss?: number
     orderLinkId?: string
 }
 
@@ -100,8 +98,6 @@ export const readValidatedOrder = (body: unknown, exchangeId?: string): Validate
         orderType,
         qty: readPositiveNumber(record.qty, 'qty'),
         price,
-        takeProfit: readOptionalPositiveNumber(record.takeProfit, 'takeProfit'),
-        stopLoss: readOptionalPositiveNumber(record.stopLoss, 'stopLoss'),
         orderLinkId: readOptionalOrderLinkId(record.orderLinkId),
     }
 }

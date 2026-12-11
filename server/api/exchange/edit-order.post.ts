@@ -1,5 +1,5 @@
 import { useServerExchange } from '~/server/exchanges'
-import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
+import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { getSpotInstrumentRules, normalizeSpotLimitOrder, normalizeSpotPrice } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
 import { readValidatedOrderEdit } from '~/server/utils/orderValidation'
@@ -39,7 +39,7 @@ export default defineEventHandler(async (event) => {
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),
-      statusMessage: getErrorMessage(error, 'Failed to edit order'),
+      statusMessage: getStatusMessage(error, 'Failed to edit order'),
     })
   }
 })

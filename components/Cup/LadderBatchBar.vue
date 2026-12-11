@@ -47,7 +47,9 @@
           ? 'Выставить лимитки Sell +X% на свободный объём каждого выбранного блока'
           : batchTpMode === 'auto'
             ? 'Включить серверные автопродажи +X% на свободный объём каждого выбранного блока'
-            : 'Включить серверный трейлинг +X% (откат −Y%) на свободный объём каждого выбранного блока'">
+            : batchTrailStrategy === 'atr'
+              ? 'Включить адаптивный ATR-трейлинг +X% на свободный объём каждого выбранного блока'
+              : 'Включить серверный трейлинг +X% (откат −Y%) на свободный объём каждого выбранного блока'">
         <span class="batch-tp-prefix">+</span>
         <input
           v-model.number="batchTpPct"
@@ -59,27 +61,60 @@
           class="batch-tp-input">
         <span class="batch-tp-suffix">%</span>
 
-        <template v-if="batchTpMode === 'trailing'">
-          <span class="batch-tp-sep">·</span>
-          <span class="batch-tp-prefix">−</span>
-          <input
-            v-model.number="batchTrailPct"
-            type="number"
-            min="0.2"
-            max="30"
-            step="0.5"
-            aria-label="Процент отката трейлинга"
-            class="batch-tp-input">
-          <span class="batch-tp-suffix">%</span>
-        </template>
-
         <button
           type="button"
           class="batch-tp-btn"
-          :disabled="batchBusy || !(batchTpPct > 0) || batchTpPct > 10_000 || (batchTpMode === 'trailing' && (!(batchTrailPct >= 0.2) || batchTrailPct > 30))"
+          :disabled="batchBusy || !(batchTpPct > 0) || batchTpPct > 10_000 || (batchTpMode === 'trailing' && batchTrailStrategy === 'fixed' && (!(batchTrailPct >= 0.2) || batchTrailPct > 30))"
           @click="onConfirmTakeProfit">
-          {{ batchTpMode === 'limit' ? 'Лимитка' : batchTpMode === 'auto' ? 'Авто' : 'Трейлинг' }}
+          {{ batchTpMode === 'limit' ? 'Лимитка' : batchTpMode === 'auto' ? 'Авто' : (batchTrailStrategy === 'atr' ? 'ATR Трейл' : 'Трейлинг') }}
         </button>
+      </div>
+    </div>
+
+    <!-- Compact Trailing pullback row (Adaptive ATR 15m or Fixed %) -->
+    <div v-if="batchTpMode === 'trailing'" class="batch-trail-row">
+      <div class="batch-mode-toggle" role="group" aria-label="Режим отката группового трейлинга">
+        <button
+          type="button"
+          class="batch-mode-btn"
+          :class="{ 'is-active is-trail': batchTrailStrategy === 'atr' }"
+          title="Адаптивный ATR(14) 15m + сужение в профите + анти-шпилька 4с"
+          @click="batchTrailStrategy = 'atr'">
+          ATR
+        </button>
+        <button
+          type="button"
+          class="batch-mode-btn"
+          :class="{ 'is-active is-trail': batchTrailStrategy === 'fixed' }"
+          title="Фиксированный % отката"
+          @click="batchTrailStrategy = 'fixed'">
+          %
+        </button>
+      </div>
+
+      <div v-if="batchTrailStrategy === 'atr'" class="batch-atr-presets">
+        <button
+          v-for="preset in ATR_PRESET_LIST"
+          :key="preset.id"
+          type="button"
+          class="batch-atr-btn"
+          :class="{ 'is-active': batchAtrPreset === preset.id }"
+          @click="batchAtrPreset = preset.id">
+          {{ preset.shortLabel }} −{{ trimFixed(getAtrPresetPct(preset.id), 1) }}%
+        </button>
+      </div>
+
+      <div v-else class="batch-fixed-trail">
+        <span class="batch-tp-prefix">Откат −</span>
+        <input
+          v-model.number="batchTrailPct"
+          type="number"
+          min="0.2"
+          max="30"
+          step="0.5"
+          aria-label="Процент отката трейлинга"
+          class="batch-tp-input">
+        <span class="batch-tp-suffix">%</span>
       </div>
     </div>
 
@@ -115,7 +150,15 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { SpotVolatilitySnapshot } from '~/types'
+import {
+  ATR_PRESET_LIST,
+  getAtrPresetPreviewPct,
+  type AtrTrailPreset,
+  type TrailStrategy,
+} from '~/utils/autoTriggerMath'
+import { trimFixed } from '~/utils/numberFormat'
 import type { AutoSellMode } from '~/utils/priceLadderModel'
 
 const props = defineProps<{
@@ -124,13 +167,20 @@ const props = defineProps<{
   baseCoin: string
   formattedAvgPrice: string
   cancellableCount: number
+  volatility?: SpotVolatilitySnapshot | null
   batchBusy?: boolean
 }>()
 
 const emit = defineEmits<{
   clear: []
   merge: []
-  'take-profit': [payload: { mode: AutoSellMode; profitPct: number; trailPct?: number }]
+  'take-profit': [payload: {
+    mode: AutoSellMode
+    profitPct: number
+    trailPct?: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+  }]
   cancel: []
   'market-sell': []
 }>()
@@ -138,8 +188,18 @@ const emit = defineEmits<{
 const batchTpMode = ref<AutoSellMode>('limit')
 const batchTpPct = ref(3)
 const batchTrailPct = ref(1.5)
+const batchTrailStrategy = ref<TrailStrategy>('atr')
+const batchAtrPreset = ref<AtrTrailPreset>('balanced')
 const confirmSellArmed = ref(false)
 let confirmSellTimer: ReturnType<typeof setTimeout> | undefined
+
+const getAtrPresetPct = (preset: AtrTrailPreset) => getAtrPresetPreviewPct(preset, props.volatility?.atrPct)
+
+const effectiveBatchTrailPct = computed(() => {
+  return batchTrailStrategy.value === 'atr'
+    ? getAtrPresetPct(batchAtrPreset.value)
+    : Number(batchTrailPct.value)
+})
 
 const resetArmedSell = () => {
   confirmSellArmed.value = false
@@ -151,7 +211,7 @@ const resetArmedSell = () => {
 
 const onConfirmTakeProfit = () => {
   const pct = Number(batchTpPct.value)
-  const trail = Number(batchTrailPct.value)
+  const trail = effectiveBatchTrailPct.value
   if (!Number.isFinite(pct) || pct <= 0 || pct > 10_000) return
   if (batchTpMode.value === 'trailing' && (!Number.isFinite(trail) || trail < 0.2 || trail > 30)) return
   resetArmedSell()
@@ -159,6 +219,8 @@ const onConfirmTakeProfit = () => {
     mode: batchTpMode.value,
     profitPct: pct,
     trailPct: batchTpMode.value === 'trailing' ? trail : undefined,
+    trailStrategy: batchTpMode.value === 'trailing' ? batchTrailStrategy.value : undefined,
+    atrPreset: batchTpMode.value === 'trailing' && batchTrailStrategy.value === 'atr' ? batchAtrPreset.value : undefined,
   })
 }
 
@@ -229,6 +291,65 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.batch-trail-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.batch-atr-presets {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.batch-atr-btn {
+  height: 22px;
+  padding: 0 3px;
+  border-radius: 4px;
+  border: 1px solid rgba(168, 85, 247, 0.28);
+  background: rgba(168, 85, 247, 0.08);
+  color: var(--color-text-dim);
+  font-size: 8.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.batch-atr-btn.is-active {
+  border-color: rgba(168, 85, 247, 0.72);
+  background: rgba(168, 85, 247, 0.28);
+  color: #f3e8ff;
+}
+
+.batch-atr-btn:focus-visible,
+.batch-mode-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.batch-fixed-trail {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.14);
+}
+
+.batch-fixed-trail .batch-tp-prefix,
+.batch-fixed-trail .batch-tp-suffix {
+  color: #d8b4fe;
+}
+
+.batch-fixed-trail .batch-tp-input {
+  color: #f3e8ff;
 }
 
 .batch-mode-toggle {

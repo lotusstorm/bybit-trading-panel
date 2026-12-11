@@ -1,5 +1,5 @@
 import { useServerExchange } from '~/server/exchanges'
-import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
+import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { getAllSpotInstrumentRules } from '~/server/utils/instrumentRules'
 
 export default defineEventHandler(async (event) => {
@@ -16,7 +16,7 @@ export default defineEventHandler(async (event) => {
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),
-      statusMessage: getErrorMessage(error, 'Failed to fetch symbols'),
+      statusMessage: getStatusMessage(error, 'Failed to fetch symbols'),
     })
   }
 })

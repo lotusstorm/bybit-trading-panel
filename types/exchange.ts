@@ -8,10 +8,7 @@ export type ExchangeWsAuthPayload = Record<string, unknown>
 
 export interface TickerData {
   price: number
-  priceUsd: number
   change24h: number
-  high24h: number
-  low24h: number
 }
 
 export interface SpotTickerPrice {
@@ -19,16 +16,30 @@ export interface SpotTickerPrice {
   change24h: number
 }
 
+export interface SpotKlineCandle {
+  timestamp: number
+  open: number
+  high: number
+  low: number
+  close: number
+}
+
+export interface SpotVolatilitySnapshot {
+  symbol: string
+  atr: number
+  atrPct: number
+  fetchedAt: number
+  fallingKnife?: boolean
+  knifeDropAtr?: number
+}
+
 export interface OrderData {
   id: string
   type: OrderSide
   price: number
   qty: number
-  estProfit: number
   status?: string
   orderLinkId?: string
-  takeProfit?: number
-  stopLoss?: number
 }
 
 export interface TradeData {
@@ -76,8 +87,6 @@ export interface OrderStreamUpdate {
   isFilled: boolean
   isPartiallyFilled: boolean
   isClosed: boolean
-  takeProfit?: number
-  stopLoss?: number
 }
 
 /**
@@ -90,10 +99,9 @@ export interface ITradingProvider {
   lastError?: string
   lastCreatedOrderId?: string
   lastEditedOrderId?: string
-  init(): Promise<void>
-  destroy(): void
   getInstrumentRules(): Promise<InstrumentRules[]>
   getTickers(pairs: string[]): Promise<Record<string, SpotTickerPrice>>
+  getVolatility(pair: string): Promise<SpotVolatilitySnapshot | null>
   getOrders(pair: string): Promise<OrderData[]>
   editOrder(symbol: string, orderId: string, newPrice: number, newQty: number | undefined, side: OrderSide): Promise<boolean>
   cancelOrder(symbol: string, orderId: string): Promise<boolean>
@@ -104,8 +112,6 @@ export interface ITradingProvider {
     side: OrderSide,
     qty: number,
     price: number,
-    takeProfit?: number,
-    stopLoss?: number,
     orderType?: 'Limit' | 'Market',
     orderLinkId?: string
   ): Promise<boolean>

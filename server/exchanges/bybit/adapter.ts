@@ -9,16 +9,16 @@ import type {
   IExchangeTickerStream,
   IServerExchange,
 } from '../types'
-import { BybitRestClient } from './client'
+import { BybitRestClient, type BybitActiveOrderItem } from './client'
 import { fetchBybitExecutionsRange } from './executions'
 import { BybitPublicTickerStream } from './tickerStream'
-import type { BalanceMode, ExchangeWsAuthPayload, InstrumentRules, OrderData, SpotTickerPrice, TradeData } from '~/types'
+import type { BalanceMode, ExchangeWsAuthPayload, InstrumentRules, OrderData, SpotKlineCandle, SpotTickerPrice, TradeData } from '~/types'
 import { OrderSide } from '~/utils/constants'
 import { computeAvailableCoinBalance, type BybitCoinBalanceLike } from '~/utils/walletBalance'
 
 const ACTIVE_ORDER_LIMIT = 50
 const MAX_ORDER_PAGES = 5
-const ACTIVE_ORDER_STATUSES = ['New', 'PartiallyFilled', 'Untriggered'] as const
+const ACTIVE_ORDER_STATUSES = ['Created', 'New', 'PartiallyFilled', 'Untriggered'] as const
 
 interface BybitRawSpotInstrument {
   symbol?: string
@@ -48,7 +48,7 @@ const readPositiveFilterNumber = (value: unknown, fallback = 0) => {
   return Number.isFinite(numberValue) && numberValue > 0 ? numberValue : fallback
 }
 
-export const mapBybitSpotInstrumentRules = (item: BybitRawSpotInstrument): InstrumentRules | null => {
+const mapBybitSpotInstrumentRules = (item: BybitRawSpotInstrument): InstrumentRules | null => {
   if (!item.symbol || !item.baseCoin || !item.quoteCoin || item.status !== 'Trading') return null
 
   const lotSizeFilter = item.lotSizeFilter ?? {}
@@ -73,7 +73,7 @@ export const mapBybitSpotInstrumentRules = (item: BybitRawSpotInstrument): Instr
   }
 }
 
-export interface BybitExchangeOptions {
+interface BybitExchangeOptions {
   apiKey?: string
   apiSecret?: string
   testnet?: boolean
@@ -169,6 +169,38 @@ export class BybitServerExchange implements IServerExchange {
     return bySymbol
   }
 
+  async fetchSpotKlines(symbol: string, intervalMinutes = 15, limit = 20): Promise<SpotKlineCandle[]> {
+    const normalizedSymbol = symbol.trim().toUpperCase()
+    const safeLimit = Math.min(200, Math.max(2, Math.floor(limit)))
+    const response = await this.client.getKline({
+      category: 'spot',
+      symbol: normalizedSymbol,
+      interval: String(intervalMinutes),
+      limit: safeLimit,
+    })
+    if (response.retCode !== 0) {
+      throw createError({ statusCode: 400, statusMessage: response.retMsg })
+    }
+
+    const candles: SpotKlineCandle[] = []
+    for (const row of response.result?.list ?? []) {
+      const timestamp = Number(row[0])
+      const open = Number(row[1])
+      const high = Number(row[2])
+      const low = Number(row[3])
+      const close = Number(row[4])
+      if (
+        !Number.isFinite(timestamp) || timestamp <= 0
+        || !Number.isFinite(open) || open <= 0
+        || !Number.isFinite(high) || high <= 0
+        || !Number.isFinite(low) || low <= 0
+        || !Number.isFinite(close) || close <= 0
+      ) continue
+      candles.push({ timestamp, open, high, low, close })
+    }
+    return candles.toSorted((a, b) => a.timestamp - b.timestamp)
+  }
+
   openPublicTickerStream(handlers: ExchangeTickerStreamHandlers): IExchangeTickerStream {
     return new BybitPublicTickerStream(this.testnet, handlers)
   }
@@ -215,17 +247,7 @@ export class BybitServerExchange implements IServerExchange {
   async getActiveOrders(symbol: string): Promise<OrderData[]> {
     this.assertConfigured()
     const normalizedSymbol = symbol.trim().toUpperCase()
-    const allRawOrders: Array<{
-      orderId: string
-      orderLinkId?: string
-      side: string
-      price: string
-      qty: string
-      leavesQty?: string
-      orderStatus: string
-      takeProfit?: string
-      stopLoss?: string
-    }> = []
+    const allRawOrders: BybitActiveOrderItem[] = []
 
     let cursor: string | undefined
     const seenCursors = new Set<string>()
@@ -265,11 +287,8 @@ export class BybitServerExchange implements IServerExchange {
           type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
           price: Number(o.price),
           qty,
-          estProfit: 0,
           status: o.orderStatus,
           orderLinkId: o.orderLinkId || undefined,
-          takeProfit: o.takeProfit ? Number(o.takeProfit) : undefined,
-          stopLoss: o.stopLoss ? Number(o.stopLoss) : undefined,
         }
       })
   }
@@ -288,8 +307,6 @@ export class BybitServerExchange implements IServerExchange {
       orderType: 'Limit',
       qty: order.qty,
       price: order.price,
-      takeProfit: order.takeProfit,
-      stopLoss: order.stopLoss,
       orderLinkId: order.orderLinkId,
     })
 

@@ -1,10 +1,17 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { useAuthStore } from '~/stores/auth'
 import { usePriceLadderStore } from '~/stores/priceLadder'
-import { isBuyTriggerRule, isQuoteBuyTrigger, type ServerAutoTriggerRule, type ServerTriggerMode } from '~/utils/autoTriggerMath'
+import {
+  isBuyTriggerRule,
+  isQuoteBuyTrigger,
+  type AtrTrailPreset,
+  type ServerAutoTriggerRule,
+  type ServerTriggerMode,
+  type TrailStrategy,
+} from '~/utils/autoTriggerMath'
 import { isHttpStatusCode } from '~/utils/httpErrors'
 
-export interface UpsertTriggerPayload {
+interface UpsertTriggerPayload {
   id?: string
   pair: string
   blockId: string
@@ -17,6 +24,8 @@ export interface UpsertTriggerPayload {
   quoteAmount?: number
   profitPct: number
   trailPct: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
 }
 
 export const useServerTriggers = ({
@@ -116,23 +125,33 @@ export const useServerTriggers = ({
 
   const saveServerTriggerRule = async (body: UpsertTriggerPayload) => {
     try {
-      await useApiFetch('/api/triggers', {
+      const res = await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
         method: 'POST',
         headers: requireAuthHeaders(),
         body,
       })
+      return res?.rule
     } catch (error) {
       if (isHttpStatusCode(error, 401)) auth.logout()
       throw error
     }
   }
 
-  const updateServerTriggerTrailPct = async (ruleId: string, trailPct: number) => {
+  const updateServerTriggerTrailPct = async (
+    ruleId: string,
+    trailPct: number,
+    options?: { trailStrategy?: TrailStrategy; atrPreset?: AtrTrailPreset }
+  ) => {
     try {
       return await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
         method: 'PATCH',
         headers: requireAuthHeaders(),
-        body: { id: ruleId, trailPct },
+        body: {
+          id: ruleId,
+          trailPct,
+          trailStrategy: options?.trailStrategy,
+          atrPreset: options?.atrPreset,
+        },
       })
     } catch (error) {
       if (isHttpStatusCode(error, 401)) auth.logout()

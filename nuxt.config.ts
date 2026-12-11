@@ -55,8 +55,7 @@ export default defineNuxtConfig({
       apiBase: process.env.API_BASE || '',
       exchange: (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
       exchangeName: process.env.EXCHANGE_NAME || '',
-      exchangeTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true',
-      bybitTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true'
+      exchangeTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true'
     }
   },
 

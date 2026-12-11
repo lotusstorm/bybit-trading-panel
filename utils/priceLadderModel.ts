@@ -1,3 +1,4 @@
+import type { AtrTrailPreset, TrailStrategy } from '~/utils/autoTriggerMath'
 import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
 import {
   decodeBlockOrderLinkId,
@@ -39,7 +40,7 @@ export interface LadderTradeLike {
   timestamp: number
 }
 
-export interface LadderOrderLike {
+interface LadderOrderLike {
   id: string
   type: OrderSide | string
   price: number
@@ -47,7 +48,7 @@ export interface LadderOrderLike {
   orderLinkId?: string
 }
 
-export interface LadderOpenLot {
+interface LadderOpenLot {
   sourceOrderId: string
   entryPrice: number
   qty: number
@@ -73,6 +74,10 @@ export interface LadderAutoSellRule {
   mode: AutoSellMode
   profitPct: number
   trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
+  atrPct?: number
+  breachStartedAt?: number
   qty: number
   targetPrice: number
   armed?: boolean
@@ -208,41 +213,7 @@ export const computeBlockOrderCoverage = ({
     }
   }
 
-  // 2b. Next match real SELL orders to blocks that have an explicit limit rule targeting that price
-  for (const sellOrder of realSellOrders) {
-    if (sellOrder.remainingQty <= LADDER_QTY_EPSILON) continue
-
-    let bestBlockId: string | null = null
-    let bestRelDiff = 0.015
-
-    for (const block of blocks) {
-      if (remainingCapacity(block.id) <= LADDER_QTY_EPSILON) continue
-      const limitRules = toRuleList(autoSellRules[block.id]).filter(
-        rule => rule?.enabled && rule.mode === 'limit' && rule.targetPrice > 0
-      )
-      for (const rule of limitRules) {
-        const relDiff = Math.abs(sellOrder.price - rule.targetPrice) / Math.max(rule.targetPrice, 1e-8)
-        if (relDiff <= bestRelDiff) {
-          bestRelDiff = relDiff
-          bestBlockId = block.id
-        }
-      }
-    }
-
-    if (bestBlockId) {
-      const entry = stateById.get(bestBlockId)!
-      const cap = remainingCapacity(bestBlockId)
-      const take = Math.min(sellOrder.remainingQty, cap)
-      if (take > LADDER_QTY_EPSILON) {
-        entry.limitOrderQty += take
-        entry.linkedOrderIds.add(sellOrder.id)
-        entry.linkedOrderAllocations[sellOrder.id] = (entry.linkedOrderAllocations[sellOrder.id] ?? 0) + take
-        sellOrder.remainingQty -= take
-      }
-    }
-  }
-
-  // 3. Allocate remaining real SELL orders to uncovered blocks:
+  // 2b. Allocate remaining untagged real SELL orders (e.g. placed directly on exchange) to uncovered blocks:
   // prefer blocks below the sell order price (profitable sells), nearest entryPrice first
   for (const sellOrder of realSellOrders) {
     while (sellOrder.remainingQty > LADDER_QTY_EPSILON) {
@@ -306,7 +277,7 @@ export const computeBlockOrderCoverage = ({
   return result
 }
 
-export interface EmergencySellCancelPlan {
+interface EmergencySellCancelPlan {
   closesBlock: boolean
   orderIdsToCancel: string[]
   triggerIdsToCancel: string[]
@@ -566,36 +537,30 @@ export interface LadderBuyBlock {
   constituentLots: LadderOpenLot[]
 }
 
-export interface PriceViewport {
+interface PriceViewport {
   minPrice: number
   maxPrice: number
   span: number
   centerPrice: number
 }
 
-export interface PriceTick {
+interface PriceTick {
   price: number
   yPct: number
 }
 
-export interface BlockLayoutPosition {
+interface BlockLayoutPosition {
   id: string
   anchorY: number
   displayY: number
   nudged: boolean
 }
 
-export const calculateAutoSellTargetPrice = (entryPrice: number, profitPct: number) => {
-  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return 0
-  if (!Number.isFinite(profitPct) || profitPct <= 0) return entryPrice
-  return entryPrice * (1 + profitPct / 100)
-}
-
 /**
  * Extracts open buy lots from trade history using the unified matching engine
  * (Grid-Match by default, or LIFO / FIFO).
  */
-export const getAttributedOpenBuyLots = (
+const getAttributedOpenBuyLots = (
   trades: LadderTradeLike[],
   attributions: LadderSellAttribution[] = [],
   method: TradeMatchingMethod = 'grid'
@@ -1035,7 +1000,7 @@ export const computeBlockLayoutPositions = (
   )
 }
 
-export interface LadderGroupableTrigger {
+interface LadderGroupableTrigger {
   mode: 'auto' | 'trailing' | 'trailing_buy'
   armed?: boolean
   targetPrice: number
@@ -1102,7 +1067,7 @@ export const groupCoincidentArmedTriggers = <T extends LadderGroupableTrigger>(
   return groups
 }
 
-export interface OrderDisplayMeta {
+interface OrderDisplayMeta {
   showChip: boolean
   showAxis: boolean
   chipOffsetY: number

@@ -49,8 +49,6 @@ interface BybitOrderPayload {
   avgPrice?: string
   cumExecQty?: string
   orderStatus: string
-  takeProfit?: string
-  stopLoss?: string
 }
 
 const ACTIVE_STATUSES = new Set(['New', 'PartiallyFilled', 'Untriggered'])
@@ -83,8 +81,6 @@ export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate 
     isFilled: raw.orderStatus === 'Filled',
     isPartiallyFilled: raw.orderStatus === 'PartiallyFilled',
     isClosed: CLOSED_STATUSES.has(raw.orderStatus),
-    takeProfit: raw.takeProfit ? parseFloat(raw.takeProfit) : undefined,
-    stopLoss: raw.stopLoss ? parseFloat(raw.stopLoss) : undefined,
   }
 }
 
@@ -145,14 +141,9 @@ export const createBybitRealtimeStream = (options: {
         if (!t) return
         const lastPrice = parseFloat(t.lastPrice)
         if (!Number.isFinite(lastPrice) || lastPrice <= 0) return
-        const high24h = parseFloat(t.highPrice24h)
-        const low24h = parseFloat(t.lowPrice24h)
         const prev24h = parseFloat(t.prevPrice24h)
         market.updateTicker({
           price: lastPrice,
-          priceUsd: lastPrice,
-          ...(Number.isFinite(high24h) && high24h > 0 ? { high24h } : {}),
-          ...(Number.isFinite(low24h) && low24h > 0 ? { low24h } : {}),
           ...(Number.isFinite(prev24h) && prev24h > 0
             ? { change24h: ((lastPrice - prev24h) / prev24h) * 100 }
             : {}),
@@ -203,11 +194,8 @@ export const createBybitRealtimeStream = (options: {
               type: update.side,
               price: update.price,
               qty: update.qty,
-              estProfit: 0,
               status: update.status,
               orderLinkId: update.orderLinkId,
-              takeProfit: update.takeProfit,
-              stopLoss: update.stopLoss,
             })
           } else if (update.isClosed) {
             orders.removeOrder(update.orderId)

@@ -83,7 +83,7 @@ export const adaptivePriceDecimals = (value: number, tickSize?: string) => {
   return Math.min(TINY_PRICE_DECIMALS, Math.max(SMALL_PRICE_DECIMALS, tickDecimals))
 }
 
-export const adaptiveQtyDecimals = (value: number, qtyStep?: string) => {
+const adaptiveQtyDecimals = (value: number, qtyStep?: string) => {
   const stepDecimals = getStepDecimals(qtyStep, value >= 1 ? DEFAULT_QTY_DECIMALS : TINY_QTY_DECIMALS)
 
   if (value >= 100) return Math.min(LARGE_QTY_DECIMALS, stepDecimals)

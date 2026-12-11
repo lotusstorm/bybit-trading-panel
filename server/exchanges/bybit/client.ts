@@ -5,19 +5,17 @@ const TESTNET_BASE_URL = 'https://api-testnet.bybit.com'
 const RECV_WINDOW = '5000'
 const REQUEST_TIMEOUT_MS = 15_000
 
-export interface BybitApiResponse<T> {
+interface BybitApiResponse<T> {
   retCode: number
   retMsg: string
   result: T
   time?: number
 }
 
-export interface BybitTickerItem {
+interface BybitTickerItem {
   symbol: string
   lastPrice: string
   prevPrice24h?: string
-  highPrice24h?: string
-  lowPrice24h?: string
 }
 
 export interface BybitActiveOrderItem {
@@ -28,11 +26,9 @@ export interface BybitActiveOrderItem {
   qty: string
   leavesQty?: string
   orderStatus: string
-  takeProfit?: string
-  stopLoss?: string
 }
 
-export interface BybitWalletAccountItem {
+interface BybitWalletAccountItem {
   accountType?: string
   coin?: Array<{
     coin: string
@@ -230,6 +226,10 @@ export class BybitRestClient {
     return this.request<{ list: Record<string, unknown>[] }>('GET', '/v5/market/instruments-info', params, false)
   }
 
+  getKline(params: { category: 'spot'; symbol: string; interval: string; limit?: number }) {
+    return this.request<{ list: string[][] }>('GET', '/v5/market/kline', params, false)
+  }
+
   getWalletBalance(params: { accountType: 'UNIFIED' | 'SPOT'; coin?: string }) {
     return this.request<{ list: BybitWalletAccountItem[] }>('GET', '/v5/account/wallet-balance', params, true)
   }
@@ -273,8 +273,6 @@ export class BybitRestClient {
     qty: string
     price?: string
     marketUnit?: 'baseCoin' | 'quoteCoin'
-    takeProfit?: string
-    stopLoss?: string
     orderLinkId?: string
   }) {
     return this.request<{ orderId: string; orderLinkId?: string }>('POST', '/v5/order/create', params, true)

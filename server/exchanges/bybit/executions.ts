@@ -9,7 +9,7 @@ const MAX_PAGES_PER_RANGE = 50
 const BYBIT_PAGE_DELAY_MS = 80
 const QUOTE_CURRENCIES = new Set(['USDT', 'USDC', 'USD', 'EUR', 'DAI', 'USDE'])
 
-export type BybitExecution = BybitExecutionItem
+type BybitExecution = BybitExecutionItem
 
 const QUOTE_SUFFIXES = ['USDT', 'USDC', 'USDE', 'USD', 'EUR', 'DAI', 'BTC', 'ETH'] as const
 

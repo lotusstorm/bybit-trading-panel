@@ -5,21 +5,19 @@ import { getStepDecimals } from '~/utils/numberFormat'
 
 type RoundingMode = 'floor' | 'ceil' | 'nearest'
 
-export type NormalizedSpotOrder = Omit<ValidatedOrder, 'qty' | 'price' | 'takeProfit' | 'stopLoss'> & {
+type NormalizedSpotOrder = Omit<ValidatedOrder, 'qty' | 'price'> & {
   qty: string
   price: string
-  takeProfit?: string
-  stopLoss?: string
 }
 
-export interface NormalizedSpotMarketOrder {
+interface NormalizedSpotMarketOrder {
   symbol: string
   side: 'Buy' | 'Sell'
   orderType: 'Market'
   qty: string
 }
 
-export type SpotInstrumentRules = Omit<InstrumentRules, 'pair'>
+type SpotInstrumentRules = Omit<InstrumentRules, 'pair'>
 export type PublicSpotInstrumentRules = InstrumentRules
 
 type InstrumentExchangePort = Pick<IServerExchange, 'id' | 'fetchSpotInstruments' | 'fetchSpotInstrument'>
@@ -176,8 +174,6 @@ export const normalizeSpotLimitOrder = (
   const priceMode = order.side === 'Sell' ? 'ceil' : 'floor'
   const qty = roundToStep(order.qty, rules.qtyStep, 'floor')
   const price = roundToStep(order.price, rules.tickSize, priceMode)
-  const takeProfit = order.takeProfit === undefined ? undefined : roundToStep(order.takeProfit, rules.tickSize, 'nearest')
-  const stopLoss = order.stopLoss === undefined ? undefined : roundToStep(order.stopLoss, rules.tickSize, 'nearest')
 
   if (qty <= 0) {
     throw badRequest(`qty is too small for exchange step ${rules.qtyStep}`)
@@ -198,8 +194,6 @@ export const normalizeSpotLimitOrder = (
     orderType: 'Limit',
     qty: formatByStep(qty, rules.qtyStep),
     price: formatByStep(price, rules.tickSize),
-    takeProfit: takeProfit === undefined ? undefined : formatByStep(takeProfit, rules.tickSize),
-    stopLoss: stopLoss === undefined ? undefined : formatByStep(stopLoss, rules.tickSize),
   }
 }
 

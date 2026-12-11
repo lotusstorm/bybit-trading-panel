@@ -1,5 +1,5 @@
 import { useServerExchange } from '~/server/exchanges'
-import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
+import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import type { SpotTickerPrice } from '~/types'
 import { normalizeLegacySymbol } from '~/utils/constants'
 
@@ -62,7 +62,7 @@ export default defineEventHandler(async (event) => {
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),
-      statusMessage: getErrorMessage(error, 'Failed to fetch spot tickers'),
+      statusMessage: getStatusMessage(error, 'Failed to fetch spot tickers'),
     })
   }
 })

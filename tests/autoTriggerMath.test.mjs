@@ -2,11 +2,21 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
 import {
+  applyAtrRefreshToTriggerRule,
+  ATR_CONFIRM_DELAY_MS,
+  ATR_KNIFE_BOUNCE_MULT,
+  ATR_KNIFE_CONFIRM_DELAY_MS,
+  computeAdaptiveTrailPct,
+  computeAtrFromCandles,
   computeUpdatedTrailPctRule,
   createTriggerId,
+  detectFallingKnife,
   evaluateTriggerRule,
+  getAtrPresetPreviewPct,
   getBlockSellOverAllocationError,
+  getHardStopPrice,
   getTriggerEditConflict,
+  isAtrTrailRule,
   isBuyTriggerRule,
   isDuplicateOrderLinkError,
   isQuoteBuyTrigger,
@@ -547,6 +557,543 @@ describe('server auto-trigger and trailing math', () => {
           assert.equal(evalRetry.shouldExecute, false)
         }
       }
+    }
+  })
+
+  test('computeAtrFromCandles calculates Wilder ATR(14), drops forming candle, and orders presets monotonically', () => {
+    const intervalMs = 15 * 60_000
+    const startTs = 1_700_000_000_000
+    // 16 closed bars with steady $2 range around $100 (TR = 2 -> ATR = 2 -> ATR% = 2%) + 1 tiny forming bar
+    const candles = []
+    for (let i = 0; i < 16; i++) {
+      candles.push({
+        timestamp: startTs + i * intervalMs,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100,
+      })
+    }
+    // Forming incomplete candle 2 minutes into the 15m window with tiny 0.01 range
+    candles.push({
+      timestamp: startTs + 16 * intervalMs,
+      open: 100,
+      high: 100.01,
+      low: 100.0,
+      close: 100,
+    })
+
+    const now = startTs + 16 * intervalMs + 2 * 60_000
+    // Feed in reverse order (Bybit returns newest-first) with an invalid bar mixed in
+    const snap = computeAtrFromCandles(
+      [...candles.toReversed(), { timestamp: 0, open: 0, high: 0, low: 0, close: 0 }],
+      { symbol: 'SOLUSDT', now }
+    )
+    assert.ok(snap)
+    assert.equal(snap.symbol, 'SOLUSDT')
+    assert.ok(Math.abs(snap.atr - 2) < 1e-6)
+    assert.ok(Math.abs(snap.atrPct - 2) < 1e-3)
+    assert.ok(getAtrPresetPreviewPct('tight', snap.atrPct) <= getAtrPresetPreviewPct('balanced', snap.atrPct))
+    assert.ok(getAtrPresetPreviewPct('balanced', snap.atrPct) <= getAtrPresetPreviewPct('wide', snap.atrPct))
+
+    // Short history (e.g. brand-new listing with 4 bars) still returns valid ATR
+    const shortSnap = computeAtrFromCandles(candles.slice(0, 4), { symbol: 'NEWUSDT', now: startTs + 20 * intervalMs })
+    assert.ok(shortSnap)
+    assert.ok(Math.abs(shortSnap.atr - 2) < 1e-6)
+
+    // Empty/invalid returns null
+    assert.equal(computeAtrFromCandles([]), null)
+  })
+
+  test('computeAdaptiveTrailPct adapts to coin volatility, clamps bounds, and tightens monotonically in profit', () => {
+    // Calm BTC (0.25% 15m ATR) vs volatile GRAM (3.5% 15m ATR)
+    const btcBalanced = computeAdaptiveTrailPct({ atrPct: 0.25, preset: 'balanced', progressPct: 0 })
+    const gramBalanced = computeAdaptiveTrailPct({ atrPct: 3.5, preset: 'balanced', progressPct: 0 })
+    assert.ok(btcBalanced >= 0.5 && btcBalanced <= 0.65)
+    assert.ok(gramBalanced > 6 && gramBalanced <= 9)
+
+    // Extreme volatility clamps cleanly to preset caps; ultra-calm clamps to preset floors
+    assert.equal(computeAdaptiveTrailPct({ atrPct: 20, preset: 'tight' }), 6)
+    assert.equal(computeAdaptiveTrailPct({ atrPct: 20, preset: 'balanced' }), 9)
+    assert.equal(computeAdaptiveTrailPct({ atrPct: 20, preset: 'wide' }), 14)
+    assert.equal(computeAdaptiveTrailPct({ atrPct: 0.01, preset: 'tight' }), 0.35)
+    assert.equal(computeAdaptiveTrailPct({ atrPct: 0.01, preset: 'balanced' }), 0.5)
+    assert.equal(computeAdaptiveTrailPct({ atrPct: 0.01, preset: 'wide' }), 0.8)
+
+    // Progressive profit-tightening: strictly non-increasing from 0% to 15% progress
+    let prev = Infinity
+    for (const progressPct of [0, 2, 4, 6, 9, 12, 18]) {
+      const pct = computeAdaptiveTrailPct({ atrPct: 1.2, preset: 'balanced', progressPct })
+      assert.ok(pct <= prev, `Expected tightening at progress=${progressPct}: ${pct} <= ${prev}`)
+      prev = pct
+    }
+    assert.ok(prev < computeAdaptiveTrailPct({ atrPct: 1.2, preset: 'balanced', progressPct: 0 }))
+
+    // Offline / missing ATR falls back safely
+    assert.equal(computeAdaptiveTrailPct({ atrPct: undefined, preset: 'balanced', fallbackPct: 1.75 }), 1.75)
+  })
+
+  test('ATR trailing sell: progressive profit-tightening, 4s anti-wick confirmation, wick recovery, and instant hard-stop', () => {
+    const atrSell = {
+      ...baseRule,
+      id: 'SOL/USDT::b1::trailing::atr1',
+      mode: 'trailing',
+      entryPrice: 100,
+      targetPrice: 105,
+      trailPct: 2.2,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 1.0,
+      atrPct: 1.0, // balanced starts at 2.2x = 2.2%, tightens down to 1.1x = 1.1% at +12% above target
+      breachStartedAt: 0,
+    }
+    assert.equal(isAtrTrailRule(atrSell), true)
+
+    // 1. Arm at 105 -> stop = 105 * (1 - 2.2%) = 102.69
+    const s1 = evaluateTriggerRule(atrSell, 105, 10_000)
+    assert.equal(s1.rule.armed, true)
+    assert.equal(s1.rule.trailPct, 2.2)
+    assert.ok(Math.abs(s1.rule.trailStopPrice - 105 * 0.978) < 1e-9)
+
+    // 2. Price rallies +12% above target to 117.6 -> multiplier tightens to 1.1% -> stop = 117.6 * 0.989
+    const s2 = evaluateTriggerRule(s1.rule, 117.6, 20_000)
+    assert.equal(s2.rule.highWater, 117.6)
+    assert.equal(s2.rule.trailPct, 1.1)
+    const stopAtPeak = s2.rule.trailStopPrice
+    assert.ok(Math.abs(stopAtPeak - 117.6 * 0.989) < 1e-9)
+
+    // 3. Brief flash-wick just below stop (above hardStop) -> starts 4s confirmation, does NOT execute!
+    const hardStop = getHardStopPrice(s2.rule)
+    assert.ok(hardStop < stopAtPeak)
+    const softBreachPrice = (stopAtPeak + hardStop) / 2
+    const s3 = evaluateTriggerRule(s2.rule, softBreachPrice, 21_000)
+    assert.equal(s3.shouldExecute, false)
+    assert.equal(s3.changed, true)
+    assert.equal(s3.rule.breachStartedAt, 21_000)
+
+    // 4. Wick recovers above stop at t+2s -> resets breachStartedAt cleanly!
+    const s4 = evaluateTriggerRule(s3.rule, stopAtPeak + 0.2, 23_000)
+    assert.equal(s4.shouldExecute, false)
+    assert.equal(s4.changed, true)
+    assert.equal(s4.rule.breachStartedAt, 0)
+
+    // 5. Real breakdown below stop sustained for full 4s -> waits at 3.9s, executes at 4.0s!
+    const s5a = evaluateTriggerRule(s4.rule, softBreachPrice, 30_000)
+    assert.equal(s5a.shouldExecute, false)
+    assert.equal(s5a.rule.breachStartedAt, 30_000)
+    const s5b = evaluateTriggerRule(s5a.rule, softBreachPrice, 33_900)
+    assert.equal(s5b.shouldExecute, false)
+    const s5c = evaluateTriggerRule(s5b.rule, softBreachPrice, 34_000)
+    assert.equal(s5c.shouldExecute, true)
+
+    // 6. Sharp crash straight through hardStop -> executes IMMEDIATELY at t=0 without waiting 4s!
+    const sHard = evaluateTriggerRule(s4.rule, hardStop - 0.01, 40_000)
+    assert.equal(sHard.shouldExecute, true)
+  })
+
+  test('ATR trailing buy: tightens on deeper dip, confirms soft bounce after 4s, and executes instantly on sharp breakout', () => {
+    const atrBuy = {
+      ...baseRule,
+      id: 'SOL/USDT::buy_trailing::atr1',
+      side: 'buy',
+      mode: 'trailing_buy',
+      blockId: 'buy_trailing',
+      sourceOrderIds: [],
+      entryPrice: 100,
+      targetPrice: 100,
+      qty: 0,
+      quoteAmount: 100,
+      profitPct: 0,
+      trailPct: 2.2,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 1.0,
+      atrPct: 1.0,
+      lowWater: 0,
+      breachStartedAt: 0,
+    }
+
+    // 1. Arm at 100 -> stop = 102.2
+    const b1 = evaluateTriggerRule(atrBuy, 100, 10_000)
+    assert.equal(b1.rule.armed, true)
+    assert.equal(b1.rule.trailPct, 2.2)
+
+    // 2. Deep dip -12% to 88 -> bounce step tightens to 1.1%, stop = 88 * 1.011 = 88.968
+    const b2 = evaluateTriggerRule(b1.rule, 88, 20_000)
+    assert.equal(b2.rule.lowWater, 88)
+    assert.equal(b2.rule.trailPct, 1.1)
+    assert.ok(Math.abs(b2.rule.trailStopPrice - 88 * 1.011) < 1e-9)
+
+    // 3. Soft bounce slightly above stop -> starts 4s confirmation
+    const hardStop = getHardStopPrice(b2.rule)
+    assert.ok(hardStop > b2.rule.trailStopPrice)
+    const softBounce = (b2.rule.trailStopPrice + hardStop) / 2
+    const b3 = evaluateTriggerRule(b2.rule, softBounce, 21_000)
+    assert.equal(b3.shouldExecute, false)
+    assert.equal(b3.rule.breachStartedAt, 21_000)
+
+    // 4. Sustained 4s bounce executes
+    const b4 = evaluateTriggerRule(b3.rule, softBounce, 25_000)
+    assert.equal(b4.shouldExecute, true)
+
+    // 5. Sharp V-shaped spike past hardStop executes immediately at t=0
+    const bHard = evaluateTriggerRule(b2.rule, hardStop + 0.01, 22_000)
+    assert.equal(bHard.shouldExecute, true)
+  })
+
+  test('applyAtrRefreshToTriggerRule is strictly monotonic and never crosses livePrice on candle refresh', () => {
+    const armedSell = {
+      ...baseRule,
+      mode: 'trailing',
+      entryPrice: 100,
+      targetPrice: 105,
+      trailPct: 2.2,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 1.0,
+      atrPct: 1.0,
+      armed: true,
+      highWater: 110,
+      trailStopPrice: 110 * (1 - 2.2 / 100), // 107.58
+    }
+
+    // 1. Volatility spike (ATR doubles to 2.0%) -> stop MUST NOT loosen backward!
+    const spiked = applyAtrRefreshToTriggerRule(armedSell, { atr: 2.0, atrPct: 2.0 }, 109, 50_000)
+    assert.equal(spiked.rule.trailStopPrice, armedSell.trailStopPrice)
+    assert.equal(spiked.rule.trailPct, armedSell.trailPct)
+    assert.equal(spiked.rule.atrPct, 2.0)
+
+    // 2. Calm volatility (ATR drops to 0.5%, candidate stop = 108.95) while livePrice=109.5 (> candidate) -> tightens safely!
+    const calmedSafe = applyAtrRefreshToTriggerRule(armedSell, { atr: 0.5, atrPct: 0.5 }, 109.5, 60_000)
+    assert.ok(calmedSafe.rule.trailStopPrice > armedSell.trailStopPrice)
+    assert.ok(calmedSafe.rule.trailStopPrice < 109.5)
+
+    // 3. Calm volatility while livePrice=108.0 (< candidate 108.95) -> MUST NOT cross livePrice!
+    const calmedUnsafe = applyAtrRefreshToTriggerRule(armedSell, { atr: 0.5, atrPct: 0.5 }, 108.0, 61_000)
+    assert.equal(calmedUnsafe.rule.trailStopPrice, armedSell.trailStopPrice)
+    assert.equal(evaluateTriggerRule(calmedUnsafe.rule, 108.0, 61_001).shouldExecute, false)
+
+    // 4. Switching armed rule between fixed and ATR via computeUpdatedTrailPctRule
+    const switchedToAtr = computeUpdatedTrailPctRule(
+      { ...armedSell, trailStrategy: 'fixed', atrPreset: undefined, atrPct: undefined },
+      2.2,
+      { livePrice: 109.5, trailStrategy: 'atr', atrPreset: 'wide', atrValue: 0.8, atrPct: 0.8, now: 70_000 }
+    )
+    assert.equal(switchedToAtr.ok, true)
+    if (switchedToAtr.ok) {
+      assert.equal(switchedToAtr.rule.trailStrategy, 'atr')
+      assert.equal(switchedToAtr.rule.atrPreset, 'wide')
+      assert.ok(switchedToAtr.rule.trailStopPrice < 109.5)
+    }
+
+    const switchedToFixed = computeUpdatedTrailPctRule(armedSell, 3, {
+      livePrice: 109.5,
+      trailStrategy: 'fixed',
+      now: 71_000,
+    })
+    assert.equal(switchedToFixed.ok, true)
+    if (switchedToFixed.ok) {
+      assert.equal(switchedToFixed.rule.trailStrategy, 'fixed')
+      assert.equal(switchedToFixed.rule.atrPreset, undefined)
+      assert.equal(switchedToFixed.rule.trailPct, 3)
+    }
+  })
+
+  test('property check: ATR trailing stop is strictly monotonic across 200 randomized price & ATR refresh sequences', () => {
+    let seed = 919191
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+
+    for (const mode of ['trailing', 'trailing_buy']) {
+      let rule = {
+        ...baseRule,
+        id: `prop-atr-${mode}`,
+        side: mode === 'trailing_buy' ? 'buy' : 'sell',
+        mode,
+        entryPrice: 100,
+        targetPrice: 100,
+        trailPct: 2.2,
+        trailStrategy: 'atr',
+        atrPreset: 'balanced',
+        atrValue: 1.0,
+        atrPct: 1.0,
+        armed: false,
+        highWater: 0,
+        lowWater: 0,
+        trailStopPrice: 0,
+      }
+
+      let price = 100
+      let now = 100_000
+      // Arm on first tick
+      rule = evaluateTriggerRule(rule, price, now).rule
+      assert.equal(rule.armed, true)
+
+      for (let step = 0; step < 200; step++) {
+        now += 1_000
+        // Keep price strictly on the safe side of stop to test monotonic ratchet + refreshes
+        if (mode === 'trailing') {
+          const floor = rule.trailStopPrice * 1.002
+          price = Math.max(floor, price * (0.992 + nextRand() * 0.025))
+        } else {
+          const ceil = rule.trailStopPrice * 0.998
+          price = Math.min(ceil, price * (0.985 + nextRand() * 0.02))
+        }
+
+        const prevStop = rule.trailStopPrice
+        const evalRes = evaluateTriggerRule(rule, price, now)
+        assert.equal(evalRes.shouldExecute, false)
+        if (mode === 'trailing') {
+          assert.ok(evalRes.rule.trailStopPrice >= prevStop - 1e-12, 'Sell ATR stop loosened backward!')
+        } else {
+          assert.ok(evalRes.rule.trailStopPrice <= prevStop + 1e-12, 'Buy ATR stop loosened backward!')
+        }
+        rule = evalRes.rule
+
+        // Every 5th step simulate a random 15m ATR candle refresh (volatility swing 0.1%..8%)
+        if (step % 5 === 0) {
+          const atrPct = 0.1 + nextRand() * 7.9
+          const refreshed = applyAtrRefreshToTriggerRule(
+            rule,
+            { atr: (price * atrPct) / 100, atrPct },
+            price,
+            now + 100
+          )
+          if (mode === 'trailing') {
+            assert.ok(refreshed.rule.trailStopPrice >= rule.trailStopPrice - 1e-12)
+            assert.ok(refreshed.rule.trailStopPrice < price, 'ATR refresh crossed livePrice on sell!')
+          } else {
+            assert.ok(refreshed.rule.trailStopPrice <= rule.trailStopPrice + 1e-12)
+            assert.ok(refreshed.rule.trailStopPrice > price, 'ATR refresh crossed livePrice on buy!')
+          }
+          rule = refreshed.rule
+        }
+      }
+    }
+  })
+
+  test('detectFallingKnife and Anti-Knife ATR Trailing Buy widen bounce ×1.15 and extend confirmation to 10s while keeping Chandelier monotonic', () => {
+    const intervalMs = 15 * 60_000
+    const startTs = 1_700_000_000_000
+    // 15 calm candles with ATR = 2 around $100
+    const calmCandles = Array.from({ length: 15 }, (_, i) => ({
+      timestamp: startTs + i * intervalMs,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+    }))
+    assert.equal(detectFallingKnife(calmCandles, 2).active, false)
+
+    // 1. Sharp closed dump candle (-5 = 2.5x ATR) triggers fallingKnife
+    const closedDump = [
+      ...calmCandles,
+      { timestamp: startTs + 15 * intervalMs, open: 100, high: 100.2, low: 94.8, close: 95 },
+    ]
+    const dumpSnap = computeAtrFromCandles(closedDump, { symbol: 'SOLUSDT', now: startTs + 17 * intervalMs })
+    assert.ok(dumpSnap)
+    assert.equal(dumpSnap.fallingKnife, true)
+    assert.ok((dumpSnap.knifeDropAtr ?? 0) >= 2.2)
+    assert.ok(getAtrPresetPreviewPct('balanced', dumpSnap.atrPct, true) > getAtrPresetPreviewPct('balanced', dumpSnap.atrPct, false))
+
+    // 2. Two consecutive red candles summing >= 2.8x ATR trigger fallingKnife even if each bar is < 2.2x
+    const twoBarDump = [
+      ...calmCandles,
+      { timestamp: startTs + 15 * intervalMs, open: 100, high: 100.2, low: 96.8, close: 97 },
+      { timestamp: startTs + 16 * intervalMs, open: 97, high: 97.2, low: 93.8, close: 94 },
+    ]
+    assert.equal(detectFallingKnife(twoBarDump, 2).active, true)
+
+    // 3. Live forming crash candle triggers fallingKnife immediately without waiting for 15m close
+    const liveCrashForming = {
+      timestamp: startTs + 15 * intervalMs,
+      open: 100,
+      high: 100.1,
+      low: 94.2,
+      close: 94.5,
+    }
+    const formingSnap = computeAtrFromCandles(
+      [...calmCandles, calmCandles[14], liveCrashForming].map((c, idx) => ({ ...c, timestamp: startTs + idx * intervalMs })),
+      { symbol: 'SOLUSDT', now: startTs + 16 * intervalMs + 3 * 60_000 }
+    )
+    assert.ok(formingSnap)
+    assert.equal(formingSnap.fallingKnife, true)
+
+    // 4. Bullish pump candle is NOT a falling knife
+    const pump = [
+      ...calmCandles,
+      { timestamp: startTs + 15 * intervalMs, open: 100, high: 108, low: 99.8, close: 107.5 },
+    ]
+    assert.equal(detectFallingKnife(pump, 2).active, false)
+
+    // 5. Unarmed ATR trailing_buy widens trailPct ×1.15 when knife activates; armed trailing_buy stays monotonic until new low
+    const buyRule = {
+      ...baseRule,
+      id: 'SOL/USDT::buy_trailing::knife',
+      side: 'buy',
+      mode: 'trailing_buy',
+      targetPrice: 100,
+      entryPrice: 100,
+      qty: 0,
+      quoteAmount: 100,
+      profitPct: 0,
+      trailPct: 2.2,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 1.0,
+      atrPct: 1.0,
+      armed: false,
+      lowWater: 0,
+      trailStopPrice: 0,
+    }
+    const refreshedUnarmed = applyAtrRefreshToTriggerRule(
+      buyRule,
+      { atr: 1.0, atrPct: 1.0, fallingKnife: true, knifeDropAtr: 2.6 },
+      102,
+      10_000
+    )
+    assert.equal(refreshedUnarmed.rule.antiKnifeActive, true)
+    assert.equal(refreshedUnarmed.rule.trailPct, Number((2.2 * ATR_KNIFE_BOUNCE_MULT).toFixed(2)))
+
+    // Armed trailing_buy with stop=102.2 at lowWater=100: when knife triggers, stop NEVER loosens backward,
+    // and on a deeper low (95) it ratchets down WITH the widened ×1.15 bounce step!
+    const armedBuy = evaluateTriggerRule(buyRule, 100, 11_000).rule
+    const stopBeforeKnife = armedBuy.trailStopPrice
+    const armedKnife = applyAtrRefreshToTriggerRule(
+      armedBuy,
+      { atr: 1.0, atrPct: 1.0, fallingKnife: true, knifeDropAtr: 2.8 },
+      100.5,
+      12_000
+    )
+    assert.equal(armedKnife.rule.antiKnifeActive, true)
+    assert.equal(armedKnife.rule.trailStopPrice, stopBeforeKnife)
+    // Tiny 1-tick new low while anti-knife widens targetPct to 3.08%: stop stays monotonic at 102.2 AND displayed trailPct matches real distance (~2.21%), not theoretical 3.08%!
+    const tinyNewLow = evaluateTriggerRule(armedKnife.rule, 99.99, 12_500)
+    assert.equal(tinyNewLow.rule.trailStopPrice, stopBeforeKnife)
+    assert.ok(Math.abs(tinyNewLow.rule.trailPct - 2.21) < 0.02)
+    const deeperLow = evaluateTriggerRule(tinyNewLow.rule, 95, 13_000)
+    assert.equal(deeperLow.rule.lowWater, 95)
+    assert.ok(deeperLow.rule.trailStopPrice < stopBeforeKnife)
+    // Hard-breach flag is true ONLY on sharp hard-stop breakout, not on soft confirmation.
+    // While antiKnifeActive is true, soft bounce confirmation extends from 4s -> 10s against dead-cat wicks!
+    const hardStop = getHardStopPrice(deeperLow.rule)
+    const soft = evaluateTriggerRule(deeperLow.rule, deeperLow.rule.trailStopPrice + 0.01, 14_000)
+    assert.equal(soft.shouldExecute, false)
+    const notYetAt4s = evaluateTriggerRule(soft.rule, deeperLow.rule.trailStopPrice + 0.01, 14_000 + ATR_CONFIRM_DELAY_MS)
+    assert.equal(notYetAt4s.shouldExecute, false)
+    const softConfirm = evaluateTriggerRule(soft.rule, deeperLow.rule.trailStopPrice + 0.01, 14_000 + ATR_KNIFE_CONFIRM_DELAY_MS)
+    assert.equal(softConfirm.shouldExecute, true)
+    const sharp = evaluateTriggerRule(deeperLow.rule, hardStop + 0.01, 14_500)
+    assert.equal(sharp.shouldExecute, true)
+  })
+
+  test('extreme edge cases: unknown livePrice ATR refresh, backward clock jump, ultra-calm stablecoin ATR, and corrupt candles', () => {
+    // 1. ATR refresh on armed rule with unknown livePrice (0) MUST NOT blindly tighten stop (could cross hidden market price)
+    const armedSell = {
+      ...baseRule,
+      mode: 'trailing',
+      entryPrice: 100,
+      targetPrice: 105,
+      trailPct: 3.0,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 1.4,
+      atrPct: 1.4,
+      armed: true,
+      highWater: 110,
+      trailStopPrice: 106.7, // 110 * 0.97
+    }
+    const refreshNoLive = applyAtrRefreshToTriggerRule(armedSell, { atr: 0.3, atrPct: 0.3 }, 0, 50_000)
+    assert.equal(refreshNoLive.rule.trailStopPrice, 106.7)
+    assert.equal(refreshNoLive.rule.atrPct, 0.3)
+
+    const armedBuy = {
+      ...baseRule,
+      side: 'buy',
+      mode: 'trailing_buy',
+      entryPrice: 100,
+      targetPrice: 100,
+      trailPct: 3.0,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 1.4,
+      atrPct: 1.4,
+      armed: true,
+      lowWater: 95,
+      trailStopPrice: 97.85,
+    }
+    const refreshBuyNoLive = applyAtrRefreshToTriggerRule(armedBuy, { atr: 0.3, atrPct: 0.3, fallingKnife: true }, 0, 50_000)
+    assert.equal(refreshBuyNoLive.rule.trailStopPrice, 97.85)
+    assert.equal(refreshBuyNoLive.rule.antiKnifeActive, true)
+
+    // 2. Backward system clock jump while breachStartedAt is in the future re-anchors instead of freezing forever
+    const breachedWithFutureClock = {
+      ...armedSell,
+      breachStartedAt: 200_000, // ahead of current clock 100_000
+    }
+    const reanchored = evaluateTriggerRule(breachedWithFutureClock, 106.5, 100_000)
+    assert.equal(reanchored.shouldExecute, false)
+    assert.equal(reanchored.changed, true)
+    assert.equal(reanchored.rule.breachStartedAt, 100_000)
+    const confirmedAfterJump = evaluateTriggerRule(reanchored.rule, 106.5, 100_000 + ATR_CONFIRM_DELAY_MS)
+    assert.equal(confirmedAfterJump.shouldExecute, true)
+
+    // 3. Ultra-calm stablecoin candles (0.0001% range) never round atrPct down to 0
+    const intervalMs = 15 * 60_000
+    const baseTs = 1_700_000_000_000
+    const stableCandles = Array.from({ length: 16 }, (_, i) => ({
+      timestamp: baseTs + i * intervalMs,
+      open: 1.0,
+      high: 1.000001,
+      low: 0.999999,
+      close: 1.0,
+    }))
+    const stableSnap = computeAtrFromCandles(stableCandles, { symbol: 'USDCUSDT', now: baseTs + 20 * intervalMs })
+    assert.ok(stableSnap)
+    assert.ok(stableSnap.atrPct >= 0.001)
+    assert.equal(getAtrPresetPreviewPct('balanced', stableSnap.atrPct), 0.5) // cleanly clamps to balanced minPct, not 1.5% fallback
+
+    // 4. Corrupt candles (open: Infinity / 0 / NaN) never produce Infinity knifeDropAtr or crash
+    const corruptCandles = [
+      ...stableCandles,
+      { timestamp: baseTs + 16 * intervalMs, open: Number.POSITIVE_INFINITY, high: 1.1, low: 0.9, close: 0.95 },
+      { timestamp: baseTs + 17 * intervalMs, open: 0, high: 1.1, low: 0.9, close: 0.95 },
+    ]
+    const cleanSnap = computeAtrFromCandles(corruptCandles, { symbol: 'USDCUSDT', now: baseTs + 20 * intervalMs })
+    assert.ok(cleanSnap)
+    assert.equal(Number.isFinite(cleanSnap.knifeDropAtr), true)
+    assert.equal(cleanSnap.fallingKnife, false)
+    const directCorruptKnife = detectFallingKnife(
+      [{ timestamp: 1, open: Number.POSITIVE_INFINITY, high: 2, low: 1, close: 1 }],
+      0.5
+    )
+    assert.equal(directCorruptKnife.active, false)
+    assert.equal(directCorruptKnife.dropAtr, 0)
+
+    // 5. Micro-price (1e-7) & macro-price (200_000) scale invariance for hard stop + monotonic ATR evaluation
+    for (const scale of [1e-7, 200_000]) {
+      let rule = {
+        ...armedBuy,
+        targetPrice: scale,
+        entryPrice: scale,
+        armed: false,
+        lowWater: 0,
+        trailStopPrice: 0,
+        atrValue: scale * 0.015,
+        atrPct: 1.5,
+        antiKnifeActive: true,
+      }
+      rule = evaluateTriggerRule(rule, scale * 0.99, 10_000).rule
+      assert.equal(rule.armed, true)
+      const hard = getHardStopPrice(rule)
+      assert.ok(Number.isFinite(hard) && hard > rule.trailStopPrice)
+      // Soft breach waits full 10s because antiKnifeActive is true
+      const b0 = evaluateTriggerRule(rule, rule.trailStopPrice * 1.0001, 20_000)
+      assert.equal(b0.shouldExecute, false)
+      assert.equal(evaluateTriggerRule(b0.rule, rule.trailStopPrice * 1.0001, 24_000).shouldExecute, false)
+      assert.equal(evaluateTriggerRule(b0.rule, rule.trailStopPrice * 1.0001, 30_000).shouldExecute, true)
     }
   })
 })

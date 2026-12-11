@@ -90,7 +90,37 @@
 
     <!-- Trailing Buy Mode (24/7 Server Dip-Catcher) -->
     <template v-else>
-      <div class="quick-buy-trail-fields">
+      <div class="quick-trail-strategy-row">
+        <span class="quick-trail-strat-label">
+          <span>{{ trailStrategy === 'atr' && volatility?.atrPct ? `ATR 15m: ${trimFixed(volatility.atrPct, 2)}%` : 'Отскок от дна' }}</span>
+          <span
+            v-if="trailStrategy === 'atr' && volatility?.fallingKnife"
+            class="quick-knife-badge"
+            :title="`Обнаружен резкий слив (${trimFixed(volatility.knifeDropAtr ?? 0, 1)}×ATR) — буфер ×1.15 и подтверждение отскока 10с против ложного дна`">
+            Анти-нож 10с
+          </span>
+        </span>
+        <div class="buy-mode-toggle" role="group" aria-label="Стратегия трейл-покупки">
+          <button
+            type="button"
+            class="buy-mode-btn"
+            :class="{ 'is-active is-trail': trailStrategy === 'atr' }"
+            title="Адаптивный ATR(14) 15m + сужение на проливе + анти-шпилька 4с / анти-нож 10с"
+            @click="trailStrategy = 'atr'">
+            Авто ATR
+          </button>
+          <button
+            type="button"
+            class="buy-mode-btn"
+            :class="{ 'is-active is-trail': trailStrategy === 'fixed' }"
+            title="Фиксированный процент отскока"
+            @click="trailStrategy = 'fixed'">
+            Фикс %
+          </button>
+        </div>
+      </div>
+
+      <div :class="trailStrategy === 'atr' ? 'quick-buy-fields' : 'quick-buy-trail-fields'">
         <label class="quick-field">
           <span class="field-mode-row">
             <span>Активация</span>
@@ -106,7 +136,7 @@
           <input v-model="priceText" type="number" step="any" min="0" placeholder="Цена">
         </label>
 
-        <label class="quick-field">
+        <label v-if="trailStrategy === 'fixed'" class="quick-field">
           <span>Отскок +%</span>
           <input v-model.number="trailBouncePct" type="number" step="0.5" min="0.2" max="30">
         </label>
@@ -127,7 +157,20 @@
         </label>
       </div>
 
-      <div class="quick-trail-presets">
+      <div v-if="trailStrategy === 'atr'" class="quick-atr-presets">
+        <button
+          v-for="preset in ATR_PRESET_LIST"
+          :key="preset.id"
+          type="button"
+          class="quick-atr-btn"
+          :class="{ 'is-trail-active': atrPreset === preset.id }"
+          @click="atrPreset = preset.id">
+          <span>{{ preset.label }}</span>
+          <strong>+{{ trimFixed(getAtrPresetPct(preset.id), 1) }}%</strong>
+        </button>
+      </div>
+
+      <div v-else class="quick-trail-presets">
         <button
           v-for="preset in [0.5, 1, 1.5, 2, 3]"
           :key="preset"
@@ -185,7 +228,13 @@
           <span v-if="inputMode === 'coin'"><strong>{{ formatQty(computedQty) }} {{ baseCoin }}</strong></span>
           <span v-else>≈ <strong>{{ formatQty(computedQty) }} {{ baseCoin }}</strong></span>
           <span class="sep">·</span>
-          <span>{{ inputMode === 'coin' ? `≈ $${trimFixed(computedTotalUsdt, 2)}` : `24/7 +${trimFixed(trailBouncePct, 1)}%` }}</span>
+          <span>
+            {{
+              inputMode === 'coin'
+                ? `≈ $${trimFixed(computedTotalUsdt, 2)}`
+                : `${trailStrategy === 'atr' ? 'ATR' : '24/7'} +${trimFixed(effectiveTrailBouncePct, 1)}%`
+            }}
+          </span>
         </template>
       </div>
 
@@ -204,7 +253,13 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import type { InstrumentRules } from '~/types'
+import type { InstrumentRules, SpotVolatilitySnapshot } from '~/types'
+import {
+  ATR_PRESET_LIST,
+  getAtrPresetPreviewPct,
+  type AtrTrailPreset,
+  type TrailStrategy,
+} from '~/utils/autoTriggerMath'
 import {
   floorQtyToStep,
   formatAdaptivePrice,
@@ -224,6 +279,7 @@ const props = defineProps<{
   baseCoin: string
   quoteCoin: string
   instrumentRules?: InstrumentRules
+  volatility?: SpotVolatilitySnapshot | null
   busy?: boolean
 }>()
 
@@ -231,7 +287,14 @@ const emit = defineEmits<{
   close: []
   submit: [payload: { price: number; qty: number }]
   'submit-grid': [levels: GridBuyLevel[]]
-  'submit-trailing-buy': [payload: { activationPrice: number; trailPct: number; quoteAmount?: number; qty?: number }]
+  'submit-trailing-buy': [payload: {
+    activationPrice: number
+    trailPct: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+    quoteAmount?: number
+    qty?: number
+  }]
   'preview-levels': [levels: GridBuyLevel[]]
   'preview-be': [nextBePrice: number]
 }>()
@@ -243,6 +306,18 @@ const amountText = ref('25')
 const gridStepPct = ref(2)
 const gridLevelsCount = ref(3)
 const trailBouncePct = ref(1.5)
+const trailStrategy = ref<TrailStrategy>('atr')
+const atrPreset = ref<AtrTrailPreset>('wide')
+
+const getAtrPresetPct = (preset: AtrTrailPreset) => {
+  return getAtrPresetPreviewPct(preset, props.volatility?.atrPct, Boolean(props.volatility?.fallingKnife))
+}
+
+const effectiveTrailBouncePct = computed(() => {
+  return trailStrategy.value === 'atr'
+    ? getAtrPresetPct(atrPreset.value)
+    : Number(trailBouncePct.value)
+})
 
 const qtyDecimals = computed(() => getStepDecimals(props.instrumentRules?.qtyStep, 4))
 
@@ -283,7 +358,7 @@ const trailingEstimatedBuyPrice = computed(() => {
   const anchor = props.currentPrice > 0
     ? Math.min(computedPrice.value, props.currentPrice)
     : computedPrice.value
-  const bounce = Number(trailBouncePct.value)
+  const bounce = effectiveTrailBouncePct.value
   const validBounce = Number.isFinite(bounce) && bounce > 0 ? bounce : 0
   return anchor * (1 + validBounce / 100)
 })
@@ -312,12 +387,16 @@ const computedTotalUsdt = computed(() => {
 
 const trailingBuyHint = computed(() => {
   if (orderMode.value !== 'trailing_buy' || computedPrice.value <= 0) return ''
-  const bounce = Number(trailBouncePct.value)
+  const bounce = effectiveTrailBouncePct.value
   if (!Number.isFinite(bounce) || bounce <= 0) return ''
+  const knifePart = trailStrategy.value === 'atr' && props.volatility?.fallingKnife ? ' · анти-нож 10с' : ' · анти-шпилька 4с'
+  const atrNote = trailStrategy.value === 'atr'
+    ? ` · сужение на проливе${knifePart}`
+    : ''
   if (props.currentPrice > 0 && computedPrice.value >= props.currentPrice) {
-    return `Активируется сразу · купит по рынку на отскоке +${trimFixed(bounce, 1)}% от минимума`
+    return `Активируется сразу · купит на отскоке +${trimFixed(bounce, 1)}% от дна${atrNote}`
   }
-  return `Ждёт падения ≤ ${formatPrice(computedPrice.value)}, затем купит на отскоке +${trimFixed(bounce, 1)}% от дна`
+  return `Ждёт ≤ ${formatPrice(computedPrice.value)}, купит на отскоке +${trimFixed(bounce, 1)}% от дна${atrNote}`
 })
 
 const snapActivationToMarket = () => {
@@ -348,7 +427,7 @@ const gridRangeLabel = computed(() => {
 })
 
 const blockingValidationWarning = computed(() => {
-  if (orderMode.value === 'trailing_buy') {
+  if (orderMode.value === 'trailing_buy' && trailStrategy.value === 'fixed') {
     const bounce = Number(trailBouncePct.value)
     if (!Number.isFinite(bounce) || bounce < 0.2 || bounce > 30) {
       return 'Отскок должен быть от 0.2% до 30%'
@@ -408,7 +487,7 @@ const canSubmit = computed(() => {
   if (blockingValidationWarning.value) return false
   if (orderMode.value === 'grid') return gridLevels.value.length >= 2
   if (orderMode.value === 'trailing_buy') {
-    const bounce = Number(trailBouncePct.value)
+    const bounce = effectiveTrailBouncePct.value
     return computedPrice.value > 0 && computedUsdtBudget.value > 0 && Number.isFinite(bounce) && bounce >= 0.2 && bounce <= 30
   }
   return computedPrice.value > 0 && computedQty.value > 0
@@ -499,17 +578,23 @@ const submitBuy = () => {
     return
   }
   if (orderMode.value === 'trailing_buy') {
-    const trailPct = Math.max(0.2, Math.min(30, Number(trailBouncePct.value) || 1.5))
+    const trailPct = Math.max(0.2, Math.min(30, effectiveTrailBouncePct.value || 1.5))
+    const strategyFields = {
+      trailStrategy: trailStrategy.value,
+      atrPreset: trailStrategy.value === 'atr' ? atrPreset.value : undefined,
+    }
     if (inputMode.value === 'coin') {
       emit('submit-trailing-buy', {
         activationPrice: computedPrice.value,
         trailPct,
+        ...strategyFields,
         qty: floorQtyToStep(computedQty.value, qtyStep) || computedQty.value,
       })
     } else {
       emit('submit-trailing-buy', {
         activationPrice: computedPrice.value,
         trailPct,
+        ...strategyFields,
         quoteAmount: computedUsdtBudget.value,
       })
     }
@@ -773,13 +858,93 @@ const submitBuy = () => {
 
 .quick-buy-trail-fields {
   display: grid;
-  grid-template-columns: 1.15fr 0.72fr 1.15fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.72fr) minmax(0, 1.15fr);
   align-items: end;
   gap: 5px;
 }
 
 .quick-buy-trail-fields .quick-field > span {
   white-space: nowrap;
+}
+
+.quick-trail-strategy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.quick-trail-strat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 9px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #5eead4;
+}
+
+.quick-knife-badge {
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  font-size: 8px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.quick-atr-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.quick-atr-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text-dim);
+  font-size: 8.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  cursor: pointer;
+}
+
+.quick-atr-btn strong {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.quick-atr-btn:hover {
+  border-color: rgba(20, 184, 166, 0.5);
+  color: var(--color-text-primary);
+}
+
+.quick-atr-btn:focus-visible,
+.buy-mode-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.quick-atr-btn.is-trail-active {
+  border-color: rgba(20, 184, 166, 0.65);
+  background: rgba(20, 184, 166, 0.18);
+  color: #99f6e4;
+}
+
+.quick-atr-btn.is-trail-active strong {
+  color: #ccfbf1;
 }
 
 .quick-trail-presets {

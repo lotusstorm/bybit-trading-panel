@@ -220,9 +220,9 @@
                 :class="{ 'is-armed': rule.armed, 'is-editing': editingTrailRuleId === rule.id }"
                 :disabled="busy || updatingTrail"
                 :aria-expanded="editingTrailRuleId === rule.id"
-                title="Изменить % отката трейлинга"
+                title="Изменить режим или % отката трейлинга"
                 @click.stop="toggleEditTrailRule(rule.id)">
-                −{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%
+                {{ rule.trailStrategy === 'atr' ? 'ATR ' : '' }}−{{ trimFixed(rule.trailPct ?? 1.5, rule.trailStrategy === 'atr' ? 1 : 2) }}%
               </button>
               <button
                 type="button"
@@ -242,12 +242,16 @@
                 qty: rule.qty,
                 targetPrice: rule.targetPrice,
                 trailPct: rule.trailPct,
+                trailStrategy: rule.trailStrategy,
+                atrPreset: rule.atrPreset,
+                atrPct: rule.atrPct,
                 armed: rule.armed,
                 highWater: rule.highWater,
                 trailStopPrice: rule.trailStopPrice,
               }]"
               :current-price="currentPrice"
               :instrument-rules="instrumentRules"
+              :volatility="volatility"
               :busy="updatingTrail"
               @save="submitEditTrailRule(rule.id, $event)"
               @cancel="editingTrailRuleId = null" />
@@ -367,34 +371,73 @@
             </div>
           </div>
 
-          <!-- Trail pullback % when Trailing mode selected -->
-          <div v-if="autoMode === 'trailing'" class="profit-row">
-            <div class="profit-input-wrap" title="Допустимый откат от максимума после активации">
-              <span class="profit-prefix">−</span>
-              <input
-                v-model.number="trailPct"
-                type="number"
-                min="0.2"
-                max="30"
-                step="0.5"
-                class="profit-input"
-                aria-label="Процент отката трейлинга"
-                @wheel.prevent>
-              <span class="profit-suffix">%</span>
+          <!-- Trail pullback strategy (Adaptive ATR 15m or Fixed %) when Trailing mode selected -->
+          <template v-if="autoMode === 'trailing'">
+            <div class="drawer-row-between trail-strategy-row">
+              <span class="drawer-sublabel">
+                Откат{{ trailStrategy === 'atr' && volatility?.atrPct ? ` · ATR 15m ${trimFixed(volatility.atrPct, 2)}%` : '' }}
+              </span>
+              <div class="mode-toggle" role="group" aria-label="Стратегия отката трейлинга">
+                <button
+                  type="button"
+                  class="mode-btn"
+                  :class="{ 'is-active is-atr-mode': trailStrategy === 'atr' }"
+                  title="Адаптивный ATR(14) 15m + сужение в профите + анти-шпилька 4с"
+                  @click="trailStrategy = 'atr'">
+                  Авто ATR
+                </button>
+                <button
+                  type="button"
+                  class="mode-btn"
+                  :class="{ 'is-active': trailStrategy === 'fixed' }"
+                  title="Фиксированный процент отката"
+                  @click="trailStrategy = 'fixed'">
+                  Фикс %
+                </button>
+              </div>
             </div>
 
-            <div class="profit-chips">
+            <div v-if="trailStrategy === 'atr'" class="atr-preset-grid">
               <button
-                v-for="preset in [1, 1.5, 2, 3]"
-                :key="preset"
+                v-for="preset in ATR_PRESET_LIST"
+                :key="preset.id"
                 type="button"
-                class="quick-chip"
-                :class="{ 'is-active': Number(trailPct) === preset }"
-                @click="trailPct = preset">
-                −{{ preset }}%
+                class="atr-preset-btn"
+                :class="{ 'is-active': atrPreset === preset.id }"
+                @click="atrPreset = preset.id">
+                <span>{{ preset.label }}</span>
+                <strong>−{{ trimFixed(getAtrPresetPct(preset.id), 1) }}%</strong>
               </button>
             </div>
-          </div>
+
+            <div v-else class="profit-row">
+              <div class="profit-input-wrap" title="Допустимый откат от максимума после активации">
+                <span class="profit-prefix">−</span>
+                <input
+                  v-model.number="trailPct"
+                  type="number"
+                  min="0.2"
+                  max="30"
+                  step="0.5"
+                  class="profit-input"
+                  aria-label="Процент отката трейлинга"
+                  @wheel.prevent>
+                <span class="profit-suffix">%</span>
+              </div>
+
+              <div class="profit-chips">
+                <button
+                  v-for="preset in [1, 1.5, 2, 3]"
+                  :key="preset"
+                  type="button"
+                  class="quick-chip"
+                  :class="{ 'is-active': Number(trailPct) === preset }"
+                  @click="trailPct = preset">
+                  −{{ preset }}%
+                </button>
+              </div>
+            </div>
+          </template>
 
           <!-- Live armed trailing readouts if any trailing leg is active -->
           <div
@@ -429,7 +472,7 @@
               </template>
               <template v-else-if="autoMode === 'trailing'">
                 <LucideTrendingUp class="w-3.5 h-3.5" />
-                <span>+ Трейлинг {{ formatQty(autoSellQty) }} @ {{ formatPrice(targetSellPrice) }} (−{{ trailPct }}%)</span>
+                <span>+ Трейлинг {{ formatQty(autoSellQty) }} @ {{ formatPrice(targetSellPrice) }} ({{ trailStrategy === 'atr' ? 'ATR ' : '' }}−{{ trimFixed(effectiveTrailingPct, 1) }}%)</span>
               </template>
               <template v-else>
                 <LucideBellRing class="w-3.5 h-3.5" />
@@ -445,8 +488,12 @@
                 : isAutoTargetAlreadyReached
                   ? 'Цель ниже текущей цены — подними % выше текущего профита.'
                   : isTrailingInstantArm
-                    ? 'Цель уже достигнута — трейлинг сразу активируется от текущей цены.'
-                    : 'Работает на локальном сервере по всем парам, даже при закрытой панели.'
+                    ? (trailStrategy === 'atr'
+                      ? 'Цель уже достигнута — ATR-трейлинг сразу активируется от текущей цены.'
+                      : 'Цель уже достигнута — трейлинг сразу активируется от текущей цены.')
+                    : autoMode === 'trailing' && trailStrategy === 'atr'
+                      ? 'ATR(14) 15m · сужение в профите · анти-шпилька 4с · работает 24/7.'
+                      : 'Работает на локальном сервере по всем парам, даже при закрытой панели.'
             }}
           </p>
         </template>
@@ -533,8 +580,17 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import TrailPctInlineEditor from '~/components/Cup/TrailPctInlineEditor.vue'
-import type { InstrumentRules, OrderData } from '~/types'
+import TrailPctInlineEditor, { type TrailPctEditSavePayload } from '~/components/Cup/TrailPctInlineEditor.vue'
+import type { InstrumentRules, OrderData, SpotVolatilitySnapshot } from '~/types'
+import {
+  ATR_PRESET_LIST,
+  ATR_TRAIL_PRESETS,
+  calculateTargetPrice,
+  getAtrPresetPreviewPct,
+  resolveAtrPreset,
+  type AtrTrailPreset,
+  type TrailStrategy,
+} from '~/utils/autoTriggerMath'
 import {
   floorQtyToStep,
   formatAdaptivePrice,
@@ -545,7 +601,6 @@ import {
   trimFixed,
 } from '~/utils/numberFormat'
 import {
-  calculateAutoSellTargetPrice,
   planEmergencySellCancellations,
   type AutoSellMode,
   type BlockOrderCoverage,
@@ -560,6 +615,7 @@ const props = defineProps<{
   availableBaseBalance?: number | null
   coverage?: BlockOrderCoverage
   instrumentRules?: InstrumentRules
+  volatility?: SpotVolatilitySnapshot | null
   expanded: boolean
   expandUpward: boolean
   drawerMaxHeight?: number
@@ -586,10 +642,18 @@ const emit = defineEmits<{
     mode: AutoSellMode
     profitPct: number
     trailPct?: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
     qty: number
     targetPrice: number
   }]
-  'update-auto-rule-trail': [payload: { ruleIds: string[]; trailPct: number; onSuccess?: () => void }]
+  'update-auto-rule-trail': [payload: {
+    ruleIds: string[]
+    trailPct: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+    onSuccess?: () => void
+  }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
 }>()
@@ -603,7 +667,17 @@ const marketSellQtyText = ref('')
 const autoMode = ref<AutoSellMode>('limit')
 const profitPct = ref(3)
 const trailPct = ref(1.5)
+const trailStrategy = ref<TrailStrategy>('atr')
+const atrPreset = ref<AtrTrailPreset>('balanced')
 const editingTrailRuleId = ref<string | null>(null)
+
+const getAtrPresetPct = (preset: AtrTrailPreset) => getAtrPresetPreviewPct(preset, props.volatility?.atrPct)
+
+const effectiveTrailingPct = computed(() => {
+  return trailStrategy.value === 'atr'
+    ? getAtrPresetPct(atrPreset.value)
+    : Number(trailPct.value)
+})
 
 const toggleEditTrailRule = (ruleId: string) => {
   if (busy.value || props.updatingTrail) return
@@ -612,18 +686,24 @@ const toggleEditTrailRule = (ruleId: string) => {
 
 const getServerRuleTooltip = (rule: LadderAutoSellRule) => {
   if (rule.mode === 'trailing') {
+    const atrNote = rule.trailStrategy === 'atr'
+      ? ` · ATR (${ATR_TRAIL_PRESETS[resolveAtrPreset(rule.atrPreset)].label}, 15m${rule.atrPct ? ` ${trimFixed(rule.atrPct, 2)}%` : ''}) · анти-шпилька 4с`
+      : ''
+    const breachNote = rule.breachStartedAt && rule.breachStartedAt > 0 ? ' · подтверждение пробоя...' : ''
     if (rule.armed) {
-      return `Трейлинг активен · ${formatQty(rule.qty)} ${props.baseCoin} · стоп ${formatPrice(rule.trailStopPrice ?? 0)} · хай ${formatPrice(rule.highWater ?? 0)} (−${trimFixed(rule.trailPct ?? 1.5, 2)}%)`
+      return `Трейлинг активен · ${formatQty(rule.qty)} ${props.baseCoin} · стоп ${formatPrice(rule.trailStopPrice ?? 0)} · хай ${formatPrice(rule.highWater ?? 0)} (−${trimFixed(rule.trailPct ?? 1.5, 2)}%)${atrNote}${breachNote}`
     }
-    return `Трейлинг · ${formatQty(rule.qty)} ${props.baseCoin} @ ${formatPrice(rule.targetPrice)} (+${trimFixed(rule.profitPct, 1)}%, откат −${trimFixed(rule.trailPct ?? 1.5, 2)}%)`
+    return `Трейлинг · ${formatQty(rule.qty)} ${props.baseCoin} @ ${formatPrice(rule.targetPrice)} (+${trimFixed(rule.profitPct, 1)}%, откат −${trimFixed(rule.trailPct ?? 1.5, 2)}%)${atrNote}`
   }
   return `Автопродажа · ${formatQty(rule.qty)} ${props.baseCoin} @ ${formatPrice(rule.targetPrice)} (+${trimFixed(rule.profitPct, 1)}%)`
 }
 
-const submitEditTrailRule = (ruleId: string, nextTrailPct: number) => {
+const submitEditTrailRule = (ruleId: string, payload: TrailPctEditSavePayload) => {
   emit('update-auto-rule-trail', {
     ruleIds: [ruleId],
-    trailPct: nextTrailPct,
+    trailPct: payload.trailPct,
+    trailStrategy: payload.trailStrategy,
+    atrPreset: payload.atrPreset,
     onSuccess: () => {
       if (editingTrailRuleId.value === ruleId) {
         editingTrailRuleId.value = null
@@ -755,103 +835,75 @@ const syncInputDomValue = (event: Event, nextText: string) => {
   }
 }
 
-const onAutoSliderInput = () => {
-  applyAutoSellPercent(autoSellPct.value)
-}
-
-const onAutoQtyInput = (event: Event) => {
-  const cap = maxAutoQty.value
-  if (!hasSellableAutoQty.value || cap <= 1e-8) {
-    autoSellQty.value = 0
-    autoSellPct.value = 0
-    autoSellQtyText.value = '0'
+const handleClampedQtyInput = (
+  event: Event,
+  cap: number,
+  enabled: boolean,
+  qtyRef: { value: number },
+  pctRef: { value: number },
+  textRef: { value: string }
+) => {
+  if (!enabled || cap <= 1e-8) {
+    qtyRef.value = 0
+    pctRef.value = 0
+    textRef.value = '0'
     syncInputDomValue(event, '0')
     return
   }
-  const raw = String(autoSellQtyText.value ?? '').trim().replace(',', '.')
+  const raw = String(textRef.value ?? '').trim().replace(',', '.')
   if (raw === '') {
-    autoSellQty.value = 0
-    autoSellPct.value = 0
+    qtyRef.value = 0
+    pctRef.value = 0
     return
   }
   const parsed = Number(raw)
   if (!Number.isFinite(parsed) || parsed < 0) {
-    autoSellQty.value = 0
-    autoSellPct.value = 0
-    autoSellQtyText.value = '0'
+    qtyRef.value = 0
+    pctRef.value = 0
+    textRef.value = '0'
     syncInputDomValue(event, '0')
     return
   }
   const effectiveCap = stepDownToCap(cap, cap)
   if (parsed > effectiveCap + 1e-12) {
     const nextText = formatInputQty(effectiveCap)
-    autoSellQty.value = effectiveCap
-    autoSellPct.value = 100
-    autoSellQtyText.value = nextText
+    qtyRef.value = effectiveCap
+    pctRef.value = 100
+    textRef.value = nextText
     syncInputDomValue(event, nextText)
     return
   }
   const clamped = Math.min(effectiveCap, parsed)
-  autoSellQty.value = clamped
-  autoSellPct.value = effectiveCap > 1e-8 ? Math.min(100, Math.max(0, (clamped / effectiveCap) * 100)) : 0
+  qtyRef.value = clamped
+  pctRef.value = effectiveCap > 1e-8 ? Math.min(100, Math.max(0, (clamped / effectiveCap) * 100)) : 0
 }
 
-const normalizeAutoQtyInput = () => {
-  const cap = maxAutoQty.value
-  if (!hasSellableAutoQty.value || cap <= 1e-8) {
-    autoSellQty.value = 0
-    autoSellPct.value = 0
-    autoSellQtyText.value = '0'
+const normalizeClampedQty = (
+  cap: number,
+  enabled: boolean,
+  qtyRef: { value: number },
+  pctRef: { value: number },
+  textRef: { value: string }
+) => {
+  if (!enabled || cap <= 1e-8) {
+    qtyRef.value = 0
+    pctRef.value = 0
+    textRef.value = '0'
     return
   }
   const effectiveCap = stepDownToCap(cap, cap)
-  const clamped = stepDownToCap(autoSellQty.value, effectiveCap)
-  autoSellQty.value = clamped
-  autoSellPct.value = effectiveCap > 1e-8 ? Math.min(100, Math.max(0, (clamped / effectiveCap) * 100)) : 0
-  autoSellQtyText.value = formatInputQty(clamped)
+  const clamped = stepDownToCap(qtyRef.value, effectiveCap)
+  qtyRef.value = clamped
+  pctRef.value = effectiveCap > 1e-8 ? Math.min(100, Math.max(0, (clamped / effectiveCap) * 100)) : 0
+  textRef.value = formatInputQty(clamped)
 }
 
-const onMarketSliderInput = () => {
-  applyMarketSellPercent(marketSellPct.value)
-}
-
-const onMarketQtyInput = (event: Event) => {
-  const cap = props.block.qty
-  const raw = String(marketSellQtyText.value ?? '').trim().replace(',', '.')
-  if (raw === '') {
-    marketSellQty.value = 0
-    marketSellPct.value = 0
-    return
-  }
-  const parsed = Number(raw)
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    marketSellQty.value = 0
-    marketSellPct.value = 0
-    marketSellQtyText.value = '0'
-    syncInputDomValue(event, '0')
-    return
-  }
-  const effectiveCap = stepDownToCap(cap, cap)
-  if (parsed > effectiveCap + 1e-12) {
-    const nextText = formatInputQty(effectiveCap)
-    marketSellQty.value = effectiveCap
-    marketSellPct.value = 100
-    marketSellQtyText.value = nextText
-    syncInputDomValue(event, nextText)
-    return
-  }
-  const clamped = Math.min(effectiveCap, parsed)
-  marketSellQty.value = clamped
-  marketSellPct.value = effectiveCap > 1e-8 ? Math.min(100, Math.max(0, (clamped / effectiveCap) * 100)) : 0
-}
-
-const normalizeMarketQtyInput = () => {
-  const effectiveCap = stepDownToCap(props.block.qty, props.block.qty)
-  const clamped = stepDownToCap(marketSellQty.value, effectiveCap)
-  marketSellQty.value = clamped
-  marketSellPct.value = effectiveCap > 1e-8 ? Math.min(100, Math.max(0, (clamped / effectiveCap) * 100)) : 0
-  marketSellQtyText.value = formatInputQty(clamped)
-}
+const onAutoSliderInput = () => applyAutoSellPercent(autoSellPct.value)
+const onAutoQtyInput = (event: Event) => handleClampedQtyInput(event, maxAutoQty.value, hasSellableAutoQty.value, autoSellQty, autoSellPct, autoSellQtyText)
+const normalizeAutoQtyInput = () => normalizeClampedQty(maxAutoQty.value, hasSellableAutoQty.value, autoSellQty, autoSellPct, autoSellQtyText)
+const onMarketSliderInput = () => applyMarketSellPercent(marketSellPct.value)
+const onMarketQtyInput = (event: Event) => handleClampedQtyInput(event, props.block.qty, true, marketSellQty, marketSellPct, marketSellQtyText)
+const normalizeMarketQtyInput = () => normalizeClampedQty(props.block.qty, true, marketSellQty, marketSellPct, marketSellQtyText)
 
 watch(
   [() => props.block.qty, () => props.instrumentRules?.qtyStep],
@@ -905,7 +957,7 @@ const estimatedMarketUsdt = computed(() => {
   return marketSellQty.value * price
 })
 
-const targetSellPrice = computed(() => calculateAutoSellTargetPrice(props.block.entryPrice, Number(profitPct.value) || 0))
+const targetSellPrice = computed(() => calculateTargetPrice(props.block.entryPrice, Number(profitPct.value) || 0))
 
 const isProfitPctValid = computed(() => {
   const pct = Number(profitPct.value)
@@ -914,6 +966,7 @@ const isProfitPctValid = computed(() => {
 
 const isTrailPctInvalid = computed(() => {
   if (autoMode.value !== 'trailing') return false
+  if (trailStrategy.value === 'atr') return false
   const trail = Number(trailPct.value)
   return !Number.isFinite(trail) || trail < 0.2 || trail > 30
 })
@@ -1018,7 +1071,7 @@ const autoSellBlocking = computed(() => {
     return `Превышает свободный остаток блока (${formatQty(maxAutoQty.value)} ${props.baseCoin})`
   }
   const effectivePrice = autoMode.value === 'trailing'
-    ? targetSellPrice.value * (1 - Math.max(0.2, Math.min(30, Number(trailPct.value) || 1.5)) / 100)
+    ? targetSellPrice.value * (1 - Math.max(0.2, Math.min(30, effectiveTrailingPct.value || 1.5)) / 100)
     : targetSellPrice.value
   return validateSellAmount(autoSellQty.value, effectivePrice)
 })
@@ -1112,7 +1165,9 @@ const handleAutoSellApply = () => {
     block: props.block,
     mode: autoMode.value,
     profitPct: pct,
-    trailPct: autoMode.value === 'trailing' ? Number(trailPct.value) : undefined,
+    trailPct: autoMode.value === 'trailing' ? effectiveTrailingPct.value : undefined,
+    trailStrategy: autoMode.value === 'trailing' ? trailStrategy.value : undefined,
+    atrPreset: autoMode.value === 'trailing' && trailStrategy.value === 'atr' ? atrPreset.value : undefined,
     qty: autoSellQty.value,
     targetPrice: targetSellPrice.value,
   })
@@ -1791,6 +1846,67 @@ const handleAutoSellApply = () => {
 .mode-btn.is-active {
   background: rgba(255, 255, 255, 0.14);
   color: var(--color-text-primary);
+}
+
+.mode-btn.is-active.is-atr-mode {
+  background: rgba(168, 85, 247, 0.3);
+  color: #f3e8ff;
+}
+
+.trail-strategy-row {
+  margin-top: 1px;
+}
+
+.atr-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.atr-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--color-text-dim);
+  font-size: 8.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.atr-preset-btn strong {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.atr-preset-btn:hover {
+  border-color: rgba(168, 85, 247, 0.5);
+  color: var(--color-text-primary);
+}
+
+.atr-preset-btn:focus-visible,
+.mode-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.atr-preset-btn.is-active {
+  border-color: rgba(168, 85, 247, 0.65);
+  background: rgba(168, 85, 247, 0.2);
+  color: #e9d5ff;
+}
+
+.atr-preset-btn.is-active strong {
+  color: #f3e8ff;
 }
 
 .profit-row {

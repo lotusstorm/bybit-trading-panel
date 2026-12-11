@@ -1,5 +1,5 @@
 import { useServerExchange } from '~/server/exchanges'
-import { getErrorMessage, getErrorStatusCode } from '~/server/utils/error'
+import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { checkAuth } from '~/server/utils/jwt'
 import { readValidatedCoinQuery } from '~/server/utils/orderValidation'
 
@@ -15,7 +15,7 @@ export default defineEventHandler(async (event) => {
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),
-      statusMessage: getErrorMessage(error, 'Failed to fetch balance'),
+      statusMessage: getStatusMessage(error, 'Failed to fetch balance'),
     })
   }
 })

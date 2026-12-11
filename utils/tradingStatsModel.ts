@@ -12,22 +12,22 @@ import {
   type TradeMatchingResult,
 } from '~/utils/tradeMatchingEngine'
 
-export type ClosedDealStat = MatchedClosedDeal
+type ClosedDealStat = MatchedClosedDeal
 
-export interface DailyPnlBar {
+interface DailyPnlBar {
   dateKey: string
   label: string
   pnlUsd: number
   count: number
 }
 
-export interface EquityPoint {
+interface EquityPoint {
   timestamp: number
   cumulativePnl: number
   deltaPnl: number
 }
 
-export interface WalletReconciliation {
+interface WalletReconciliation {
   status: 'synced' | 'extra_wallet' | 'missing_wallet' | 'unknown'
   walletQty: number | null
   historyOpenQty: number

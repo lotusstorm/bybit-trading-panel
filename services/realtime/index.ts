@@ -11,7 +11,7 @@ import type {
   StreamConnectionStatus,
 } from '~/types'
 
-export type RealtimeStreamFactory = (options: {
+type RealtimeStreamFactory = (options: {
   exchangeId: ExchangeId
   exchangeName: string
   testnet: boolean
@@ -58,7 +58,6 @@ const createRestPollingStream = (exchangeId: ExchangeId, exchangeName: string): 
       if (hit && Number.isFinite(hit.price) && hit.price > 0) {
         market.updateTicker({
           price: hit.price,
-          priceUsd: hit.price,
           change24h: hit.change24h,
         }, pair)
       }
@@ -95,7 +94,7 @@ const createActiveRealtimeStream = (): IExchangeRealtimeStream => {
   const config = useRuntimeConfig()
   const exchangeId = (config.public.exchange || 'bybit').trim().toLowerCase()
   const exchangeName = resolveExchangeDisplayName(exchangeId, config.public.exchangeName)
-  const testnet = Boolean(config.public.exchangeTestnet || config.public.bybitTestnet)
+  const testnet = Boolean(config.public.exchangeTestnet)
 
   const factory = streamFactories.get(exchangeId)
   if (!factory) {

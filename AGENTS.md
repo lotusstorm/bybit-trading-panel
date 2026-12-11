@@ -23,12 +23,12 @@ Operational handbook for AI coding agents working in this repository. Keep chang
 | **Pair controls** | `components/PairSelector/`, `components/TabsPinned/` | Searchable pair picker (with legacy ticker aliases) & pinned pair tabs |
 | **Client adapters (DIP)** | `services/` | `services/api/` (`HttpTradingProvider` -> `/api/exchange/*`, `useTradingProvider()`), `services/realtime/` (`useExchangeStream()` registry + `BybitRealtimeStream.ts`) |
 | **Client composables** | `composables/` | `useServerTriggers.ts` (5s trigger polling & CRUD), `usePairSwipe.ts` (horizontal trackpad/touch pair switch), `useTradeAlerts.ts` (Web Audio + `chrome.notifications`), `useApiFetch.ts` |
-| **Stores (Pinia)** | `stores/` | `auth.ts`, `market.ts` (pairs, rules, live ticker, legacy alias migration), `orders.ts`, `priceLadder.ts` (merges, sell attributions, limit rule metadata) |
+| **Stores (Pinia)** | `stores/` | `auth.ts`, `market.ts` (pairs, rules, live ticker, legacy alias migration), `orders.ts`, `priceLadder.ts` (merges, sell attributions) |
 | **Pure domain logic** | `utils/`, `types/exchange.ts` | Exchange-agnostic ports (`ITradingProvider`, `IExchangeRealtimeStream`, `OrderStreamUpdate`) & DOM-free trading math (`tradeMatchingEngine.ts`, `priceLadderModel.ts`, `tradingStatsModel.ts`, `autoTriggerMath.ts`, `numberFormat.ts`, `tradeHistoryCache.ts`, `walletBalance.ts`, `constants.ts`, `httpErrors.ts`). **All new trading math belongs here with unit tests.** |
 | **Server exchanges (DIP)** | `server/exchanges/` | `types.ts` (`IServerExchange`, `IExchangeTickerStream`), `index.ts` (adapter registry + `useServerExchange()`), `bybit/` (isolated Bybit V5 REST/WS/executions adapter) |
-| **Server API & 24/7 bot** | `server/` | `server/api/auth/*`, `server/api/exchange/*`, `server/api/triggers/*`, `server/plugins/auto-trigger-watcher.ts` (exchange-agnostic 24/7 stream + REST fallback), `server/middleware/cors.ts`, `server/utils/*` (`instrumentRules.ts`, `tradeHistoryStore.ts`, `autoTriggerStore.ts`) |
+| **Server API & 24/7 bot** | `server/` | `server/api/auth/*`, `server/api/exchange/*`, `server/api/triggers/*`, `server/plugins/auto-trigger-watcher.ts` (exchange-agnostic 24/7 stream + REST fallback + ATR refresh), `server/middleware/cors.ts`, `server/utils/*` (`instrumentRules.ts`, `tradeHistoryStore.ts`, `autoTriggerStore.ts`, `volatilityCache.ts`) |
 | **Chrome Extension** | `public/`, `scripts/` | `manifest.json` (MV3), `background.js` (stateless SW), `icons/icon-{16,48,128}.png`, `validate-extension-build.mjs`, `package-extension.mjs` |
-| **Tests** | `tests/*.test.mjs` | Fast Bun unit tests (71 tests / 8 files): matching, ladder geometry/dust/PAVA, stats, JWT, Bybit REST client, executions cache, auto-trigger math & `trailPct` property checks, DIP exchange abstraction |
+| **Tests** | `tests/*.test.mjs` | Fast Bun unit tests (82 tests / 8 files): matching, ladder geometry/dust/PAVA, stats, JWT/HTTP errors, Bybit REST client, executions cache, auto-trigger & ATR/Anti-Knife math + `trailPct` property checks, DIP exchange abstraction |
 
 ---
 
@@ -46,8 +46,8 @@ Operational handbook for AI coding agents working in this repository. Keep chang
    - Reuse a single `orderLinkId` across transient retries in `auto-trigger-watcher.ts` (treat Bybit `110072` duplicate `orderLinkId` as permanent, never retry).
    - Re-verify the active trigger record and `updatedAt` right before calling `submitOrder` so cancelled/edited rules can never fire.
 5. **Testnet Parity & Public Endpoint Safety:**
-   - Both server adapters (`useServerExchange()`, `auto-trigger-watcher.ts`) and browser realtime adapters (`useExchangeStream()` via `runtimeConfig.public.exchangeTestnet` / `bybitTestnet`) must switch endpoints cleanly when `EXCHANGE_TESTNET=true` or `BYBIT_TESTNET=true`.
-   - Public endpoints (`/api/exchange/symbols`, `/api/exchange/tickers`) must work through `IServerExchange` even before private API keys are configured.
+   - Both server adapters (`useServerExchange()`, `auto-trigger-watcher.ts`) and browser realtime adapters (`useExchangeStream()` via `runtimeConfig.public.exchangeTestnet`) must switch endpoints cleanly when `EXCHANGE_TESTNET=true` or `BYBIT_TESTNET=true`.
+   - Public endpoints (`/api/exchange/symbols`, `/api/exchange/tickers`, `/api/exchange/volatility`) must work through `IServerExchange` even before private API keys are configured.
 6. **Atomic Disk Writes & Bounded Memory:**
    - Persist local JSON stores (`.data/auto-triggers*.json`, `.data/executions-cache/*.json`) atomically via temp file + `fs.renameSync`, isolated per `exchangeId`.
    - Every in-memory cache (`memoryByPair`, `memoryCache`, `attempts`, `seenFinishedTriggerIds`, `prewarmedAtBySymbol`) must have a hard size cap/LRU or active-set pruning.

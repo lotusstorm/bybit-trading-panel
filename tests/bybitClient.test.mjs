@@ -8,7 +8,7 @@ import {
   signBybitV5Payload,
   stripUndefined,
 } from '../server/exchanges/bybit/client.ts'
-import { getErrorMessage } from '../server/utils/error.ts'
+import { getStatusMessage } from '../utils/httpErrors.ts'
 import { normalizeSpotLimitOrder } from '../server/utils/instrumentRules.ts'
 import { getStepDecimals } from '../utils/numberFormat.ts'
 import { computeAvailableCoinBalance } from '../utils/walletBalance.ts'
@@ -38,7 +38,7 @@ describe('native Bybit V5 REST client helpers', () => {
     const cleaned = stripUndefined({
       symbol: 'SOLUSDT',
       openOnly: 0,
-      takeProfit: undefined,
+      orderLinkId: undefined,
       price: '120.5',
     })
     assert.deepEqual(cleaned, {
@@ -140,7 +140,7 @@ describe('native Bybit V5 REST client helpers', () => {
       statusCode: 400,
       statusMessage: 'Exact Bybit rejection reason',
     })
-    assert.equal(getErrorMessage(h3Err, 'fallback'), 'Exact Bybit rejection reason')
+    assert.equal(getStatusMessage(h3Err, 'fallback'), 'Exact Bybit rejection reason')
   })
 
   test('computes free available spot balance excluding locked open orders and IM/bonus', () => {

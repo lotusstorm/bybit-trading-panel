@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
 import { signHs256Token, verifyHs256Token } from '../server/utils/jwt.ts'
-import { getStatusMessage } from '../utils/httpErrors.ts'
+import { getErrorStatusCode, getStatusMessage } from '../utils/httpErrors.ts'
 
 const SECRET = 'a-very-strong-test-secret-key-at-least-32-chars'
 
@@ -49,5 +49,11 @@ describe('native HS256 JWT helpers', () => {
     })
     assert.equal(getStatusMessage(fetchErr, 'Fallback'), 'Invalid master password')
     assert.equal(getStatusMessage(new Error('Network offline'), 'Fallback'), 'Network offline')
+
+    assert.equal(getErrorStatusCode({ statusCode: 400 }), 400)
+    assert.equal(getErrorStatusCode({ data: { statusCode: 409 } }), 409)
+    assert.equal(getErrorStatusCode({ status: 0 }), 500)
+    assert.equal(getErrorStatusCode({ statusCode: 999 }), 500)
+    assert.equal(getErrorStatusCode(new Error('plain'), 503), 503)
   })
 })

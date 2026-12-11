@@ -5,7 +5,7 @@ const GRID_MIN_PROFIT_RATIO = 1.003 // Prefer buys at least +0.3% below sell pri
 
 export type TradeMatchingMethod = 'grid' | 'lifo' | 'fifo'
 
-export interface MatchableTrade {
+interface MatchableTrade {
   id: string
   orderId?: string
   orderLinkId?: string
@@ -16,14 +16,14 @@ export interface MatchableTrade {
   timestamp: number
 }
 
-export interface TargetedSellAttribution {
+interface TargetedSellAttribution {
   id: string
   sourceOrderIds: string[]
   qty: number
   createdAt: number
 }
 
-export interface MatchedOpenLot {
+interface MatchedOpenLot {
   sourceOrderId: string
   entryPrice: number
   qty: number
@@ -48,7 +48,7 @@ export interface TradeMatchingResult {
   closedDeals: MatchedClosedDeal[]
 }
 
-export const getTradeSourceOrderId = (trade: { id: string; orderId?: string }) => {
+const getTradeSourceOrderId = (trade: { id: string; orderId?: string }) => {
   return trade.orderId ? `order-${trade.orderId}` : `exec-${trade.id}`
 }
 

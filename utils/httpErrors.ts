@@ -22,7 +22,7 @@ const stringFrom = (value: unknown) => {
     return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-export const getHttpStatusCode = (error: unknown) => {
+const getHttpStatusCode = (error: unknown) => {
     if (!isObject(error)) return undefined
 
     const candidate = error as HttpErrorLike
@@ -32,6 +32,11 @@ export const getHttpStatusCode = (error: unknown) => {
         ?? numberFrom(candidate.response?.status)
         ?? numberFrom(candidate.response?._data?.statusCode)
         ?? numberFrom(candidate.data?.statusCode)
+}
+
+export const getErrorStatusCode = (error: unknown, fallback = 500) => {
+    const code = getHttpStatusCode(error)
+    return code !== undefined && code >= 100 && code <= 599 ? code : fallback
 }
 
 export const isHttpStatusCode = (error: unknown, statusCode: number) => {

@@ -1,24 +1,26 @@
 <template>
   <div class="ui-density-stack terminal-page">
     <!-- Unified Mode Switch: Price Ladder (Стакан) | Trading Statistics (Статистика) -->
-    <UICard :padding="false">
-      <div class="ui-mode-switch">
-        <UIButton
-          :variant="activeView === 'ladder' ? UI_VARIANT.SUCCESS : UI_VARIANT.GHOST"
-          :size="UI_SIZE.XS"
-          class="ui-mode-button"
+    <div class="bg-bg-surface border border-border-subtle rounded-[10px] overflow-hidden shrink-0">
+      <div class="ui-mode-switch" role="group" aria-label="Режим терминала">
+        <button
+          type="button"
+          :aria-pressed="activeView === 'ladder'"
+          class="ui-mode-button inline-flex items-center justify-center rounded-[8px] px-2 text-[9px] font-bold uppercase transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1"
+          :class="activeView === 'ladder' ? 'bg-brand-green text-white hover:bg-brand-green/90' : 'bg-transparent text-text-dim hover:text-text-primary hover:bg-white/5'"
           @click="activeView = 'ladder'">
           Стакан
-        </UIButton>
-        <UIButton
-          :variant="activeView === 'stats' ? UI_VARIANT.PRIMARY : UI_VARIANT.GHOST"
-          :size="UI_SIZE.XS"
-          class="ui-mode-button"
+        </button>
+        <button
+          type="button"
+          :aria-pressed="activeView === 'stats'"
+          class="ui-mode-button inline-flex items-center justify-center rounded-[8px] px-2 text-[9px] font-bold uppercase transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1"
+          :class="activeView === 'stats' ? 'bg-brand-blue text-white hover:bg-brand-blue/90' : 'bg-transparent text-text-dim hover:text-text-primary hover:bg-white/5'"
           @click="activeView = 'stats'">
           Статистика
-        </UIButton>
+        </button>
       </div>
-    </UICard>
+    </div>
 
     <!-- Compact Header: Pair Selector + Live Price + Sound Toggle + Refresh -->
     <header class="terminal-header">
@@ -38,28 +40,25 @@
           <span class="live-header-price" :class="market.currentTicker.change24h >= 0 ? 'text-brand-green' : 'text-brand-red'">
             {{ livePrice > 0 ? formatPrice(livePrice) : '—' }}
           </span>
-          <UIButton
-            :size="UI_SIZE.XS"
-            :variant="UI_VARIANT.SECONDARY"
+          <button
+            type="button"
+            :aria-label="soundEnabled ? 'Отключить звук уведомлений' : 'Включить звук уведомлений'"
+            :aria-pressed="soundEnabled"
             :title="soundEnabled ? 'Отключить звук уведомлений' : 'Включить звук уведомлений'"
-            class="ui-icon-control"
+            class="ui-icon-control inline-flex items-center justify-center rounded-[8px] bg-bg-surface text-text-primary border border-border-subtle hover:border-text-dim hover:bg-bg-surface-hover transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1"
             @click="toggleSound">
-            <template #icon>
-              <LucideVolume2 v-if="soundEnabled" class="text-brand-green" />
-              <LucideVolumeX v-else class="text-text-dim" />
-            </template>
-          </UIButton>
-          <UIButton
-            :size="UI_SIZE.XS"
-            :variant="UI_VARIANT.SECONDARY"
+            <LucideVolume2 v-if="soundEnabled" class="text-brand-green" />
+            <LucideVolumeX v-else class="text-text-dim" />
+          </button>
+          <button
+            type="button"
+            aria-label="Обновить историю, ордера и триггеры"
             title="Обновить историю, ордера и триггеры"
-            class="ui-icon-control"
+            class="ui-icon-control inline-flex items-center justify-center rounded-[8px] bg-bg-surface text-text-primary border border-border-subtle hover:border-text-dim hover:bg-bg-surface-hover transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1 disabled:opacity-50 disabled:cursor-not-allowed"
             :disabled="loading"
             @click="refreshData({ blocking: true, force: true })">
-            <template #icon>
-              <LucideRefreshCw :class="{ 'animate-spin': loading }" />
-            </template>
-          </UIButton>
+            <LucideRefreshCw :class="{ 'animate-spin': loading }" />
+          </button>
         </div>
       </div>
 
@@ -129,6 +128,7 @@
         :auto-sell-rules="effectiveAutoSellRules"
         :buy-triggers="activeBuyTriggers"
         :instrument-rules="market.activePairRules"
+        :volatility="pairVolatility"
         :data-ready="pairDataReady"
         :loading="loading"
         :busy-block-id="busyBlockId"
@@ -192,6 +192,7 @@
             :base-coin="baseCoin"
             :quote-coin="quoteCoin"
             :instrument-rules="market.activePairRules"
+            :volatility="pairVolatility"
             :busy="submittingBuy"
             @close="closeQuickBuy"
             @submit="handlePlaceBuyOrder"
@@ -220,9 +221,16 @@ import { useAuthStore } from '~/stores/auth'
 import { useMarketStore } from '~/stores/market'
 import { useOrdersStore } from '~/stores/orders'
 import { usePriceLadderStore } from '~/stores/priceLadder'
-import type { OrderData, TradeData } from '~/types'
-import { UI_SIZE, UI_VARIANT } from '~/types/ui'
-import { isBuyTriggerRule, isQuoteBuyTrigger } from '~/utils/autoTriggerMath'
+import type { OrderData, SpotVolatilitySnapshot, TradeData } from '~/types'
+import {
+  ATR_TRAIL_PRESETS,
+  calculateTargetPrice,
+  isBuyTriggerRule,
+  isQuoteBuyTrigger,
+  resolveAtrPreset,
+  type AtrTrailPreset,
+  type TrailStrategy,
+} from '~/utils/autoTriggerMath'
 import {
   CUP_DAY_FILTERS,
   CUP_HISTORY_FILTER,
@@ -236,7 +244,6 @@ import { floorQtyToStep, formatAdaptivePrice, formatAdaptiveQty, formatSignedCur
 import {
   applyLivePriceToBlocks,
   buildPriceLadderBlocks,
-  calculateAutoSellTargetPrice,
   computeBlockOrderCoverage,
   computeOrderLinkEstimates,
   isDustOpenLot,
@@ -311,6 +318,12 @@ const pairDataReadyFor = ref('')
 const trades = ref<TradeData[]>([])
 const baseBalance = ref<number | null>(null)
 const usdtBalance = ref<number | null>(null)
+const pairVolatility = ref<SpotVolatilitySnapshot | null>(null)
+let volatilityRequestSeq = 0
+let lastVolatilityFetchPair = ''
+let lastVolatilityFetchAt = 0
+const VOLATILITY_CLIENT_DEDUP_MS = 30_000
+const VOLATILITY_CLIENT_STALE_MS = 2 * 60_000
 
 const showQuickBuy = ref(false)
 const quickBuyPrice = ref(0)
@@ -387,43 +400,25 @@ const availableBaseBalance = computed(() => {
 })
 
 const pairMergedGroups = computed(() => ladderStore.getMergedGroups(activePair.value))
-const pairAutoSellRules = computed(() => ladderStore.getAutoSellRules(activePair.value))
 const pairSellAttributions = computed(() => ladderStore.getSellAttributions(activePair.value))
 
-// Combine real Bybit Limit badges (synced to open sell orders) + live 24/7 Server Auto/Trailing triggers (multi-leg per block)
-const buildEffectiveAutoSellRules = (activeOrders: OrderData[]): Record<string, LadderAutoSellRule[]> => {
+// Active 24/7 Server Auto & Trailing sell triggers for this pair (multiple legs per block allowed)
+const effectiveAutoSellRules = computed<Record<string, LadderAutoSellRule[]>>(() => {
   const result: Record<string, LadderAutoSellRule[]> = {}
-  const activeSellPrices = activeOrders
-    .filter(order => order.type === OrderSide.SELL)
-    .map(order => order.price)
-
-  const pushRule = (blockId: string, rule: LadderAutoSellRule) => {
-    const list = result[blockId] ?? []
-    list.push(rule)
-    result[blockId] = list
-  }
-
-  // 1. Local limit-mode badges verified against real open Bybit SELL orders
-  for (const [blockId, rules] of Object.entries(pairAutoSellRules.value)) {
-    for (const rule of rules ?? []) {
-      if (!rule.enabled || rule.mode !== 'limit') continue
-      const hasMatchingOrder = activeSellPrices.some(
-        price => Math.abs(price - rule.targetPrice) / Math.max(rule.targetPrice, 1e-8) <= 0.015
-      )
-      if (hasMatchingOrder) pushRule(blockId, rule)
-    }
-  }
-
-  // 2. Active server-side 24/7 Auto & Trailing sell rules for this pair (multiple legs per block allowed)
   const pairUpper = activePair.value.toUpperCase()
   for (const srv of serverTriggers.value) {
     if (srv.status !== 'active' || srv.pair.toUpperCase() !== pairUpper || isBuyTriggerRule(srv)) continue
-    pushRule(srv.blockId, {
+    const list = result[srv.blockId] ?? []
+    list.push({
       id: srv.id,
       blockId: srv.blockId,
       mode: srv.mode === 'trailing' ? 'trailing' : 'auto',
       profitPct: srv.profitPct,
       trailPct: srv.trailPct,
+      trailStrategy: srv.trailStrategy,
+      atrPreset: srv.atrPreset,
+      atrPct: srv.atrPct,
+      breachStartedAt: srv.breachStartedAt,
       qty: srv.qty,
       targetPrice: srv.targetPrice,
       armed: srv.armed,
@@ -434,13 +429,9 @@ const buildEffectiveAutoSellRules = (activeOrders: OrderData[]): Record<string, 
       enabled: true,
       createdAt: srv.createdAt,
     })
+    result[srv.blockId] = list
   }
-
   return result
-}
-
-const effectiveAutoSellRules = computed<Record<string, LadderAutoSellRule[]>>(() => {
-  return buildEffectiveAutoSellRules(ordersStore.activeOrders)
 })
 
 const activeBuyTriggers = computed(() => {
@@ -550,6 +541,9 @@ const showToast = (tone: 'success' | 'error', message: string) => {
 const openQuickBuyAt = (price: number) => {
   quickBuyPrice.value = price > 0 ? price : livePrice.value
   showQuickBuy.value = true
+  if (Date.now() - lastVolatilityFetchAt >= VOLATILITY_CLIENT_STALE_MS) {
+    void fetchPairVolatility(activePair.value, { force: true })
+  }
 }
 
 const closeQuickBuy = () => {
@@ -565,6 +559,28 @@ const fetchBalances = async (pair: string) => {
     provider.getBalance('USDT', 'available').catch(() => null),
   ])
   return { coinBal, quoteBal }
+}
+
+const fetchPairVolatility = async (pair: string, options?: { force?: boolean }) => {
+  if (!pair) return
+  const now = Date.now()
+  if (
+    !options?.force
+    && lastVolatilityFetchPair === pair
+    && now - lastVolatilityFetchAt < VOLATILITY_CLIENT_DEDUP_MS
+  ) {
+    return
+  }
+  lastVolatilityFetchPair = pair
+  lastVolatilityFetchAt = now
+  const seq = ++volatilityRequestSeq
+  const snapshot = await provider.getVolatility(pair).catch(() => null)
+  if (seq !== volatilityRequestSeq || pair !== activePair.value) return
+  if (snapshot) {
+    pairVolatility.value = snapshot
+  } else if (lastVolatilityFetchPair === pair) {
+    lastVolatilityFetchAt = 0
+  }
 }
 
 const hydratePairFromCache = async (pair: string): Promise<boolean> => {
@@ -629,6 +645,7 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
   const requestId = ++refreshRequestId
   const orderSeq = ++ordersRefreshSeq
   if (blocking) loading.value = true
+  void fetchPairVolatility(pair, { force })
 
   try {
     const [rawTrades, activeOrders, balances] = await Promise.all([
@@ -830,7 +847,7 @@ const syncOrdersAndTriggersForPair = async (pair: string, switchedMessage: strin
     ? computeBlockOrderCoverage({
         blocks: baseMatchedBlocks.value,
         orders: liveOrders,
-        autoSellRules: buildEffectiveAutoSellRules(liveOrders),
+        autoSellRules: effectiveAutoSellRules.value,
       })
     : blockOrderCoverage.value
   return { freshOrders, liveOrders, latestCoverage }
@@ -983,7 +1000,6 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
 
     // 3. Force-cancel conflicting Limit Sell orders on exchange to unlock coins before Market Sell
     for (const orderId of cancelPlan.orderIdsToCancel) {
-      const orderToCancel = activeOrdersById.get(orderId)
       const cancelled = await provider.cancelOrder(pair, orderId)
       if (!cancelled) {
         if (cancelledTriggersCount > 0) void fetchServerTriggers()
@@ -999,15 +1015,6 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
       cancelledOrdersCount += 1
       if (pair === activePair.value) {
         ordersStore.removeOrder(orderId)
-      }
-      if (orderToCancel) {
-        const blockRules = ladderStore.getAutoSellRules(pair)[block.id] ?? []
-        const matchingRule = blockRules.find(
-          rule => rule.mode === 'limit' && Math.abs(rule.targetPrice - orderToCancel.price) / Math.max(rule.targetPrice, 1e-8) <= 0.015
-        )
-        if (matchingRule) {
-          ladderStore.removeAutoSellRule(pair, block.id, matchingRule.id)
-        }
       }
     }
 
@@ -1027,8 +1034,6 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
       OrderSide.SELL,
       executedQty,
       sellPrice,
-      undefined,
-      undefined,
       'Market',
       encodeBlockOrderLinkId(block.sourceOrderIds)
     )
@@ -1058,7 +1063,6 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
       ladderStore.recordBlockSellAttribution(pair, block.sourceOrderIds, executedQty)
     }
     if (cancelPlan.closesBlock) {
-      ladderStore.removeAutoSellRule(pair, block.id)
       await deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
     }
     if (cancelPlan.closesBlock || cancelledTriggersCount > 0) {
@@ -1084,6 +1088,8 @@ const handleApplyAutoSell = async ({
   mode,
   profitPct,
   trailPct,
+  trailStrategy,
+  atrPreset,
   qty,
   targetPrice,
 }: {
@@ -1091,6 +1097,8 @@ const handleApplyAutoSell = async ({
   mode: AutoSellMode
   profitPct: number
   trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
   qty: number
   targetPrice: number
 }) => {
@@ -1130,8 +1138,6 @@ const handleApplyAutoSell = async ({
         OrderSide.SELL,
         effectiveQty,
         targetPrice,
-        undefined,
-        undefined,
         'Limit',
         linkId
       )
@@ -1147,20 +1153,10 @@ const handleApplyAutoSell = async ({
           type: OrderSide.SELL,
           price: targetPrice,
           qty: effectiveQty,
-          estProfit: 0,
           status: 'New',
           orderLinkId: linkId,
         })
       }
-
-      ladderStore.setAutoSellRule(pair, {
-        blockId: block.id,
-        mode: 'limit',
-        entryPrice: block.entryPrice,
-        profitPct,
-        qty: effectiveQty,
-        enabled: true,
-      })
 
       showToast('success', `Лимитка Sell @ ${formatPrice(targetPrice)} (+${profitPct}%) выставлена`)
       scheduleOrdersRefresh()
@@ -1168,7 +1164,7 @@ const handleApplyAutoSell = async ({
     }
 
     // Server-side 24/7 Auto or Trailing trigger
-    await saveServerTriggerRule({
+    const saved = await saveServerTriggerRule({
       pair,
       blockId: block.id,
       sourceOrderIds: block.sourceOrderIds,
@@ -1178,13 +1174,19 @@ const handleApplyAutoSell = async ({
       blockQty: block.qty,
       profitPct,
       trailPct: mode === 'trailing' ? (trailPct ?? 1.5) : 0,
+      trailStrategy: mode === 'trailing' ? trailStrategy : undefined,
+      atrPreset: mode === 'trailing' && trailStrategy === 'atr' ? atrPreset : undefined,
     })
 
     await fetchServerTriggers()
+    const savedPct = saved?.trailPct ?? trailPct ?? 1.5
+    const trailTag = trailStrategy === 'atr'
+      ? `ATR ${ATR_TRAIL_PRESETS[resolveAtrPreset(atrPreset)].shortLabel} −${trimFixed(savedPct, 1)}%`
+      : `−${trimFixed(savedPct, 2)}%`
     showToast(
       'success',
       mode === 'trailing'
-        ? `Серверный трейлинг @ ${formatPrice(targetPrice)} (−${trailPct ?? 1.5}%) включён`
+        ? `Серверный трейлинг @ ${formatPrice(targetPrice)} (${trailTag}) включён`
         : `Серверный авто-триггер @ ${formatPrice(targetPrice)} (+${profitPct}%) включён`
     )
   } catch (error) {
@@ -1234,6 +1236,8 @@ const handleEditAutoRule = async ({
         quoteAmount: isQuote ? existing.quoteAmount : undefined,
         profitPct: 0,
         trailPct: existing.trailPct || 1.5,
+        trailStrategy: existing.trailStrategy,
+        atrPreset: existing.atrPreset,
       })
       await fetchServerTriggers()
       showToast('success', `Активация трейл-покупки перенесена на ${formatPrice(newTargetPrice)}`)
@@ -1275,6 +1279,8 @@ const handleEditAutoRule = async ({
       blockQty: owningBlock?.qty ?? existing.blockQty,
       profitPct: Math.max(0.1, nextProfitPct),
       trailPct: existing.mode === 'trailing' ? (existing.trailPct || 1.5) : 0,
+      trailStrategy: existing.mode === 'trailing' ? existing.trailStrategy : undefined,
+      atrPreset: existing.mode === 'trailing' ? existing.atrPreset : undefined,
     })
     await fetchServerTriggers()
     showToast('success', `Триггер перенесён на ${formatPrice(newTargetPrice)} (+${Math.max(0.1, nextProfitPct)}%)`)
@@ -1289,11 +1295,15 @@ const handleBatchTakeProfit = async ({
   mode,
   profitPct,
   trailPct,
+  trailStrategy,
+  atrPreset,
 }: {
   blocks: LadderBuyBlock[]
   mode: AutoSellMode
   profitPct: number
   trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
 }) => {
   const pair = activePair.value
   const initialLivePrice = livePrice.value
@@ -1306,6 +1316,7 @@ const handleBatchTakeProfit = async ({
   let skippedBelowMin = 0
   let lastErr = ''
   const effectiveTrailPct = Math.max(0.2, Math.min(30, trailPct ?? 1.5))
+  let lastSavedTrailPct = effectiveTrailPct
   const qtyStep = market.activePairRules?.qtyStep
   const minQty = market.activePairRules?.minOrderQty ?? 0
   const minAmt = market.activePairRules?.minOrderAmt ?? 0
@@ -1327,7 +1338,7 @@ const handleBatchTakeProfit = async ({
         continue
       }
       const steppedQty = floorQtyToStep(freeQty, qtyStep)
-      const targetPrice = calculateAutoSellTargetPrice(block.entryPrice, profitPct)
+      const targetPrice = calculateTargetPrice(block.entryPrice, profitPct)
       const effectiveFloorPrice = mode === 'trailing'
         ? targetPrice * (1 - effectiveTrailPct / 100)
         : targetPrice
@@ -1344,8 +1355,6 @@ const handleBatchTakeProfit = async ({
           OrderSide.SELL,
           steppedQty,
           targetPrice,
-          undefined,
-          undefined,
           'Limit',
           linkId
         )
@@ -1357,19 +1366,10 @@ const handleBatchTakeProfit = async ({
               type: OrderSide.SELL,
               price: targetPrice,
               qty: steppedQty,
-              estProfit: 0,
               status: 'New',
               orderLinkId: linkId,
             })
           }
-          ladderStore.setAutoSellRule(pair, {
-            blockId: block.id,
-            mode: 'limit',
-            entryPrice: block.entryPrice,
-            profitPct,
-            qty: steppedQty,
-            enabled: true,
-          })
         } else {
           lastErr = provider.lastError || `ошибка ${exchangeName}`
         }
@@ -1383,7 +1383,7 @@ const handleBatchTakeProfit = async ({
       }
 
       try {
-        await saveServerTriggerRule({
+        const saved = await saveServerTriggerRule({
           pair,
           blockId: block.id,
           sourceOrderIds: block.sourceOrderIds,
@@ -1393,7 +1393,10 @@ const handleBatchTakeProfit = async ({
           blockQty: block.qty,
           profitPct,
           trailPct: mode === 'trailing' ? effectiveTrailPct : 0,
+          trailStrategy: mode === 'trailing' ? trailStrategy : undefined,
+          atrPreset: mode === 'trailing' && trailStrategy === 'atr' ? atrPreset : undefined,
         })
+        if (saved?.trailPct) lastSavedTrailPct = saved.trailPct
         placed += 1
       } catch (error) {
         lastErr = getStatusMessage(error, 'ошибка сохранения триггера')
@@ -1408,8 +1411,11 @@ const handleBatchTakeProfit = async ({
         scheduleOrdersRefresh()
       } else {
         await fetchServerTriggers()
+        const trailDesc = trailStrategy === 'atr'
+          ? `ATR ${ATR_TRAIL_PRESETS[resolveAtrPreset(atrPreset)].shortLabel} −${trimFixed(lastSavedTrailPct, 1)}%`
+          : `−${trimFixed(lastSavedTrailPct, 2)}%`
         const label = mode === 'trailing'
-          ? `Включено ${placed} трейлингов (+${profitPct}%, −${effectiveTrailPct}%)`
+          ? `Включено ${placed} трейлингов (+${profitPct}%, ${trailDesc})`
           : `Включено ${placed} автопродаж (+${profitPct}%)`
         showToast('success', `${label}${skippedSuffix}`)
       }
@@ -1492,9 +1498,6 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
     }
 
     if (cancelledOrders > 0 || cancelledTriggers > 0) {
-      for (const blockId of blockIds) {
-        ladderStore.removeAutoSellRule(pair, blockId)
-      }
       await fetchServerTriggers()
       scheduleOrdersRefresh()
     } else if (failedCount > 0) {
@@ -1583,8 +1586,6 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
         OrderSide.SELL,
         steppedQty,
         sellPrice,
-        undefined,
-        undefined,
         'Market',
         encodeBlockOrderLinkId(block.sourceOrderIds)
       )
@@ -1598,7 +1599,6 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
         const closesBlock = steppedQty >= block.qty * 0.995
           || isDustOpenLot(remainingAfterSell, block.entryPrice, qtyStep)
         if (closesBlock) {
-          ladderStore.removeAutoSellRule(pair, block.id)
           await deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
         }
       } else {
@@ -1635,10 +1635,14 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
 const handleUpdateTriggerTrailPct = async ({
   ruleIds,
   trailPct,
+  trailStrategy,
+  atrPreset,
   onSuccess,
 }: {
   ruleIds: string[]
   trailPct: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
   onSuccess?: () => void
 }) => {
   const uniqueIds = [...new Set(ruleIds.filter(Boolean))]
@@ -1648,14 +1652,21 @@ const handleUpdateTriggerTrailPct = async ({
   const pairTickSize = market.availablePairRules[pair]?.tickSize ?? market.activePairRules?.tickSize
   updatingTriggerTrail.value = true
   let updatedCount = 0
-  let lastUpdatedRule: { mode: string; armed: boolean; trailStopPrice: number; trailPct: number } | null = null
+  let lastUpdatedRule: {
+    mode: string
+    armed: boolean
+    trailStopPrice: number
+    trailPct: number
+    trailStrategy?: TrailStrategy
+    atrPreset?: AtrTrailPreset
+  } | null = null
   let lastErr = ''
 
   try {
     for (const ruleId of uniqueIds) {
       if (!auth.isAuthenticated) break
       try {
-        const res = await updateServerTriggerTrailPct(ruleId, trailPct)
+        const res = await updateServerTriggerTrailPct(ruleId, trailPct, { trailStrategy, atrPreset })
         updatedCount += 1
         if (res?.rule) lastUpdatedRule = res.rule
       } catch (error) {
@@ -1669,7 +1680,11 @@ const handleUpdateTriggerTrailPct = async ({
     if (updatedCount === uniqueIds.length && updatedCount > 0) {
       if (pair === activePair.value) onSuccess?.()
       const sign = lastUpdatedRule?.mode === 'trailing_buy' ? '+' : '−'
-      const pctText = `${sign}${trimFixed(lastUpdatedRule?.trailPct ?? trailPct, 2)}%`
+      const effectiveStrategy = lastUpdatedRule?.trailStrategy ?? trailStrategy
+      const effectivePreset = lastUpdatedRule?.atrPreset ?? atrPreset
+      const pctText = effectiveStrategy === 'atr'
+        ? `ATR (${ATR_TRAIL_PRESETS[resolveAtrPreset(effectivePreset)].label}) ${sign}${trimFixed(lastUpdatedRule?.trailPct ?? trailPct, 1)}%`
+        : `${sign}${trimFixed(lastUpdatedRule?.trailPct ?? trailPct, 2)}%`
       if (uniqueIds.length === 1 && lastUpdatedRule) {
         const stopSuffix = lastUpdatedRule.armed && lastUpdatedRule.trailStopPrice > 0
           ? ` → стоп ${formatAdaptivePrice(lastUpdatedRule.trailStopPrice, pairTickSize)}`
@@ -1691,7 +1706,6 @@ const handleUpdateTriggerTrailPct = async ({
 const handleCancelAutoRule = async ({ blockId, ruleId }: { blockId: string; ruleId?: string }) => {
   if (isAnyBlockMutationBusy()) return
   const pair = activePair.value
-  ladderStore.removeAutoSellRule(pair, blockId, ruleId)
   try {
     if (ruleId) {
       await deleteServerTriggerById(ruleId)
@@ -1753,11 +1767,15 @@ const handleUnmergeBlock = async (blockId: string) => {
 const handleCreateTrailingBuy = async ({
   activationPrice,
   trailPct,
+  trailStrategy,
+  atrPreset,
   quoteAmount,
   qty,
 }: {
   activationPrice: number
   trailPct: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
   quoteAmount?: number
   qty?: number
 }) => {
@@ -1768,7 +1786,7 @@ const handleCreateTrailingBuy = async ({
 
   submittingBuy.value = true
   try {
-    await saveServerTriggerRule({
+    const saved = await saveServerTriggerRule({
       pair,
       blockId: 'buy_trailing',
       sourceOrderIds: [],
@@ -1779,13 +1797,19 @@ const handleCreateTrailingBuy = async ({
       quoteAmount: hasQuote ? quoteAmount : undefined,
       profitPct: 0,
       trailPct,
+      trailStrategy,
+      atrPreset: trailStrategy === 'atr' ? atrPreset : undefined,
     })
     await fetchServerTriggers()
     closeQuickBuy()
     const sizeText = hasQty && !hasQuote
       ? `${formatQty(qty!)} ${baseCoin.value}`
       : `$${trimFixed(quoteAmount!, 2)}`
-    showToast('success', `Серверная трейл-покупка ${sizeText} @ ${formatPrice(activationPrice)} (+${trailPct}%) включена`)
+    const savedPct = saved?.trailPct ?? trailPct
+    const trailTag = trailStrategy === 'atr'
+      ? `ATR ${ATR_TRAIL_PRESETS[resolveAtrPreset(atrPreset)].shortLabel} +${trimFixed(savedPct, 1)}%`
+      : `+${trimFixed(savedPct, 2)}%`
+    showToast('success', `Серверная трейл-покупка ${sizeText} @ ${formatPrice(activationPrice)} (${trailTag}) включена`)
   } catch (error) {
     showToast('error', getStatusMessage(error, 'Не удалось создать трейл-покупку'))
   } finally {
@@ -1799,7 +1823,7 @@ const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number 
 
   submittingBuy.value = true
   try {
-    const ok = await provider.createOrder(pair, OrderSide.BUY, qty, price, undefined, undefined, 'Limit')
+    const ok = await provider.createOrder(pair, OrderSide.BUY, qty, price, 'Limit')
     if (!ok) {
       showToast('error', provider.lastError || `Не удалось выставить Buy-ордер на ${exchangeName}`)
       return
@@ -1811,7 +1835,6 @@ const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number 
         type: OrderSide.BUY,
         price,
         qty,
-        estProfit: 0,
         status: 'New',
       })
     }
@@ -1834,7 +1857,7 @@ const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
 
   try {
     for (const level of levels) {
-      const ok = await provider.createOrder(pair, OrderSide.BUY, level.qty, level.price, undefined, undefined, 'Limit')
+      const ok = await provider.createOrder(pair, OrderSide.BUY, level.qty, level.price, 'Limit')
       if (ok) {
         placed += 1
         if (provider.lastCreatedOrderId) {
@@ -1843,7 +1866,6 @@ const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
             type: OrderSide.BUY,
             price: level.price,
             qty: level.qty,
-            estProfit: 0,
             status: 'New',
           })
         }
@@ -1904,7 +1926,6 @@ const handleEditOrder = async ({
 const handleCancelOrder = async (orderId: string) => {
   if (isAnyBlockMutationBusy()) return
   const pair = activePair.value
-  const cancelledOrder = ordersStore.activeOrders.find(order => order.id === orderId)
   cancellingOrderId.value = orderId
   try {
     const ok = await provider.cancelOrder(pair, orderId)
@@ -1914,17 +1935,6 @@ const handleCancelOrder = async (orderId: string) => {
     }
     if (pair === activePair.value) {
       ordersStore.removeOrder(orderId)
-    }
-
-    if (cancelledOrder?.type === OrderSide.SELL) {
-      const rules = ladderStore.getAutoSellRules(pair)
-      for (const [blockId, ruleList] of Object.entries(rules)) {
-        for (const rule of ruleList ?? []) {
-          if (rule.mode === 'limit' && Math.abs(rule.targetPrice - cancelledOrder.price) / Math.max(rule.targetPrice, 1e-8) <= 0.015) {
-            ladderStore.removeAutoSellRule(pair, blockId, rule.id)
-          }
-        }
-      }
     }
 
     showToast('success', 'Ордер отменён')
@@ -1968,11 +1978,13 @@ watch(balanceUpdates, (updates) => {
 
 watch(() => market.activePair, async (nextPair) => {
   closeQuickBuy()
-  // Clear previous pair's orders & base balance immediately so stale prices never contaminate the new pair's viewport scale
+  // Clear previous pair's orders, balance & volatility immediately so stale values never contaminate the new pair
   ordersRefreshSeq += 1
   pairDataReadyFor.value = ''
   ordersStore.setOrders([])
   baseBalance.value = null
+  pairVolatility.value = null
+  void fetchPairVolatility(nextPair)
   const hadCache = await hydratePairFromCache(nextPair)
   if (nextPair !== activePair.value) return
   void refreshData({ blocking: !hadCache })
@@ -2046,6 +2058,9 @@ const handleAppResume = (forceRefresh = false) => {
   if (now - lastWakeSyncAt < 1_500) return
   lastWakeSyncAt = now
   void fetchServerTriggers()
+  if (now - lastVolatilityFetchAt >= VOLATILITY_CLIENT_STALE_MS) {
+    void fetchPairVolatility(activePair.value, { force: true })
+  }
 }
 
 const handleVisibilityChange = () => {
@@ -2128,8 +2143,8 @@ onMounted(async () => {
   window.addEventListener('pageshow', handlePageShow)
   window.addEventListener('pagehide', handleAppSuspend)
   window.addEventListener('keydown', handleKeyDown)
-  await provider.init()
   market.fetchAvailablePairs()
+  void fetchPairVolatility(activePair.value)
   if (auth.isAuthenticated) {
     const hadCache = await hydratePairFromCache(activePair.value)
     void refreshData({ blocking: !hadCache })
@@ -2152,7 +2167,6 @@ onUnmounted(() => {
   for (const timer of notificationTimers.values()) clearTimeout(timer)
   notificationTimers.clear()
   recentlySoldBlockAt.clear()
-  provider.destroy()
 })
 </script>
 

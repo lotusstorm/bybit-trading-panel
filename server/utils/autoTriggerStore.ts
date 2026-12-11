@@ -7,8 +7,11 @@ import {
   isQuoteBuyTrigger,
   MAX_TRAIL_PCT,
   MIN_TRAIL_PCT,
+  resolveAtrPreset,
+  type AtrTrailPreset,
   type ServerAutoTriggerRule,
   type ServerTriggerMode,
+  type TrailStrategy,
 } from '~/utils/autoTriggerMath'
 
 const DATA_DIR = path.join(process.cwd(), '.data')
@@ -205,6 +208,11 @@ export const upsertServerTrigger = (input: {
   profitPct: number
   targetPrice?: number
   trailPct?: number
+  trailStrategy?: TrailStrategy
+  atrPreset?: AtrTrailPreset
+  atrValue?: number
+  atrPct?: number
+  antiKnifeActive?: boolean
 }): ServerAutoTriggerRule => {
   const key = resolveExchangeKey(input.exchangeId)
   const pair = input.pair.trim().toUpperCase()
@@ -212,16 +220,32 @@ export const upsertServerTrigger = (input: {
   const current = ensureLoaded(key)
   const existingItem = input.id ? current.find(item => item.id === input.id) : undefined
   const isBuy = input.mode === 'trailing_buy'
+  const isTrailing = input.mode === 'trailing' || isBuy
   const id = input.id?.trim() || createTriggerId(pair, input.blockId, input.mode)
   const targetPrice = isBuy
     ? (input.targetPrice && input.targetPrice > 0 ? input.targetPrice : input.entryPrice)
     : calculateTargetPrice(input.entryPrice, input.profitPct)
   const rawTrail = Number(input.trailPct)
   const clampedTrail = Math.max(MIN_TRAIL_PCT, Math.min(MAX_TRAIL_PCT, Number.isFinite(rawTrail) && rawTrail > 0 ? rawTrail : 1.5))
-  const trailPct = input.mode === 'trailing' || isBuy
+  const trailPct = isTrailing
     ? Math.round(clampedTrail * 100) / 100
     : 0
   const now = Date.now()
+
+  const resolvedStrategy: TrailStrategy | undefined = isTrailing
+    ? (input.trailStrategy ?? existingItem?.trailStrategy ?? 'fixed')
+    : undefined
+  const isAtr = resolvedStrategy === 'atr'
+  const resolvedAtrPreset = isAtr ? resolveAtrPreset(input.atrPreset ?? existingItem?.atrPreset) : undefined
+  const resolvedAtrValue = isAtr
+    ? (input.atrValue && Number.isFinite(input.atrValue) && input.atrValue > 0 ? input.atrValue : existingItem?.atrValue)
+    : undefined
+  const resolvedAtrPct = isAtr
+    ? (input.atrPct && Number.isFinite(input.atrPct) && input.atrPct > 0 ? input.atrPct : existingItem?.atrPct)
+    : undefined
+  const resolvedAntiKnife = isAtr && isBuy
+    ? (input.antiKnifeActive !== undefined ? Boolean(input.antiKnifeActive) : Boolean(existingItem?.antiKnifeActive))
+    : undefined
 
   const isQuoteBuy = isQuoteBuyTrigger({ mode: input.mode, quoteAmount: input.quoteAmount })
   const normalizedBlockQty = !isBuy && input.blockQty && Number.isFinite(input.blockQty) && input.blockQty > 0
@@ -242,6 +266,12 @@ export const upsertServerTrigger = (input: {
     profitPct: isBuy ? 0 : input.profitPct,
     targetPrice,
     trailPct,
+    trailStrategy: resolvedStrategy,
+    atrPreset: resolvedAtrPreset,
+    atrValue: resolvedAtrValue,
+    atrPct: resolvedAtrPct,
+    antiKnifeActive: resolvedAntiKnife,
+    breachStartedAt: 0,
     armed: false,
     highWater: 0,
     lowWater: isBuy ? 0 : undefined,

@@ -22,6 +22,7 @@ import {
 } from '../server/utils/autoTriggerStore.ts'
 import { getAllSpotInstrumentRules, getSpotInstrumentRules, normalizeSpotLimitOrder, normalizeSpotMarketOrder } from '../server/utils/instrumentRules.ts'
 import { getCachedTradeHistory, invalidateTradeHistoryCache } from '../server/utils/tradeHistoryStore.ts'
+import { clearSpotVolatilityCache, getSpotVolatility } from '../server/utils/volatilityCache.ts'
 import { resolveExchangeDisplayName } from '../services/api/index.ts'
 import { mapBybitOrderPayload } from '../services/realtime/BybitRealtimeStream.ts'
 import { computeUpdatedTrailPctRule, evaluateTriggerRule, isTransientExecutionError } from '../utils/autoTriggerMath.ts'
@@ -471,6 +472,110 @@ describe('exchange dependency inversion (ports & adapters)', () => {
       assert.equal(blockTriggered, true)
     } finally {
       fs.rmSync(file, { force: true })
+    }
+  })
+
+  test('volatilityCache isolates ATR snapshots per exchange, normalizes Bybit legacy TON->GRAM, caches hits, and falls back on errors', async () => {
+    clearSpotVolatilityCache()
+    const intervalMs = 15 * 60_000
+    const startTs = Date.now() - 20 * intervalMs
+    const makeCandles = (range) => Array.from({ length: 16 }, (_, i) => ({
+      timestamp: startTs + i * intervalMs,
+      open: 100,
+      high: 100 + range / 2,
+      low: 100 - range / 2,
+      close: 100,
+    }))
+
+    let bybitCalls = 0
+    let bybitLastSymbol = ''
+    let shouldFail = false
+    const bybitMock = {
+      id: 'bybit',
+      fetchSpotKlines: async (symbol) => {
+        bybitCalls += 1
+        bybitLastSymbol = symbol
+        if (shouldFail) throw new Error('network timeout')
+        return makeCandles(2) // ATR = 2 -> 2%
+      },
+    }
+    const binanceMock = {
+      id: 'binance',
+      fetchSpotKlines: async () => makeCandles(1), // ATR = 1 -> 1%
+    }
+
+    // Legacy alias TONUSDT -> GRAMUSDT on Bybit only
+    const snapBybit = await getSpotVolatility(bybitMock, 'TON/USDT')
+    assert.ok(snapBybit)
+    assert.equal(bybitLastSymbol, 'GRAMUSDT')
+    assert.equal(snapBybit.symbol, 'GRAMUSDT')
+    assert.ok(Math.abs(snapBybit.atrPct - 2) < 1e-3)
+    assert.equal(bybitCalls, 1)
+
+    // Cache hit makes 0 extra calls
+    const cached = await getSpotVolatility(bybitMock, 'GRAMUSDT')
+    assert.equal(cached?.atrPct, snapBybit.atrPct)
+    assert.equal(bybitCalls, 1)
+
+    // Separate exchange id has isolated cache entry
+    const snapBinance = await getSpotVolatility(binanceMock, 'TON/USDT')
+    assert.ok(snapBinance)
+    assert.equal(snapBinance.symbol, 'TONUSDT')
+    assert.ok(Math.abs(snapBinance.atrPct - 1) < 1e-3)
+
+    // Stale fallback on transient kline error when force-refreshing
+    shouldFail = true
+    const fallback = await getSpotVolatility(bybitMock, 'GRAMUSDT', { force: true })
+    assert.ok(fallback)
+    assert.equal(fallback.atrPct, snapBybit.atrPct)
+    assert.equal(bybitCalls, 2)
+
+    // Adapter without fetchSpotKlines gracefully returns null
+    assert.equal(await getSpotVolatility({ id: 'minimal' }, 'BTCUSDT'), null)
+
+    // ATR trigger persistence in autoTriggerStore preserves strategy fields across updates
+    const testExchange = 'zztest_atr_persist'
+    const file = getTriggersFilePath(testExchange)
+    try {
+      const rule = upsertServerTrigger({
+        exchangeId: testExchange,
+        pair: 'SOL/USDT',
+        blockId: 'b-atr',
+        sourceOrderIds: ['o-atr'],
+        mode: 'trailing',
+        entryPrice: 60,
+        qty: 2,
+        blockQty: 2,
+        profitPct: 5,
+        trailPct: 2.2,
+        trailStrategy: 'atr',
+        atrPreset: 'wide',
+        atrValue: 0.72,
+        atrPct: 1.2,
+      })
+      assert.equal(rule.trailStrategy, 'atr')
+      assert.equal(rule.atrPreset, 'wide')
+      assert.equal(rule.atrPct, 1.2)
+
+      // Price-only drag update without resending ATR fields preserves ATR config
+      const moved = upsertServerTrigger({
+        id: rule.id,
+        exchangeId: testExchange,
+        pair: 'SOL/USDT',
+        blockId: 'b-atr',
+        sourceOrderIds: ['o-atr'],
+        mode: 'trailing',
+        entryPrice: 60,
+        qty: 2,
+        blockQty: 2,
+        profitPct: 8,
+        trailPct: rule.trailPct,
+      })
+      assert.equal(moved.trailStrategy, 'atr')
+      assert.equal(moved.atrPreset, 'wide')
+    } finally {
+      fs.rmSync(file, { force: true })
+      clearSpotVolatilityCache()
     }
   })
 })

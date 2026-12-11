@@ -1,4 +1,4 @@
-import type { BalanceMode, ExchangeId, ITradingProvider, InstrumentRules, OrderData, SpotTickerPrice, TradeData } from '~/types'
+import type { BalanceMode, ExchangeId, ITradingProvider, InstrumentRules, OrderData, SpotTickerPrice, SpotVolatilitySnapshot, TradeData } from '~/types'
 import type { OrderSide, TimeFilter } from '~/utils/constants'
 import { useAuthStore } from '~/stores/auth'
 import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
@@ -19,10 +19,6 @@ export class HttpTradingProvider implements ITradingProvider {
     this.exchangeId = options.exchangeId
     this.exchangeName = options.exchangeName
   }
-
-  async init(): Promise<void> {}
-
-  destroy(): void {}
 
   private get headers() {
     const auth = useAuthStore()
@@ -49,6 +45,18 @@ export class HttpTradingProvider implements ITradingProvider {
     return await useApiFetch<Record<string, SpotTickerPrice>>(
       `/api/exchange/tickers?symbols=${encodeURIComponent(symbolsQuery)}`
     )
+  }
+
+  async getVolatility(pair: string): Promise<SpotVolatilitySnapshot | null> {
+    const symbol = pair.replace('/', '').trim()
+    if (!symbol) return null
+    try {
+      return await useApiFetch<SpotVolatilitySnapshot>(
+        `/api/exchange/volatility?symbol=${encodeURIComponent(symbol)}`
+      )
+    } catch {
+      return null
+    }
   }
 
   async getOrders(pair: string): Promise<OrderData[]> {
@@ -112,8 +120,6 @@ export class HttpTradingProvider implements ITradingProvider {
     side: OrderSide,
     qty: number,
     price: number,
-    takeProfit?: number,
-    stopLoss?: number,
     orderType: 'Limit' | 'Market' = 'Limit',
     orderLinkId?: string
   ): Promise<boolean> {
@@ -124,8 +130,6 @@ export class HttpTradingProvider implements ITradingProvider {
       orderType,
       qty,
       price,
-      takeProfit,
-      stopLoss,
       orderLinkId,
     }
 

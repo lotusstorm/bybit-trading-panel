@@ -59,9 +59,7 @@ export const createServerExchangeRegistry = () => {
     return instance
   }
 
-  const list = () => [...factories.keys()]
-
-  return { register, resolve, list }
+  return { register, resolve }
 }
 
 const defaultRegistry = createServerExchangeRegistry()
@@ -74,7 +72,6 @@ defaultRegistry.register('bybit', config => new BybitServerExchange({
 }))
 
 export const registerServerExchange = defaultRegistry.register
-export const listServerExchanges = defaultRegistry.list
 
 export const useServerExchange = (): IServerExchange => {
   const config = useRuntimeConfig() as unknown as ServerExchangeRuntimeConfig

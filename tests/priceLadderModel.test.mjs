@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'bun:test'
 
+import { calculateTargetPrice } from '../utils/autoTriggerMath.ts'
 import {
   areSavedViewportsEqual,
   buildGridBuyOrders,
   buildPriceLadderBlocks,
-  calculateAutoSellTargetPrice,
   computeBlockLayoutPositions,
   computeBlockOrderCoverage,
   computeMergedPreview,
@@ -106,7 +106,7 @@ describe('price ladder model', () => {
   })
 
   test('calculates auto-sell target price', () => {
-    const target = calculateAutoSellTargetPrice(100, 3.5)
+    const target = calculateTargetPrice(100, 3.5)
     assert.ok(Math.abs(target - 103.5) < 1e-9)
   })
 

@@ -117,7 +117,7 @@ export const mergeUniqueTrades = (existing: TradeData[], incoming: TradeData[], 
   return [...byId.values()].sort((a, b) => b.timestamp - a.timestamp)
 }
 
-export interface ExecutionFetchPlan {
+interface ExecutionFetchPlan {
   ranges: Array<{ start: number; end: number }>
   isFreshHit: boolean
 }
