@@ -6,7 +6,7 @@
 
 При подключении новой биржи **не нужно трогать**:
 - клиентский HTTP-слой (`services/api/HttpTradingProvider.ts`) и все серверные роуты (`server/api/exchange/*`, `server/api/triggers/*`);
-- нормализацию шагов цены/объёма и кэш инструментов (`server/utils/instrumentRules.ts`);
+- нормализацию шагов цены/объёма, кэш инструментов и кэш волатильности (`server/utils/instrumentRules.ts`, `server/utils/volatilityCache.ts`);
 - инкрементальный дисковый кэш сделок (`server/utils/tradeHistoryStore.ts`) и клиентский IndexedDB-кэш (`utils/tradeHistoryCache.ts`);
 - 24/7-вотчер авто- и трейлинг-триггеров (`server/plugins/auto-trigger-watcher.ts`) и базу триггеров (`server/utils/autoTriggerStore.ts`);
 - UI, стакан, матчинг сделок (`Grid`/`LIFO`/`FIFO`), статистику и Chrome-расширение.
@@ -80,6 +80,7 @@ import type {
   ExchangeWsAuthPayload,
   InstrumentRules,
   OrderData,
+  SpotKlineCandle,
   SpotTickerPrice,
   TradeData,
 } from '~/types'
@@ -103,6 +104,7 @@ export class BinanceServerExchange implements IServerExchange {
   async fetchSpotInstruments(): Promise<InstrumentRules[]> { /* GET /api/v3/exchangeInfo */ }
   async fetchSpotInstrument(symbol: string): Promise<InstrumentRules | null> { /* ... */ }
   async fetchSpotTickers(symbols?: string[]): Promise<Record<string, SpotTickerPrice>> { /* ... */ }
+  async fetchSpotKlines(symbol: string, intervalMinutes = 15, limit = 30): Promise<SpotKlineCandle[]> { /* GET /api/v3/klines (опционально, для Авто ATR) */ }
   openPublicTickerStream(handlers: ExchangeTickerStreamHandlers): IExchangeTickerStream { /* ... */ }
 
   async getBalance(coin: string, mode: BalanceMode): Promise<number> { /* GET /api/v3/account */ }
@@ -124,6 +126,7 @@ export class BinanceServerExchange implements IServerExchange {
 | **Символы** | `symbol: "BTCUSDT"`, `pair: "BTC/USDT"` | `BTCUSDT` | `BTCUSDT` | Внутри адаптера конвертируйте `BTCUSDT ↔ BTC-USDT` (`product_id`) |
 | **`fetchSpotInstruments`** | `tickSize`, `qtyStep`, `quotePrecision`, `minOrderQty/maxOrderQty`, `minOrderAmt/maxOrderAmt` | `priceFilter.tickSize`, `lotSizeFilter.basePrecision` | `PRICE_FILTER.tickSize`, `LOT_SIZE.stepSize`, `NOTIONAL.minNotional` | `price_increment`, `base_increment`, `quote_increment`, `base_min_size`, `quote_min_size` |
 | **`fetchSpotTickers(symbols?)`** | `{ [SYMBOL]: { price, change24h } }` | `symbol` если передан 1, иначе все спот-тикеры | Передавайте `?symbols=[...]` чтобы не качать 2500 пар | `best_bid_ask?product_ids=...` |
+| **`fetchSpotKlines?`** *(опц.)* | `SpotKlineCandle[]` (от старых к новым: `startTime`, `open`, `high`, `low`, `close`) | `/v5/market/kline` (разворачиваем в хронологический порядок) | `/api/v3/klines?interval=15m` | `/market/products/{id}/candles` |
 | **`getBalance(coin, mode)`** | `wallet` = полный баланс; `available` = свободный (без заблокированного в ордерах) | `UNIFIED` (`wallet - locked - IM - bonus`) с fallback на `SPOT` | `wallet = free + locked`, `available = free` | `wallet = available + hold`, `available = available` |
 | **`fetchTradeHistoryRange`** | `TradeData[]` уже **с учётом комиссий** и `orderLinkId` (`clientOrderId`) | Чанки по 7 дней + `feeCurrency` (base/quote) | `/api/v3/myTrades` (пагинация по `fromId`/`startTime`, `commission`/`commissionAsset`) | `/orders/historical/fills` (`commission`, `client_order_id`) |
 | **`createMarketOrder`** | `marketUnit: 'baseCoin'` (монеты) или `'quoteCoin'` (сумма в USDT для `trailing_buy`) | `marketUnit: 'baseCoin' \| 'quoteCoin'` + `qty` | `quantity` (для `baseCoin`) или `quoteOrderQty` (для `quoteCoin`) | `base_size` (для `baseCoin`) или `quote_size` (для `quoteCoin`) |
@@ -163,7 +166,7 @@ defaultRegistry.register('binance', config => new BinanceServerExchange({
 Если нужны мгновенные тики в стакане и пуши ордеров/балансов без задержки:
 
 1. Создайте `services/realtime/BinanceRealtimeStream.ts`, реализующий `IExchangeRealtimeStream` ([types/exchange.ts](../types/exchange.ts)) по образцу [services/realtime/BybitRealtimeStream.ts](../services/realtime/BybitRealtimeStream.ts):
-   - публичный WS обновляет `market.updateTicker({ price, priceUsd, high24h, low24h, change24h }, activePair)`;
+   - публичный WS обновляет `market.updateTicker({ price, change24h }, activePair)`;
    - приватный WS получает auth-данные через `GET /api/exchange/ws-auth` (с `Bearer` JWT), обновляет `ordersStore` (`upsertOrder` / `removeOrder`) и пишет нормализованные события в `orderUpdates` (`OrderStreamUpdate[]`) и `balanceUpdates` (`BalanceUpdate[]`);
    - метод `ensureConnected()` оживляет сокеты после сна/заморозки вкладки Chrome.
 2. Зарегистрируйте адаптер в [services/realtime/index.ts](../services/realtime/index.ts):
@@ -203,7 +206,7 @@ registerRealtimeStream('binance', ({ exchangeName, testnet }) => createBinanceRe
 
 ## Чек-лист приёмки нового адаптера
 
-- [ ] **Публичные маршруты без ключей:** `GET /api/exchange/symbols?details=true` и `GET /api/exchange/tickers` работают даже при пустых API-ключах.
+- [ ] **Публичные маршруты без ключей:** `GET /api/exchange/symbols?details=true`, `GET /api/exchange/tickers` и (если реализован `fetchSpotKlines`) `GET /api/exchange/volatility?symbol=...` работают даже при пустых API-ключах.
 - [ ] **Паритет Testnet:** при `EXCHANGE_TESTNET=true` и REST-клиент, и серверный `openPublicTickerStream`, и клиентский WS переключаются на testnet-хосты.
 - [ ] **Точность и минимумы:** `fetchSpotInstruments` возвращает реальные `tickSize`, `qtyStep`, `quotePrecision`, `minOrderQty`, `minOrderAmt`; на дробных монетах поддерживается научная нотация (`1e-7`).
 - [ ] **Безопасное изменение цены:** при `amendOrder` без `qty` частично исполненный ордер не теряет объём, а при замене ID (`cancelReplace`) возвращается новый `orderId`.
