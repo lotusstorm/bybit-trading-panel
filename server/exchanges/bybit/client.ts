@@ -24,8 +24,15 @@ export interface BybitActiveOrderItem {
   side: 'Buy' | 'Sell' | string
   price: string
   qty: string
+  triggerPrice?: string
+  takeProfit?: string
   leavesQty?: string
   orderStatus: string
+  symbol?: string
+  cumExecQty?: string
+  cumExecValue?: string
+  avgPrice?: string
+  updatedTime?: string
 }
 
 interface BybitWalletAccountItem {
@@ -246,6 +253,17 @@ export class BybitRestClient {
       '/v5/order/realtime',
       params,
       true
+    )
+  }
+
+  lookupOrder(params: {
+    symbol: string
+    orderId?: string
+    orderLinkId?: string
+    startTime?: number
+  }, history = false) {
+    return this.request<{ list: BybitActiveOrderItem[] }>(
+      'GET', history ? '/v5/order/history' : '/v5/order/realtime', { category: 'spot', ...params }, true
     )
   }
 

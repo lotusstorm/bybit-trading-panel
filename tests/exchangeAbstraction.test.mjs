@@ -33,6 +33,7 @@ describe('exchange dependency inversion (ports & adapters)', () => {
     const registry = createServerExchangeRegistry()
     const createFakeExchange = (id, displayName, tickSize) => ({
       id,
+      storageId: id,
       displayName,
       isConfigured: () => true,
       getConfigWarnings: () => [],

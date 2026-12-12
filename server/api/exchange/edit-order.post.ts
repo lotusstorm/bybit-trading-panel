@@ -31,9 +31,14 @@ export default defineEventHandler(async (event) => {
           price: normalizeSpotPrice(price, side, rules),
         }
 
+    const original = (await exchange.getActiveOrders(symbol)).find(o => o.id === orderId)
+    if (!original || original.conditional || original.takeProfit || original.type !== side.toUpperCase()) {
+      throw createError({ statusCode: 409, statusMessage: 'Ордер изменён или управляется биржей' })
+    }
+
     const result = await exchange.amendOrder(amendPayload)
     // An amended price can cross the spread and execute immediately — invalidate trade history TTL
-    invalidateTradeHistoryCache(symbol, exchange.id)
+    invalidateTradeHistoryCache(symbol, exchange.storageId)
 
     return { success: true, orderId: result.orderId || orderId }
   } catch (error) {

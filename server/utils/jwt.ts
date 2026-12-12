@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { H3Event } from 'h3'
+import { useServerExchange } from '~/server/exchanges'
 
 type TokenPayload = Record<string, unknown>
 
@@ -95,7 +96,7 @@ export const checkAuth = (event: H3Event) => {
   const token = authHeader.slice('Bearer '.length).trim()
   const decoded = verifyToken(token)
 
-  if (!decoded) {
+  if (!decoded || decoded.scope !== useServerExchange().storageId) {
     throw createError({ statusCode: 401, statusMessage: 'Invalid token' })
   }
 

@@ -55,6 +55,9 @@ export const createServerExchangeRegistry = () => {
     }
 
     const instance = factory(config)
+    if (!instance.storageId || !/^[a-z0-9_-]+$/.test(instance.storageId) || instance.storageId === 'bybit') {
+      throw createUnsupportedExchangeError('Для адаптера не задан отдельный ключ хранения')
+    }
     cached = { fingerprint, instance }
     return instance
   }

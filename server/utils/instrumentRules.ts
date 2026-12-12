@@ -20,7 +20,7 @@ interface NormalizedSpotMarketOrder {
 type SpotInstrumentRules = Omit<InstrumentRules, 'pair'>
 export type PublicSpotInstrumentRules = InstrumentRules
 
-type InstrumentExchangePort = Pick<IServerExchange, 'id' | 'fetchSpotInstruments' | 'fetchSpotInstrument'>
+type InstrumentExchangePort = Pick<IServerExchange, 'id' | 'fetchSpotInstruments' | 'fetchSpotInstrument' | 'storageId'>
 
 const badRequest = (statusMessage: string) => {
   if (typeof createError === 'function') {
@@ -92,7 +92,7 @@ export const getAllSpotInstrumentRules = async (
   exchange: InstrumentExchangePort,
   quoteCoin = 'USDT'
 ): Promise<PublicSpotInstrumentRules[]> => {
-  const exchangeKey = exchange.id
+  const exchangeKey = exchange.storageId ?? exchange.id
   const now = Date.now()
   const cached = allSpotRulesCache.get(exchangeKey)
   if (cached && now - cached.fetchedAt < INSTRUMENT_RULES_TTL_MS) {
@@ -114,6 +114,7 @@ export const getAllSpotInstrumentRules = async (
       for (const rule of rules) bySymbol.set(rule.symbol, rule)
 
       allSpotRulesCache.set(exchangeKey, { fetchedAt: Date.now(), rules, bySymbol })
+      if (allSpotRulesCache.size > 20) allSpotRulesCache.delete(allSpotRulesCache.keys().next().value!)
       return rules
     } finally {
       allSpotRulesInFlight.delete(exchangeKey)
@@ -129,7 +130,7 @@ export const getSpotInstrumentRules = async (
   exchange: InstrumentExchangePort,
   symbol: string
 ): Promise<PublicSpotInstrumentRules> => {
-  const exchangeKey = exchange.id
+  const exchangeKey = exchange.storageId ?? exchange.id
   const normalizedSymbol = symbol.trim().toUpperCase()
   const now = Date.now()
 
@@ -207,7 +208,7 @@ export const normalizeSpotMarketOrder = (
     throw badRequest(`qty is too small for exchange step ${rules.qtyStep}`)
   }
 
-  assertRange(qty, rules.minOrderQty, rules.maxOrderQty, 'qty')
+  assertRange(qty, rules.minOrderQty, rules.maxMarketOrderQty ?? rules.maxOrderQty, 'qty')
 
   if (order.price > 0) {
     const estimatedAmount = qty * order.price

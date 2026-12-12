@@ -25,7 +25,6 @@ const extractBaseCoin = (symbol: string): string => {
 
 const isFeeInBaseCoin = (feeCurrency: string | undefined, symbol?: string): boolean => {
   if (!feeCurrency) return true
-  if (QUOTE_CURRENCIES.has(feeCurrency)) return false
   if (!symbol) return true
   return extractBaseCoin(symbol) === feeCurrency
 }
@@ -37,7 +36,10 @@ export function mapBybitExecutionsToTrades(rawTrades: BybitExecution[], symbol?:
     const parsedFee = parseFloat(t.execFee)
     const signedFee = Number.isFinite(parsedFee) ? parsedFee : 0
     const feeCurrency = t.feeCurrency?.trim().toUpperCase()
-    const isQuoteFee = feeCurrency ? QUOTE_CURRENCIES.has(feeCurrency) : t.side === 'Sell'
+    const quote = symbol ? symbol.toUpperCase().slice(extractBaseCoin(symbol).length) : ''
+    const isQuoteFee = feeCurrency
+      ? (quote ? feeCurrency === quote : QUOTE_CURRENCIES.has(feeCurrency))
+      : t.side === 'Sell'
     const isBaseFee = !isQuoteFee && isFeeInBaseCoin(feeCurrency, symbol)
 
     let qty = rawQty
@@ -54,6 +56,8 @@ export function mapBybitExecutionsToTrades(rawTrades: BybitExecution[], symbol?:
     } else if (isQuoteFee) {
       // Standard Bybit spot Sell: quote fee deducted from proceeds (negative rebate credited)
       amount = Math.max(0, rawValue - signedFee)
+    } else if (isBaseFee) {
+      qty = rawQty + signedFee
     }
 
     return {
@@ -107,9 +111,10 @@ export async function fetchBybitExecutionsRange(
       }
 
       const nextCursor = response.result?.nextPageCursor || undefined
-      cursor = pages < MAX_PAGES_PER_RANGE && nextCursor && !seenCursors.has(nextCursor)
-        ? nextCursor
-        : undefined
+      if (nextCursor && (pages >= MAX_PAGES_PER_RANGE || seenCursors.has(nextCursor))) {
+        throw new Error('Не удалось получить полную историю исполнений')
+      }
+      cursor = nextCursor
       if (cursor) {
         seenCursors.add(cursor)
         await new Promise(resolve => setTimeout(resolve, BYBIT_PAGE_DELAY_MS))

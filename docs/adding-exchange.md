@@ -11,7 +11,7 @@
 - 24/7-вотчер авто- и трейлинг-триггеров (`server/plugins/auto-trigger-watcher.ts`) и базу триггеров (`server/utils/autoTriggerStore.ts`);
 - UI, стакан, матчинг сделок (`Grid`/`LIFO`/`FIFO`), статистику и Chrome-расширение.
 
-> Все локальные данные (`.data/executions-cache/<exchangeId>/`, `.data/auto-triggers-<exchangeId>.json`, ключи в IndexedDB и кэши правил/тикеров) автоматически изолируются по `exchange.id`, поэтому переключение биржи безопасно и не смешивает данные или 24/7-триггеры разных площадок.
+> Задайте `storageId` из названия адаптера, сети и отпечатка ключа. История, группы, правила, связи продаж и сессии используют эту область. Метод `getOrderState` ищет заявку по биржевому или клиентскому идентификатору, возвращает статус, исходный и исполненный объёмы, стоимость и среднюю цену. При неизвестном результате верните `null`.
 
 ---
 
@@ -65,6 +65,7 @@ runtimeConfig: {
 Полный контракт находится в [server/exchanges/types.ts](../server/exchanges/types.ts):
 
 ```ts
+import { createHash } from 'node:crypto'
 import type {
   ExchangeAmendOrderRequest,
   ExchangeCancelOrderRequest,
@@ -73,6 +74,8 @@ import type {
   ExchangeOrderResult,
   ExchangeTickerStreamHandlers,
   IExchangeTickerStream,
+  OrderLookup,
+  OrderState,
   IServerExchange,
 } from '../types'
 import type {
@@ -87,9 +90,13 @@ import type {
 
 export class BinanceServerExchange implements IServerExchange {
   readonly id = 'binance'
+  readonly storageId: string
   readonly displayName = 'Binance'
 
-  constructor(private readonly options: { apiKey: string; apiSecret: string; testnet: boolean }) {}
+  constructor(private readonly options: { apiKey: string; apiSecret: string; testnet: boolean }) {
+    const fingerprint = createHash('sha256').update(options.apiKey.trim()).digest('hex').slice(0, 24)
+    this.storageId = `${this.id}-${options.testnet ? 'testnet' : 'mainnet'}-${fingerprint}`
+  }
 
   isConfigured(): boolean {
     return this.options.apiKey.length > 0 && this.options.apiSecret.length > 0
@@ -108,6 +115,7 @@ export class BinanceServerExchange implements IServerExchange {
   openPublicTickerStream(handlers: ExchangeTickerStreamHandlers): IExchangeTickerStream { /* ... */ }
 
   async getBalance(coin: string, mode: BalanceMode): Promise<number> { /* GET /api/v3/account */ }
+  async getOrderState(order: OrderLookup): Promise<OrderState | null> { /* GET /api/v3/order */ }
   async getActiveOrders(symbol: string): Promise<OrderData[]> { /* GET /api/v3/openOrders */ }
   async fetchTradeHistoryRange(symbol: string, startMs: number, endMs: number): Promise<TradeData[]> { /* GET /api/v3/myTrades */ }
 
@@ -126,7 +134,7 @@ export class BinanceServerExchange implements IServerExchange {
 | **Символы** | `symbol: "BTCUSDT"`, `pair: "BTC/USDT"` | `BTCUSDT` | `BTCUSDT` | Внутри адаптера конвертируйте `BTCUSDT ↔ BTC-USDT` (`product_id`) |
 | **`fetchSpotInstruments`** | `tickSize`, `qtyStep`, `quotePrecision`, `minOrderQty/maxOrderQty`, `minOrderAmt/maxOrderAmt` | `priceFilter.tickSize`, `lotSizeFilter.basePrecision` | `PRICE_FILTER.tickSize`, `LOT_SIZE.stepSize`, `NOTIONAL.minNotional` | `price_increment`, `base_increment`, `quote_increment`, `base_min_size`, `quote_min_size` |
 | **`fetchSpotTickers(symbols?)`** | `{ [SYMBOL]: { price, change24h } }` | `symbol` если передан 1, иначе все спот-тикеры | Передавайте `?symbols=[...]` чтобы не качать 2500 пар | `best_bid_ask?product_ids=...` |
-| **`fetchSpotKlines?`** *(опц.)* | `SpotKlineCandle[]` (от старых к новым: `startTime`, `open`, `high`, `low`, `close`) | `/v5/market/kline` (разворачиваем в хронологический порядок) | `/api/v3/klines?interval=15m` | `/market/products/{id}/candles` |
+| **`fetchSpotKlines?`** *(опц.)* | `SpotKlineCandle[]` (от старых к новым: `timestamp`, `open`, `high`, `low`, `close`) | `/v5/market/kline` (разворачиваем в хронологический порядок) | `/api/v3/klines?interval=15m` | `/market/products/{id}/candles` |
 | **`getBalance(coin, mode)`** | `wallet` = полный баланс; `available` = свободный (без заблокированного в ордерах) | `UNIFIED` (`wallet - locked - IM - bonus`) с fallback на `SPOT` | `wallet = free + locked`, `available = free` | `wallet = available + hold`, `available = available` |
 | **`fetchTradeHistoryRange`** | `TradeData[]` уже **с учётом комиссий** и `orderLinkId` (`clientOrderId`) | Чанки по 7 дней + `feeCurrency` (base/quote) | `/api/v3/myTrades` (пагинация по `fromId`/`startTime`, `commission`/`commissionAsset`) | `/orders/historical/fills` (`commission`, `client_order_id`) |
 | **`createMarketOrder`** | `marketUnit: 'baseCoin'` (монеты) или `'quoteCoin'` (сумма в USDT для `trailing_buy`) | `marketUnit: 'baseCoin' \| 'quoteCoin'` + `qty` | `quantity` (для `baseCoin`) или `quoteOrderQty` (для `quoteCoin`) | `base_size` (для `baseCoin`) или `quote_size` (для `quoteCoin`) |

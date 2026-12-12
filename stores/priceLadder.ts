@@ -1,23 +1,19 @@
 import { defineStore } from 'pinia'
+import { computed } from 'vue'
+import { useAuthStore } from '~/stores/auth'
 import { useLocalStorage } from '@vueuse/core'
 import { normalizeLegacyPair } from '~/utils/constants'
 import type {
   LadderMergedGroup,
-  LadderSellAttribution,
 } from '~/utils/priceLadderModel'
 
-const MAX_ATTRIBUTIONS_PER_PAIR = 100
-
 export const usePriceLadderStore = defineStore('priceLadder', () => {
+  const auth = useAuthStore()
+  const groupsKey = computed(() => `trading_ladder_merged_groups:${auth.storageId}`)
   const mergedGroupsByPair = useLocalStorage<Record<string, LadderMergedGroup[]>>(
-    'trading_ladder_merged_groups',
+    groupsKey,
     {}
   )
-  const sellAttributionsByPair = useLocalStorage<Record<string, LadderSellAttribution[]>>(
-    'trading_ladder_sell_attributions',
-    {}
-  )
-
   const config = useRuntimeConfig()
   const exchangeId = (config.public.exchange || 'bybit').trim().toLowerCase()
 
@@ -36,15 +32,8 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
 
   const migratedMerged = migrateLegacyRecordKeys(mergedGroupsByPair.value)
   if (migratedMerged.changed) mergedGroupsByPair.value = migratedMerged.next
-  const migratedAttrs = migrateLegacyRecordKeys(sellAttributionsByPair.value)
-  if (migratedAttrs.changed) sellAttributionsByPair.value = migratedAttrs.next
-
   const getMergedGroups = (pair: string): LadderMergedGroup[] => {
     return mergedGroupsByPair.value[pair] ?? []
-  }
-
-  const getSellAttributions = (pair: string): LadderSellAttribution[] => {
-    return sellAttributionsByPair.value[pair] ?? []
   }
 
   const mergeBlocks = (pair: string, sourceOrderIds: string[]) => {
@@ -95,23 +84,6 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
     return true
   }
 
-  const recordBlockSellAttribution = (pair: string, sourceOrderIds: string[], qty: number) => {
-    if (!pair || sourceOrderIds.length === 0 || !Number.isFinite(qty) || qty <= 0) return
-
-    const existing = getSellAttributions(pair)
-    const entry: LadderSellAttribution = {
-      id: `sell-attr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      sourceOrderIds: [...new Set(sourceOrderIds)],
-      qty,
-      createdAt: Date.now(),
-    }
-
-    sellAttributionsByPair.value = {
-      ...sellAttributionsByPair.value,
-      [pair]: [...existing, entry].slice(-MAX_ATTRIBUTIONS_PER_PAIR),
-    }
-  }
-
   const syncRecordFromStorage = <T>(
     key: string,
     target: { value: Record<string, T> }
@@ -133,18 +105,14 @@ export const usePriceLadderStore = defineStore('priceLadder', () => {
   }
 
   const syncFromStorage = () => {
-    syncRecordFromStorage('trading_ladder_merged_groups', mergedGroupsByPair)
-    syncRecordFromStorage('trading_ladder_sell_attributions', sellAttributionsByPair)
+    syncRecordFromStorage(groupsKey.value, mergedGroupsByPair)
   }
 
   return {
     mergedGroupsByPair,
-    sellAttributionsByPair,
     getMergedGroups,
-    getSellAttributions,
     mergeBlocks,
     unmergeBlock,
-    recordBlockSellAttribution,
     syncFromStorage,
   }
 })

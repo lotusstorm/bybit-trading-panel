@@ -53,7 +53,18 @@ export const useAuthStore = defineStore('auth', () => {
         }
     }
 
-    const isAuthenticated = computed(() => !!token.value)
+    // Only used for local cache names. The server verifies the signature and account on each request.
+    const storageId = computed(() => {
+        if (!token.value) return ''
+        try {
+            const encoded = token.value.split('.')[1] ?? ''
+            const { scope } = JSON.parse(atob(encoded.replaceAll('-', '+').replaceAll('_', '/')))
+            return typeof scope === 'string' && /^[a-z0-9_-]+$/.test(scope) ? scope : ''
+        } catch {
+            return ''
+        }
+    })
+    const isAuthenticated = computed(() => Boolean(storageId.value))
 
-    return { token, setToken, logout, syncFromStorage, isAuthenticated }
+    return { token, storageId, setToken, logout, syncFromStorage, isAuthenticated }
 })

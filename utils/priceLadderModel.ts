@@ -41,6 +41,7 @@ export interface LadderTradeLike {
 }
 
 interface LadderOrderLike {
+  sourceOrderIds?: string[]
   id: string
   type: OrderSide | string
   price: number
@@ -83,7 +84,7 @@ export interface LadderAutoSellRule {
   armed?: boolean
   highWater?: number
   trailStopPrice?: number
-  status?: 'active' | 'triggered' | 'failed'
+  status?: 'active' | 'pending' | 'triggered' | 'failed'
   lastError?: string
   enabled: boolean
   createdAt: number
@@ -121,14 +122,6 @@ export interface BlockOrderCoverage {
 const toRuleList = (entry?: LadderAutoSellRule | LadderAutoSellRule[]): LadderAutoSellRule[] => {
   if (!entry) return []
   return Array.isArray(entry) ? entry : [entry]
-}
-
-const blockMatchesOrderLink = (
-  block: LadderBuyBlock,
-  decoded: { kind: 'single' | 'merged'; sourceSuffix: string } | null
-): boolean => {
-  if (!decoded) return false
-  return block.sourceOrderIds.some(sourceId => sourceIdMatchesOrderLink(sourceId, decoded))
 }
 
 export const computeBlockOrderCoverage = ({
@@ -186,30 +179,56 @@ export const computeBlockOrderCoverage = ({
     return Math.max(0, entry.block.qty - entry.limitOrderQty - entry.triggerQty)
   }
 
-  // 2a. Exact match by exchange orderLinkId tag (100% deterministic for panel-created Limit Sell orders).
-  // Single-lot tags (blk_...) always stay on their owning block even if triggers or duplicate limit orders
-  // already exceed 100%, so tagged orders never leak onto neighbor blocks and over-allocation is surfaced.
-  // Merged-group tags (mrg_...) cap at block.qty - limitOrderQty so unmerged groups distribute remainder cleanly.
-  for (const sellOrder of realSellOrders) {
-    if (sellOrder.remainingQty <= LADDER_QTY_EPSILON || !sellOrder.orderLinkId) continue
-    const decoded = decodeBlockOrderLinkId(sellOrder.orderLinkId)
-    if (!decoded) continue
-    const matchingBlock = blocks.find((block) => {
-      if (!blockMatchesOrderLink(block, decoded)) return false
-      if (decoded.kind === 'single') return true
-      const entry = stateById.get(block.id)
-      return Boolean(entry && entry.block.qty - entry.limitOrderQty > LADDER_QTY_EPSILON)
-    })
-    if (!matchingBlock) continue
-    const entry = stateById.get(matchingBlock.id)!
-    const take = decoded.kind === 'single'
-      ? sellOrder.remainingQty
-      : Math.min(sellOrder.remainingQty, Math.max(0, entry.block.qty - entry.limitOrderQty))
-    if (take > LADDER_QTY_EPSILON) {
-      entry.limitOrderQty += take
-      entry.linkedOrderIds.add(sellOrder.id)
-      entry.linkedOrderAllocations[sellOrder.id] = (entry.linkedOrderAllocations[sellOrder.id] ?? 0) + take
-      sellOrder.remainingQty -= take
+  const allocatedBySource = new Map<string, number>()
+  const allocate = (order: typeof realSellOrders[number], block: LadderBuyBlock, source: string, qty: number) => {
+    const entry = stateById.get(block.id)!
+    entry.limitOrderQty += qty
+    entry.linkedOrderIds.add(order.id)
+    entry.linkedOrderAllocations[order.id] = (entry.linkedOrderAllocations[order.id] ?? 0) + qty
+    allocatedBySource.set(source, (allocatedBySource.get(source) ?? 0) + qty)
+    order.remainingQty -= qty
+  }
+
+  // Reserve single-source limits first, even when a merged limit has a lower price.
+  for (const order of realSellOrders) {
+    const decoded = decodeBlockOrderLinkId(order.orderLinkId)
+    if (decoded?.kind !== 'single') continue
+    for (const block of blocks) {
+      const source = block.sourceOrderIds.find(id => sourceIdMatchesOrderLink(id, decoded))
+      if (!source) continue
+      allocate(order, block, source, order.remainingQty)
+      break
+    }
+  }
+
+  // Keep the original purchases across regrouping, without using a lot twice.
+  for (const order of realSellOrders) {
+    if (order.remainingQty <= LADDER_QTY_EPSILON) continue
+    if (order.sourceOrderIds?.length) {
+      const sources = new Set(order.sourceOrderIds)
+      const lots = blocks.flatMap(block => block.constituentLots
+        .filter(lot => sources.has(lot.sourceOrderId)).map(lot => ({ block, lot })))
+        .toSorted((a, b) => a.lot.timestamp - b.lot.timestamp)
+      for (const { block, lot } of lots) {
+        if (order.remainingQty <= LADDER_QTY_EPSILON) break
+        const free = lot.qty - (allocatedBySource.get(lot.sourceOrderId) ?? 0)
+        if (free > LADDER_QTY_EPSILON) allocate(order, block, lot.sourceOrderId, Math.min(order.remainingQty, free))
+      }
+      // A tagged remainder must not spill onto an unrelated purchase.
+      order.remainingQty = 0
+      continue
+    }
+
+    // Older merged orders have only the first source encoded in the tag.
+    const decoded = decodeBlockOrderLinkId(order.orderLinkId)
+    if (decoded?.kind !== 'merged') continue
+    for (const block of blocks) {
+      const source = block.sourceOrderIds.find(id => sourceIdMatchesOrderLink(id, decoded))
+      if (!source) continue
+      const free = block.qty - stateById.get(block.id)!.limitOrderQty
+      if (free <= LADDER_QTY_EPSILON) continue
+      allocate(order, block, source, Math.min(order.remainingQty, free))
+      break
     }
   }
 
@@ -426,8 +445,8 @@ export const computeOrderLinkEstimates = ({
   for (const [blockId, cov] of Object.entries(coverage)) {
     const block = blockById.get(blockId)
     if (!block || block.entryPrice <= 0 || cov.linkedOrderIds.length === 0) continue
-    const weight = Math.max(cov.limitOrderQty, LADDER_QTY_EPSILON) / cov.linkedOrderIds.length
     for (const orderId of cov.linkedOrderIds) {
+      const weight = cov.linkedOrderAllocations?.[orderId] ?? cov.limitOrderQty / cov.linkedOrderIds.length
       const existing = agg.get(orderId) ?? { cost: 0, weight: 0, blockIds: new Set<string>() }
       existing.cost += block.entryPrice * weight
       existing.weight += weight
@@ -637,12 +656,8 @@ export const buildPriceLadderBlocks = ({
       consumedLotIds.add(sourceOrderId)
     }
 
-    if (matchingLots.length >= 2) {
-      blocks.push(createBlock(group.id, matchingLots, true))
-    } else if (matchingLots.length === 1 && matchingLots[0]) {
-      // Single remaining open lot from a merged group falls back to normal block
-      blocks.push(createBlock(matchingLots[0].sourceOrderId, [matchingLots[0]], false))
-    }
+    // A remaining leg can still have an active server rule keyed by the group id.
+    if (matchingLots.length > 0) blocks.push(createBlock(group.id, matchingLots, true))
   }
 
   for (const lot of openLots) {

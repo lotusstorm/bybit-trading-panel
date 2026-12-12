@@ -1,16 +1,10 @@
 import { useServerExchange } from '~/server/exchanges'
 import {
-  getRecentTriggerLivePrice,
   getServerTriggerById,
   isTriggerExecuting,
-  recordTriggerLivePrice,
   saveServerTrigger,
 } from '~/server/utils/autoTriggerStore'
-import {
-  getSpotInstrumentRules,
-  normalizeSpotMarketOrder,
-  type PublicSpotInstrumentRules,
-} from '~/server/utils/instrumentRules'
+import { normalizeSpotMarketBuyQuote } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
 import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
@@ -24,7 +18,7 @@ import {
   type ServerAutoTriggerRule,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
-import { isHttpStatusCode } from '~/utils/httpErrors'
+import { getTriggerChecks, validateTriggerQty } from '~/server/utils/triggerValidation'
 
 const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
 
@@ -67,37 +61,12 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже исполняется на бирже' })
   }
 
-  const existing = getServerTriggerById(rawId, exchange.id)
+  const existing = getServerTriggerById(rawId, exchange.storageId)
   if (!existing || existing.status !== 'active') {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже сработал или был удалён' })
   }
   if (existing.mode !== 'trailing' && existing.mode !== 'trailing_buy') {
     throw createError({ statusCode: 400, statusMessage: 'Процент трейлинг-стопа можно менять только у TRL триггеров' })
-  }
-
-  const fetchLivePriceForArmed = async (symbol: string): Promise<number> => {
-    try {
-      const tickers = await exchange.fetchSpotTickers([symbol])
-      const fetched = tickers[symbol.toUpperCase()]?.price ?? 0
-      if (Number.isFinite(fetched) && fetched > 0) {
-        recordTriggerLivePrice(symbol, fetched, exchange.id)
-        return fetched
-      }
-    } catch {
-      // Handled by caller when livePrice remains 0
-    }
-    return 0
-  }
-
-  let livePrice = getRecentTriggerLivePrice(existing.symbol, exchange.id)
-  if (existing.armed && !(livePrice > 0)) {
-    livePrice = await fetchLivePriceForArmed(existing.symbol)
-    if (!(livePrice > 0)) {
-      throw createError({
-        statusCode: 503,
-        statusMessage: 'Не удалось получить текущую цену для безопасного пересчёта активного стопа',
-      })
-    }
   }
 
   const volatility = trailStrategy === 'atr' ? await getSpotVolatility(exchange, existing.symbol) : null
@@ -112,71 +81,26 @@ export default defineEventHandler(async (event) => {
   }
   const fallbackPct = Number.isFinite(rawTrailPct) && rawTrailPct > 0 ? rawTrailPct : existing.trailPct
 
-  const initial = computeUpdatedTrailPctRule(existing, fallbackPct, { livePrice, ...updateOptions })
-  if (!initial.ok) {
-    throw createError({ statusCode: initial.statusCode, statusMessage: initial.error })
-  }
-
-  // Validate base-coin sell & base-coin trailing_buy against exchange min/max notional rules
-  let fetchedRules: PublicSpotInstrumentRules | null = null
-  if (!isQuoteBuyTrigger(existing)) {
-    try {
-      fetchedRules = await getSpotInstrumentRules(exchange, existing.symbol)
-      normalizeSpotMarketOrder(
-        {
-          symbol: existing.symbol,
-          side: isBuyTriggerRule(existing) ? 'Buy' : 'Sell',
-          orderType: 'Market',
-          qty: existing.qty,
-          price: getValidationFloorPrice(initial.rule),
-        },
-        fetchedRules
-      )
-    } catch (error) {
-      if (isHttpStatusCode(error, 400)) {
-        throw error
-      }
-    }
-  }
-
-  // Re-verify synchronously after async calls so state transitions (arming, ratcheting, sibling qty trim, execution) have zero TOCTOU gap
-  let latest = getServerTriggerById(rawId, exchange.id)
-  let latestLivePrice = getRecentTriggerLivePrice(latest?.symbol ?? existing.symbol, exchange.id) || livePrice
-  if (latest?.armed && !(latestLivePrice > 0)) {
-    latestLivePrice = await fetchLivePriceForArmed(latest.symbol)
-    if (!(latestLivePrice > 0)) {
-      throw createError({
-        statusCode: 503,
-        statusMessage: 'Не удалось получить текущую цену для безопасного пересчёта активного стопа',
-      })
-    }
-    latest = getServerTriggerById(rawId, exchange.id)
-  }
-
+  const { rules, livePrice } = await getTriggerChecks(exchange, existing.symbol)
+  const latest = getServerTriggerById(rawId, exchange.storageId)
   if (isTriggerExecuting(rawId)) {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже исполняется на бирже' })
   }
 
-  const finalCheck = computeUpdatedTrailPctRule(latest, fallbackPct, { livePrice: latestLivePrice, ...updateOptions })
+  const finalCheck = computeUpdatedTrailPctRule(latest, fallbackPct, { livePrice, ...updateOptions })
   if (!finalCheck.ok) {
     throw createError({ statusCode: finalCheck.statusCode, statusMessage: finalCheck.error })
   }
 
-  // Re-check notional synchronously on the latest rule qty/stop in case a sibling trigger trimmed latest.qty mid-await
-  if (fetchedRules && !isQuoteBuyTrigger(finalCheck.rule)) {
-    normalizeSpotMarketOrder(
-      {
-        symbol: finalCheck.rule.symbol,
-        side: isBuyTriggerRule(finalCheck.rule) ? 'Buy' : 'Sell',
-        orderType: 'Market',
-        qty: finalCheck.rule.qty,
-        price: getValidationFloorPrice(finalCheck.rule),
-      },
-      fetchedRules
-    )
+  const rule = finalCheck.rule
+  if (isQuoteBuyTrigger(rule)) {
+    normalizeSpotMarketBuyQuote({ symbol: rule.symbol, quoteAmount: rule.quoteAmount! }, rules)
+  } else {
+    const qty = validateTriggerQty(rule.symbol, isBuyTriggerRule(rule) ? 'Buy' : 'Sell', rule.qty, rules, livePrice, getValidationFloorPrice(rule))
+    if (qty !== rule.qty) throw createError({ statusCode: 409, statusMessage: 'Изменился шаг объёма инструмента' })
   }
 
-  const saved = saveServerTrigger(finalCheck.rule, { exchangeId: exchange.id })
+  const saved = saveServerTrigger(finalCheck.rule, { exchangeId: exchange.storageId })
   if (!saved) {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже сработал или был удалён' })
   }

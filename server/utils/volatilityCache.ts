@@ -8,7 +8,7 @@ const VOLATILITY_STALE_FALLBACK_MS = 15 * 60_000
 const MAX_VOLATILITY_CACHE = 100
 const KLINE_FETCH_LIMIT = 20
 
-type VolatilityExchangePort = Pick<IServerExchange, 'id' | 'fetchSpotKlines'>
+type VolatilityExchangePort = Pick<IServerExchange, 'id' | 'fetchSpotKlines' | 'storageId'>
 
 const cacheByKey = new Map<string, SpotVolatilitySnapshot>()
 const inFlightByKey = new Map<string, Promise<SpotVolatilitySnapshot | null>>()
@@ -33,7 +33,7 @@ export const getSpotVolatility = async (
   const cleaned = rawSymbol.trim().toUpperCase().replace('/', '')
   if (!cleaned) return null
   const symbol = normalizeLegacySymbol(cleaned, exchange.id)
-  const key = `${exchange.id}:${symbol}`
+  const key = `${exchange.storageId ?? exchange.id}:${symbol}`
   const now = Date.now()
 
   const cached = cacheByKey.get(key)

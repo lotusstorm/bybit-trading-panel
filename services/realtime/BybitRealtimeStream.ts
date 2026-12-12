@@ -39,12 +39,15 @@ interface WalletPayload {
 }
 
 interface BybitOrderPayload {
+  category?: string
   orderId: string
   orderLinkId?: string
   symbol: string
   side: 'Buy' | 'Sell'
   price: string
   qty: string
+  triggerPrice?: string
+  takeProfit?: string
   leavesQty?: string
   avgPrice?: string
   cumExecQty?: string
@@ -52,14 +55,14 @@ interface BybitOrderPayload {
 }
 
 const ACTIVE_STATUSES = new Set(['New', 'PartiallyFilled', 'Untriggered'])
-const CLOSED_STATUSES = new Set(['Filled', 'Cancelled', 'Rejected', 'Deactivated'])
+const CLOSED_STATUSES = new Set(['Filled', 'Cancelled', 'PartiallyFilledCanceled', 'Rejected', 'Deactivated'])
 
 export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate => {
   const leaves = parseFloat(raw.leavesQty ?? '')
   const cumExec = parseFloat(raw.cumExecQty ?? '')
   const rawQty = parseFloat(raw.qty)
   // On Filled orders (especially quote-unit Market Buys where raw.qty is USDT), prefer cumExecQty (actual filled base qty)
-  const qty = raw.orderStatus === 'Filled' && Number.isFinite(cumExec) && cumExec > 0
+  const qty = CLOSED_STATUSES.has(raw.orderStatus) && Number.isFinite(cumExec) && cumExec > 0
     ? cumExec
     : Number.isFinite(leaves) && leaves > 0
       ? leaves
@@ -71,18 +74,22 @@ export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate 
   return {
     orderId: raw.orderId,
     orderLinkId: raw.orderLinkId || undefined,
+    takeProfit: Number(raw.takeProfit) || undefined,
     symbol: raw.symbol,
     side: raw.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-    price: Number.isFinite(parsedPrice) ? parsedPrice : 0,
+    price: parsedPrice > 0 ? parsedPrice : Number(raw.triggerPrice) || 0,
     qty,
     avgPrice: Number.isFinite(avgPrice) && avgPrice > 0 ? avgPrice : undefined,
     status: raw.orderStatus,
     isActive: ACTIVE_STATUSES.has(raw.orderStatus),
     isFilled: raw.orderStatus === 'Filled',
-    isPartiallyFilled: raw.orderStatus === 'PartiallyFilled',
+    isPartiallyFilled: raw.orderStatus === 'PartiallyFilled' || raw.orderStatus === 'PartiallyFilledCanceled',
     isClosed: CLOSED_STATUSES.has(raw.orderStatus),
   }
 }
+
+export const mapSpotOrderUpdates = (rows: BybitOrderPayload[]) =>
+  rows.filter(row => row.category === 'spot').map(mapBybitOrderPayload)
 
 export const createBybitRealtimeStream = (options: {
   exchangeName: string
@@ -183,7 +190,7 @@ export const createBybitRealtimeStream = (options: {
 
       if (msg.topic === 'order') {
         const rawList = Array.isArray(msg.data) ? msg.data as BybitOrderPayload[] : []
-        const normalized = rawList.map(mapBybitOrderPayload)
+        const normalized = mapSpotOrderUpdates(rawList)
         const currentSymbol = market.activePair.replace('/', '')
 
         for (const update of normalized) {
@@ -196,6 +203,7 @@ export const createBybitRealtimeStream = (options: {
               qty: update.qty,
               status: update.status,
               orderLinkId: update.orderLinkId,
+              takeProfit: update.takeProfit,
             })
           } else if (update.isClosed) {
             orders.removeOrder(update.orderId)
@@ -272,7 +280,7 @@ export const createBybitRealtimeStream = (options: {
       }
     }
 
-    if (auth.token) {
+    if (auth.isAuthenticated) {
       if (privateStatus.value === 'CLOSED') {
         privateOpen()
       } else if (privateStatus.value === 'OPEN') {
@@ -287,13 +295,14 @@ export const createBybitRealtimeStream = (options: {
   }
 
   const authenticatePrivate = async (ws: WebSocket) => {
-    if (!auth.token) return false
+    if (!auth.isAuthenticated) return false
+    const token = auth.token
 
     try {
       const { apiKey, expires, signature } = await useApiFetch<{ apiKey: string; expires: number; signature: string }>('/api/exchange/ws-auth', {
         headers: { Authorization: `Bearer ${auth.token}` },
       })
-      if (!auth.token) return false
+      if (!token || token !== auth.token) return false
       return safeSend(ws, {
         op: 'auth',
         args: [apiKey, expires, signature],
@@ -317,7 +326,12 @@ export const createBybitRealtimeStream = (options: {
     }
   })
 
-  watch(() => auth.token, (newToken) => {
+  watch(() => auth.storageId, (newToken, previous) => {
+    if (previous && newToken && previous !== newToken) {
+      privateClose()
+      privateOpen()
+      return
+    }
     if (newToken && privateStatus.value === 'CLOSED') {
       privateOpen()
     } else if (!newToken && privateStatus.value !== 'CLOSED') {

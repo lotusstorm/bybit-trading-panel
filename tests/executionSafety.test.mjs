@@ -1,0 +1,499 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { sleep, spawnSync } from 'bun'
+import { afterEach, test } from 'bun:test'
+import { registerServerExchange } from '../server/exchanges/index.ts'
+import { BybitServerExchange, bybitStorageId } from '../server/exchanges/bybit/adapter.ts'
+import {
+  clearFinishedServerTriggers, getServerTriggerById, getTriggersFilePath, listServerTriggers,
+  removeServerTriggerById, removeServerTriggersByIds, saveServerTrigger, upsertServerTrigger,
+} from '../server/utils/autoTriggerStore.ts'
+import { executeMarket, recoverPendingOrders } from '../server/utils/marketExecution.ts'
+import { prepareSellCheck, validateSellSnapshot } from '../server/utils/sellGuard.ts'
+import { isTelegramNotifyConfigured, notifyTelegram } from '../server/utils/telegramNotify.ts'
+import { getTriggerChecks, normalizeTriggerTarget, validateTriggerQty } from '../server/utils/triggerValidation.ts'
+import { sellTriggerSignature } from '../utils/sellSnapshot.ts'
+
+const pair = 'MOCK/USDT'
+const symbol = 'MOCKUSDT'
+const instrument = { pair, symbol, tickSize: '0.001', qtyStep: '0.01', minOrderAmt: 5, maxMarketOrderQty: 3, maxOrderQty: 100 }
+const base = { id: 'sale', pair, blockId: 'order-A', sourceOrderIds: ['order-A'], mode: 'auto', entryPrice: 100, qty: 1, blockQty: 2, profitPct: 5 }
+const filled = (qty = 1, status = 'filled') => ({
+  status, orderId: 'first', filledQty: qty, filledValue: qty * 107, avgPrice: 107, updatedAt: Date.now(),
+})
+const scopes = []
+const fixture = () => {
+  const scope = 'zztest_' + crypto.randomUUID()
+  scopes.push(scope)
+  const calls = []
+  const exchange = {
+    id: scope, storageId: scope, displayName: 'Mock', isConfigured: () => true,
+    fetchSpotInstrument: async () => instrument,
+    createMarketOrder: async order => { calls.push(order); return { orderId: 'first' } },
+    getOrderState: async () => filled(),
+  }
+  const save = (input = {}) => upsertServerTrigger({ ...base, ...input, exchangeId: scope })
+  const read = (id = 'sale') => getServerTriggerById(id, scope)
+  return { exchange, save, read, scope, calls }
+}
+afterEach(() => {
+  for (const scope of scopes.splice(0)) {
+    fs.rmSync(getTriggersFilePath(scope), { force: true })
+    fs.rmSync(path.join('.data', 'executions-cache', scope), { recursive: true, force: true })
+  }
+})
+
+test('legacy rules need explicit scope approval and do not cross networks or accounts', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-scope-'))
+  const scope = bybitStorageId('sample', false)
+  const other = [bybitStorageId('sample', true), bybitStorageId('second', false)]
+  const data = path.join(tmp, '.data')
+  fs.mkdirSync(data)
+  const legacy = path.join(data, 'auto-triggers.json')
+  const target = path.join(data, 'auto-triggers-' + scope + '.json')
+  const raw = JSON.stringify([{ ...base, symbol, status: 'active' }])
+  const store = path.resolve('server/utils/autoTriggerStore.ts')
+  const count = key => {
+    const result = spawnSync([process.execPath, '--no-env-file', '-e',
+      `import {listActiveServerTriggers} from ${JSON.stringify(store)}; console.log(listActiveServerTriggers('${key}').length)`],
+    { cwd: tmp })
+    assert.equal(result.exitCode, 0, result.stderr.toString())
+    return Number(result.stdout.toString())
+  }
+  try {
+    fs.writeFileSync(legacy, raw)
+    assert.equal(count(scope), 0)
+    fs.writeFileSync(target + '.migrate', '')
+    for (const key of other) assert.equal(count(key), 0)
+    assert.equal(count(scope), 1)
+    assert.equal(count(scope), 1)
+    assert.equal(fs.readFileSync(legacy + '.bak', 'utf8'), raw)
+    assert.equal(fs.readFileSync(target, 'utf8'), raw)
+    assert.equal(fs.existsSync(legacy), false)
+    assert.equal(fs.existsSync(target + '.migrate'), false)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('failed rename aborts deletion and prevents submission before durable pending state', async () => {
+  const { exchange, save, scope, calls, read } = fixture()
+  const rule = save()
+  const rename = fs.renameSync
+  fs.renameSync = (from, to) => {
+    if (to === getTriggersFilePath(scope)) throw new Error('Simulated write error')
+    return rename(from, to)
+  }
+  try {
+    assert.throws(() => removeServerTriggerById(rule.id, scope))
+    await assert.rejects(executeMarket(exchange, rule, 110))
+    assert.equal(read().status, 'active')
+    assert.equal(calls.length, 0)
+    assert.equal(JSON.parse(fs.readFileSync(getTriggersFilePath(scope)))[0].status, 'active')
+  } finally {
+    fs.renameSync = rename
+  }
+})
+
+test('lost response leaves one durable pending order, restart reconciles without a second submission', async () => {
+  const { exchange, save, scope, read } = fixture()
+  const rule = save()
+  let sent = 0
+  exchange.createMarketOrder = async order => {
+    const persisted = JSON.parse(fs.readFileSync(getTriggersFilePath(scope)))[0]
+    assert.equal(persisted.orderLinkId, order.orderLinkId)
+    assert.equal(persisted.status, 'pending')
+    sent++
+    throw new Error('timeout')
+  }
+  exchange.getOrderState = async () => { throw new Error('offline') }
+  assert.equal((await executeMarket(exchange, rule, 110)).status, 'pending')
+  assert.equal(removeServerTriggerById('sale', scope), false)
+  clearFinishedServerTriggers(pair, scope)
+  assert.equal(read().status, 'pending')
+  await executeMarket(exchange, rule, 110)
+  assert.equal(sent, 1)
+
+  const module = path.resolve('server/utils/marketExecution.ts')
+  const result = spawnSync([process.execPath, '--no-env-file', '-e', `
+    import {recoverPendingOrders} from ${JSON.stringify(module)}
+    await recoverPendingOrders({
+      id: '${scope}', storageId: '${scope}',
+      fetchSpotInstrument: async () => (${JSON.stringify(instrument)}),
+      createMarketOrder: () => process.exit(2),
+      getOrderState: async q => q.orderLinkId === '${read().orderLinkId}' ? ${JSON.stringify(filled())} : null,
+    })`])
+  assert.equal(result.exitCode, 0, result.stderr.toString())
+  const settled = JSON.parse(fs.readFileSync(getTriggersFilePath(scope)))[0]
+  assert.equal(settled.status, 'triggered')
+  assert.equal(settled.triggeredPrice, 107)
+})
+
+for (const qty of [0, 0.4, 1]) {
+  test(`market ACK alone never changes siblings, settlement uses actual quantity ${qty}`, async () => {
+    const { exchange, save, read, calls } = fixture()
+    save({ id: 'other', qty: 2 })
+    const rule = save()
+    exchange.getOrderState = async () => { throw new Error('disconnected') }
+    await executeMarket(exchange, rule, 110)
+    assert.equal(read().status, 'pending')
+    assert.equal(read('other').qty, 2)
+    exchange.getOrderState = async () => filled(qty, qty === 1 ? 'filled' : 'cancelled')
+    await recoverPendingOrders(exchange)
+    assert.equal(read().status, qty ? 'triggered' : 'failed')
+    if (qty) {
+      assert.equal(read().qty, qty)
+      assert.equal(read().partial, qty < 1)
+      assert.equal(read().triggeredPrice, 107)
+    }
+    assert.equal(read('other').qty, 2 - qty)
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('duplicate client ID is looked up once without re-submission', async () => {
+  const { exchange, save } = fixture()
+  let attempts = 0
+  exchange.createMarketOrder = async () => {
+    attempts++
+    throw Object.assign(new Error('110072: duplicate'), { statusCode: 400 })
+  }
+  assert.equal((await executeMarket(exchange, save(), 110)).status, 'triggered')
+  assert.equal(attempts, 1)
+})
+
+test('atomic multi-delete refuses a missing or executing member', () => {
+  const { save, scope } = fixture()
+  save()
+  save({ id: 'two' })
+  assert.equal(removeServerTriggersByIds(['sale', 'missing'], scope), false)
+  assert.equal(listServerTriggers(pair, scope).length, 2)
+  assert.equal(removeServerTriggersByIds(['sale', 'two'], scope), true)
+  assert.equal(listServerTriggers(pair, scope).length, 0)
+})
+
+test('manual sale refuses changed history, orders and rules even after the last await', async () => {
+  const { exchange, save } = fixture()
+  const history = [{ id: 'a', orderId: 'A', type: 'BUY', price: 100, qty: 1, timestamp: Date.now() - 5000 }]
+  exchange.getActiveOrders = async () => []
+  exchange.fetchTradeHistoryRange = async () => history
+  const snapshot = { ...base, blockQty: 1, method: 'fifo', lockedQty: 0, orders: '[]', triggers: '[]' }
+  validateSellSnapshot(snapshot, 1)
+  assert.throws(() => validateSellSnapshot(snapshot, 2))
+  const check = await prepareSellCheck(exchange, symbol, pair, snapshot)
+  check()
+  const rule = save()
+  assert.throws(check)
+  snapshot.triggers = sellTriggerSignature([rule], pair, rule.blockId)
+  exchange.getActiveOrders = async () => [{ id: 'L', type: 'SELL', qty: 1, price: 120 }]
+  await assert.rejects(prepareSellCheck(exchange, symbol, pair, snapshot))
+  exchange.getActiveOrders = async () => []
+  history.push({ id: 's', type: 'SELL', price: 110, qty: 1, timestamp: Date.now() })
+  await assert.rejects(prepareSellCheck(exchange, symbol, pair, snapshot))
+})
+
+test('price moves retain sub-percent precision, reject crossed targets, invalid notional and missing filters', async () => {
+  const { exchange } = fixture()
+  assert.equal(normalizeTriggerTarget(101.004, 'Sell', instrument, 101.001, true), 101.004)
+  assert.equal(normalizeTriggerTarget(101.0041, 'Sell', instrument, 101.001, true), 101.005)
+  assert.throws(() => normalizeTriggerTarget(101.004, 'Sell', instrument, 101.004, true))
+  assert.throws(() => validateTriggerQty(symbol, 'Sell', 0.05, instrument, 99, 110))
+  assert.throws(() => validateTriggerQty(symbol, 'Sell', 0.05, instrument, 110, 98))
+  assert.throws(() => validateTriggerQty(symbol, 'Sell', 4, instrument, 110))
+  exchange.fetchSpotInstrument = async () => { throw new Error('timeout') }
+  await assert.rejects(getTriggerChecks(exchange, symbol), { statusCode: 503 })
+})
+
+test('spot order lookup checks symbol and client ID, then reads partial cancellation from history', async () => {
+  const exchange = new BybitServerExchange({ apiKey: 'fixture', apiSecret: 'fixture', testnet: true })
+  exchange.client.lookupOrder = async (_, history) => ({ retCode: 0, result: { list: [{
+    orderId: 'remote', symbol, orderLinkId: history ? 'wanted' : 'wrong', orderStatus: 'PartiallyFilledCanceled',
+    qty: '1', cumExecQty: '0.4', cumExecValue: '40', avgPrice: '', updatedTime: '50',
+  }] } })
+  const result = await exchange.getOrderState({ symbol, orderLinkId: 'wanted' })
+  assert.equal(result.status, 'cancelled')
+  assert.equal(result.filledQty, 0.4)
+  assert.equal(result.avgPrice, 100)
+})
+
+test('stale REST response cannot trigger a new or previously existing rule after a WS tick', async () => {
+  await withWatcher(async ({ exchange, tick, poll, save, calls, read }) => {
+    save()
+    let release
+    exchange.fetchSpotTickers = () => new Promise(resolve => { release = resolve })
+    poll()
+    tick(99)
+    save({ id: 'new' })
+    release({ [symbol]: { price: 108 } })
+    await sleep(10)
+    assert.equal(calls.length, 0)
+    assert.equal(read('new').status, 'active')
+  })
+})
+
+for (const reversed of [false, true]) {
+  test(`both sell legs observe 110 → 104 with delayed acknowledgement, reversed=${reversed}`, async () => {
+    await withWatcher(async ({ exchange, tick, save, calls, read }) => {
+      const trailing = { id: 'trail', mode: 'trailing', trailPct: 1, profitPct: 6 }
+      save(reversed ? base : trailing)
+      save(reversed ? trailing : base)
+      let release
+      exchange.createMarketOrder = async order => {
+        calls.push(order)
+        if (calls.length === 1) await new Promise(resolve => { release = resolve })
+        return { orderId: 'first' }
+      }
+      tick(110)
+      await sleep(5)
+      assert.equal(read('trail').armed, true)
+      tick(104)
+      assert.equal(calls.length, 1)
+      release()
+      await sleep(15)
+      assert.equal(calls.length, 2)
+      assert.equal(read('trail').status, 'triggered')
+    })
+  })
+}
+
+async function withWatcher(run) {
+  const f = fixture()
+  const { exchange, scope } = f
+  let handlers, close, poll
+  const previous = [globalThis.defineNitroPlugin, globalThis.useRuntimeConfig, globalThis.setInterval]
+  try {
+    globalThis.defineNitroPlugin = fn => fn
+    globalThis.useRuntimeConfig = () => ({ exchangeProvider: scope })
+    globalThis.setInterval = (fn, time) => {
+      if (time === 2000) poll = fn
+      return { unref() {} }
+    }
+    exchange.openPublicTickerStream = h => {
+      handlers = h
+      return { isOpen: () => true, isSubscribed: () => true, setSymbols() {}, close() {} }
+    }
+    registerServerExchange(scope, () => exchange)
+    const { default: watcher } = await import('../server/plugins/auto-trigger-watcher.ts')
+    watcher({ hooks: { hook(_, fn) { close = fn } } })
+    await run({ ...f, tick: price => handlers.onTick(symbol, price), poll: () => poll() })
+  } finally {
+    close?.()
+    ;[globalThis.defineNitroPlugin, globalThis.useRuntimeConfig, globalThis.setInterval] = previous
+  }
+}
+
+for (const scenario of [
+  'concurrent limit reservations', 'sale during trigger validation', 'open merged limit after unmerge',
+  'grid session change', 'batch normalized prices', 'batch partial error', 'overlapping groups',
+  'independent batch cancellation', 'late manual notification', 'limit stream before ack', 'order source mismatch',
+  'notification stream before poll', 'notification poll before stream',
+]) {
+  test(scenario, () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-flow-'))
+    try {
+      const fixturePath = path.resolve('tests/fixtures/panel-flow.mjs')
+      const result = spawnSync([process.execPath, '--no-env-file', fixturePath, scenario], { cwd, timeout: 4000 })
+      assert.equal(result.exitCode, 0, result.stderr.toString())
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+}
+
+test('stored overlapping groups cannot both execute on one tick', async () => {
+  await withWatcher(async ({ save, tick, calls }) => {
+    save({ blockQty: 1 })
+    save({ id: 'group', blockId: 'merge-ab', sourceOrderIds: ['order-A', 'order-B'], qty: 2 })
+    tick(110)
+    await sleep(10)
+    assert.equal(calls.length, 0)
+  })
+})
+
+test('buy trigger still executes after acquiring its own lock', async () => {
+  const { save, exchange, calls } = fixture()
+  const rule = save({ mode: 'trailing_buy', targetPrice: 98, blockId: 'buy_trailing', sourceOrderIds: [] })
+  const result = await executeMarket(exchange, rule, 100)
+  assert.equal(result.status, 'triggered')
+  assert.equal(calls[0].side, 'Buy')
+})
+
+test('a queued take-profit loses eligibility below target and can execute on a new crossing', async () => {
+  await withWatcher(async ({ exchange, save, tick, calls, read }) => {
+    const entered = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    save({ id: 'second', targetPrice: 112, qty: 0.1, blockQty: 0.2 })
+    save({ qty: 0.1, blockQty: 0.2 })
+    exchange.getOrderState = async () => {
+      entered.resolve()
+      await resume.promise
+      return { ...filled(0.1), avgPrice: 113 }
+    }
+    tick(113)
+    await entered.promise
+    tick(40)
+    resume.resolve()
+    await sleep(10)
+    assert.equal(calls.length, 1)
+    assert.equal(read('second').status, 'active')
+    tick(114)
+    await sleep(10)
+    assert.equal(calls.length, 2)
+  })
+})
+
+test('an undersized trailing remainder is reported immediately on settlement', async () => {
+  const { exchange, save, read } = fixture()
+  save({ id: 'stop', mode: 'trailing', trailPct: 10, targetPrice: 105, blockQty: 1 })
+  exchange.getOrderState = async () => ({ ...filled(0.95), avgPrice: 100 })
+  const manual = { ...read('stop'), id: 'manual', mode: 'auto', manual: true, qty: 0.95 }
+  await executeMarket(exchange, manual, 100)
+  assert.equal(read('stop').status, 'failed')
+  assert.match(read('stop').lastError, /минимума/)
+})
+
+test('stopping during a known rejection releases the pending reservation, including after restart', async () => {
+  const { exchange, save, read, scope } = fixture()
+  let closed = false
+  let attempts = 0
+  exchange.createMarketOrder = async () => {
+    attempts++
+    closed = true
+    throw Object.assign(new Error('10006: rate limit'), { statusCode: 400 })
+  }
+  await executeMarket(exchange, save(), 110, () => closed)
+  assert.equal(read().status, 'failed')
+  const other = save({ id: 'restart' })
+  saveServerTrigger({ ...other, status: 'pending', retryRejected: true, orderLinkId: 'blk_A_retry' }, { exchangeId: scope })
+  await recoverPendingOrders(exchange)
+  assert.equal(read('restart').status, 'failed')
+  assert.equal(attempts, 1)
+})
+
+test('an explicit retry reuses the link ID and clears the rejection marker before sending', async () => {
+  const { exchange, save, read, calls } = fixture()
+  exchange.fetchSpotTickers = async () => ({ [symbol]: { price: 110 } })
+  exchange.createMarketOrder = async order => {
+    calls.push(order)
+    if (calls.length === 1) throw Object.assign(new Error('10006: rate limit'), { statusCode: 400 })
+    assert.ok(!read().retryRejected)
+    return { orderId: 'first' }
+  }
+  const result = await executeMarket(exchange, save(), 110)
+  assert.equal(result.status, 'triggered')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].orderLinkId, calls[1].orderLinkId)
+})
+
+test('a rate-limit phrase inside a network error does not authorize resubmission', async () => {
+  const { exchange, save, read, calls } = fixture()
+  exchange.createMarketOrder = async order => {
+    calls.push(order)
+    throw new Error('HTTP 503: unknown upstream status, rate limit suspected')
+  }
+  exchange.getOrderState = async () => { throw new Error('unavailable') }
+  await executeMarket(exchange, save(), 110)
+  assert.equal(calls.length, 1)
+  assert.equal(read().status, 'pending')
+  assert.ok(!read().retryRejected)
+})
+
+test('a trailing remainder at or above the minimum stop notional remains active', async () => {
+  for (const targetPrice of [125, 126]) {
+    const { exchange, save, read } = fixture()
+    save({ id: 'stop', mode: 'trailing', trailPct: 20, targetPrice, blockQty: 1 })
+    exchange.getOrderState = async () => ({ ...filled(0.95), avgPrice: 105 })
+    const manual = { ...read('stop'), id: 'manual', mode: 'auto', manual: true, qty: 0.95 }
+    await executeMarket(exchange, manual, 105)
+    assert.equal(read('stop').status, 'active')
+    assert.equal(read('stop').qty, 0.05)
+  }
+})
+
+test('unacked pending order absent on exchange fails after 2 min while fresh, acked, open, and offline stay pending', async () => {
+  const { exchange, save, read, scope } = fixture()
+  const now = Date.now()
+
+  const staleUnacked = save({ id: 'stale-unacked' })
+  saveServerTrigger({ ...staleUnacked, status: 'pending', orderLinkId: 'link-1', submittedAt: now - 130_000 }, { exchangeId: scope })
+
+  const freshUnacked = save({ id: 'fresh-unacked' })
+  saveServerTrigger({ ...freshUnacked, status: 'pending', orderLinkId: 'link-2', submittedAt: now - 10_000 }, { exchangeId: scope })
+
+  const staleAcked = save({ id: 'stale-acked' })
+  saveServerTrigger({ ...staleAcked, status: 'pending', orderId: 'ex-123', orderLinkId: 'link-3', submittedAt: now - 130_000 }, { exchangeId: scope })
+
+  const staleOpen = save({ id: 'stale-open' })
+  saveServerTrigger({ ...staleOpen, status: 'pending', orderLinkId: 'link-4', submittedAt: now - 130_000 }, { exchangeId: scope })
+
+  const staleOffline = save({ id: 'stale-offline' })
+  saveServerTrigger({ ...staleOffline, status: 'pending', orderLinkId: 'link-5', submittedAt: now - 130_000 }, { exchangeId: scope })
+
+  exchange.getOrderState = async query => {
+    if (query.orderLinkId === 'link-4') return { status: 'open', orderId: 'open-4', orderedQty: 1, filledQty: 0, filledValue: 0, avgPrice: 0, updatedAt: now }
+    if (query.orderLinkId === 'link-5') throw new Error('network down')
+    return null
+  }
+
+  await recoverPendingOrders(exchange)
+
+  assert.equal(read('stale-unacked').status, 'failed')
+  assert.match(read('stale-unacked').lastError, /не найдена на бирже/i)
+  assert.equal(read('fresh-unacked').status, 'pending')
+  assert.equal(read('stale-acked').status, 'pending')
+  assert.equal(read('stale-open').status, 'pending')
+  assert.equal(read('stale-open').orderId, 'open-4')
+  assert.equal(read('stale-offline').status, 'pending')
+})
+
+test('prepareSellCheck ignores triggered rules older than the loaded history window', async () => {
+  const { exchange, save, scope } = fixture()
+  const now = Date.now()
+  const history = [{ id: 'a', orderId: 'A', type: 'BUY', price: 100, qty: 1, timestamp: now - 5000 }]
+  exchange.getActiveOrders = async () => []
+  exchange.fetchTradeHistoryRange = async () => history
+
+  const oldRule = save({ id: 'ancient' })
+  saveServerTrigger({
+    ...oldRule, status: 'triggered', orderId: 'gone-200d-ago', triggeredAt: now - 200 * 86_400_000,
+  }, { exchangeId: scope })
+
+  const snapshot = { ...base, blockQty: 1, method: 'fifo', lockedQty: 0, orders: '[]', triggers: '[]' }
+  const check = await prepareSellCheck(exchange, symbol, pair, snapshot, { qty: 1 })
+  assert.doesNotThrow(check)
+})
+
+test('notifyTelegram is a no-op when unconfigured, sends alerts when configured, and absorbs failures', async () => {
+  const prevEnv = [process.env.TELEGRAM_BOT_TOKEN, process.env.TELEGRAM_CHAT_ID, process.env.GUARD_TELEGRAM_TOKEN, process.env.GUARD_TELEGRAM_CHAT]
+  const prevFetch = globalThis.fetch
+  const sent = []
+  try {
+    delete process.env.TELEGRAM_BOT_TOKEN
+    delete process.env.TELEGRAM_CHAT_ID
+    delete process.env.GUARD_TELEGRAM_TOKEN
+    delete process.env.GUARD_TELEGRAM_CHAT
+    assert.equal(isTelegramNotifyConfigured(), false)
+    globalThis.fetch = async (...args) => { sent.push(args); return new Response('ok') }
+    await notifyTelegram('ignored')
+    assert.equal(sent.length, 0)
+
+    process.env.TELEGRAM_BOT_TOKEN = 'test-token'
+    process.env.TELEGRAM_CHAT_ID = '99999'
+    assert.equal(isTelegramNotifyConfigured(), true)
+    await notifyTelegram('SOL/USDT filled')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0][0], 'https://api.telegram.org/bottest-token/sendMessage')
+    assert.deepEqual(JSON.parse(sent[0][1].body), { chat_id: '99999', text: 'SOL/USDT filled' })
+
+    globalThis.fetch = async () => new Response('err', { status: 500 })
+    await assert.doesNotReject(() => notifyTelegram('resilient'))
+  } finally {
+    globalThis.fetch = prevFetch
+    for (const [key, val] of [['TELEGRAM_BOT_TOKEN', prevEnv[0]], ['TELEGRAM_CHAT_ID', prevEnv[1]], ['GUARD_TELEGRAM_TOKEN', prevEnv[2]], ['GUARD_TELEGRAM_CHAT', prevEnv[3]]]) {
+      if (val === undefined) delete process.env[key]
+      else process.env[key] = val
+    }
+  }
+})

@@ -8,7 +8,7 @@
 
 ### Новые возможности
 - **Адаптивный ATR(14) 15m трейлинг (`Авто ATR`):**
-  - Добавлен опциональный метод `fetchSpotKlines?` в `IServerExchange`, серверный кэш волатильности (`server/utils/volatilityCache.ts`, TTL `3 мин` + stale fallback) и публичный эндпоинт `GET /api/exchange/volatility`.
+  - Добавлен опциональный метод `fetchSpotKlines?` в `IServerExchange`, серверный кэш волатильности (`server/utils/volatilityCache.ts`, TTL `2 мин` + stale fallback) и публичный эндпоинт `GET /api/exchange/volatility`.
   - Три пресета с прогрессивным поджатием стопа по мере роста прибыли / глубины падения (до `12%`):
     - **Узкий (`Узк`)**: `1.5× → 0.8× ATR` (границы `0.35%–6%`);
     - **Баланс (`Бал`)**: `2.2× → 1.1× ATR` (границы `0.5%–9%`);

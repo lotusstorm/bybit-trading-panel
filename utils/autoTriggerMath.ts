@@ -3,7 +3,7 @@ import { floorQtyToStep } from '~/utils/numberFormat'
 
 export type ServerTriggerMode = 'auto' | 'trailing' | 'trailing_buy'
 type ServerTriggerSide = 'sell' | 'buy'
-type ServerTriggerStatus = 'active' | 'triggered' | 'failed'
+type ServerTriggerStatus = 'active' | 'pending' | 'triggered' | 'failed'
 export type TrailStrategy = 'fixed' | 'atr'
 export type AtrTrailPreset = 'tight' | 'balanced' | 'wide'
 
@@ -100,6 +100,14 @@ export interface ServerAutoTriggerRule {
   triggeredPrice?: number
   triggeredAt?: number
   orderId?: string
+  orderLinkId?: string
+  submittedAt?: number
+  requestedQty?: number
+  limitPrice?: number
+  retryRejected?: boolean
+  partial?: boolean
+  manual?: boolean
+  acknowledged?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -706,7 +714,7 @@ export const getBlockSellOverAllocationError = (
   let existingQty = 0
   let siblingBlockQty = 0
   for (const rule of activeRules) {
-    if (rule.status !== 'active' || isBuyTriggerRule(rule)) continue
+    if ((rule.status !== 'active' && rule.status !== 'pending') || isBuyTriggerRule(rule)) continue
     if (rule.pair.trim().toUpperCase() !== pairUpper || rule.blockId !== input.blockId) continue
     if (rule.blockQty && Number.isFinite(rule.blockQty) && rule.blockQty > siblingBlockQty) {
       siblingBlockQty = rule.blockQty
@@ -733,6 +741,7 @@ export const getBlockSellOverAllocationError = (
 }
 
 interface SiblingTriggerReconciliation {
+  belowMinimumIds?: string[]
   toCancelIds: string[]
   toUpdate: ServerAutoTriggerRule[]
 }
@@ -802,6 +811,7 @@ export const reconcileSiblingSellTriggersAfterExecution = (
 
   const toCancelIds: string[] = []
   const toUpdate: ServerAutoTriggerRule[] = []
+  const belowMinimumIds: string[] = []
 
   for (const sibling of prioritized) {
     if (remainingBudget <= QTY_TOLERANCE) {
@@ -814,18 +824,22 @@ export const reconcileSiblingSellTriggersAfterExecution = (
     const nextQty = hasStep ? floorQtyToStep(rawNextQty, options?.qtyStep) : rawNextQty
     const belowStep = hasStep && nextQty < parsedQtyStep * (1 - 1e-9)
     const belowMinQty = minOrderQty > 0 && nextQty < minOrderQty
-    const effectivePrice = sibling.armed && sibling.trailStopPrice > 0
+    const target = sibling.targetPrice > 0 ? sibling.targetPrice : livePrice
+    const stop = sibling.armed && sibling.trailStopPrice > 0
       ? sibling.trailStopPrice
-      : (sibling.targetPrice > 0 ? sibling.targetPrice : livePrice)
-    const belowMinAmt = minOrderAmt > 0 && effectivePrice > 0 && nextQty * effectivePrice < minOrderAmt
+      : sibling.mode === 'trailing' ? target * (1 - sibling.trailPct / 100) : target
+    const qtyChanged = Math.abs(nextQty - sibling.qty) > QTY_TOLERANCE
+    // A dip below the minimum cannot invalidate an unchanged future take-profit.
+    const prices = qtyChanged ? [livePrice, target, stop] : [target, stop]
+    const belowMinAmt = minOrderAmt > 0 && prices.some(price => price > 0 && nextQty * price < minOrderAmt)
 
     if (nextQty <= QTY_TOLERANCE || belowStep || belowMinQty || belowMinAmt) {
+      belowMinimumIds.push(sibling.id)
       toCancelIds.push(sibling.id)
       continue
     }
 
     remainingBudget = Math.max(0, remainingBudget - nextQty)
-    const qtyChanged = Math.abs(nextQty - sibling.qty) > QTY_TOLERANCE
     const capChanged = !sibling.blockQty || Math.abs(sibling.blockQty - nextCap) > QTY_TOLERANCE
     if (qtyChanged || capChanged) {
       toUpdate.push({
@@ -837,7 +851,7 @@ export const reconcileSiblingSellTriggersAfterExecution = (
     }
   }
 
-  return { toCancelIds, toUpdate }
+  return { toCancelIds, toUpdate, belowMinimumIds }
 }
 
 interface TriggerEvaluationResult {

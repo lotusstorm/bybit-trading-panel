@@ -9,7 +9,7 @@ const CACHE_FRESH_TTL_MS = 3 * 60_000
 const CACHE_DIR = path.join(process.cwd(), '.data', 'executions-cache')
 const DEFAULT_EXCHANGE_ID: ExchangeId = 'bybit'
 
-type TradeHistoryExchangePort = Pick<IServerExchange, 'id' | 'fetchTradeHistoryRange'>
+type TradeHistoryExchangePort = Pick<IServerExchange, 'id' | 'fetchTradeHistoryRange'> & { storageId?: string }
 
 interface SymbolExecutionCache {
   symbol: string
@@ -45,6 +45,9 @@ const getCacheKey = (symbol: string, exchangeId?: ExchangeId) => {
   return `${normalizeExchangeKey(exchangeId)}:${symbol.trim().toUpperCase()}`
 }
 
+export const tradeHistoryVersion = (symbol: string, scope: string) =>
+  invalidationVersions.get(getCacheKey(symbol, scope)) ?? 0
+
 const setMemoryCache = (cacheKey: string, entry: SymbolExecutionCache) => {
   memoryCache.delete(cacheKey)
   memoryCache.set(cacheKey, entry)
@@ -58,7 +61,7 @@ const setMemoryCache = (cacheKey: string, entry: SymbolExecutionCache) => {
 const getCacheFilePath = (symbol: string, exchangeId?: ExchangeId) => {
   const safeSymbol = symbol.replace(/[^A-Z0-9_-]/gi, '').toUpperCase()
   const ex = normalizeExchangeKey(exchangeId)
-  // Keep legacy root path for Bybit so existing local caches stay hot without re-fetching
+  // Legacy path is never selected by a scoped adapter.
   return ex === DEFAULT_EXCHANGE_ID
     ? path.join(CACHE_DIR, `${safeSymbol}.json`)
     : path.join(CACHE_DIR, ex, `${safeSymbol}.json`)
@@ -96,7 +99,7 @@ const writeDiskCache = (entry: SymbolExecutionCache, exchangeId?: ExchangeId) =>
     const dir = path.dirname(file)
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
     tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(entry), 'utf8')
+    fs.writeFileSync(tmp, JSON.stringify(entry), { encoding: 'utf8', mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch (error) {
     if (tmp) {
@@ -150,7 +153,7 @@ export const planExecutionFetchRanges = ({
   }
 
   const ranges: Array<{ start: number; end: number }> = []
-  const needsOlderBackfill = requestedStartMs < cached.coveredFromMs - overlapMs
+  const needsOlderBackfill = requestedStartMs < cached.coveredFromMs
   const needsForwardDelta = forceRefresh || (now - cached.lastFetchedAt >= freshTtlMs)
 
   if (needsOlderBackfill) {
@@ -161,7 +164,11 @@ export const planExecutionFetchRanges = ({
   }
 
   if (needsForwardDelta) {
-    const deltaStart = Math.max(requestedStartMs, cached.lastFetchedAt - overlapMs)
+    const deltaStart = Math.max(
+      now - 730 * MS_PER_DAY + 3_600_000,
+      Math.min(requestedStartMs, cached.coveredFromMs),
+      cached.lastFetchedAt - overlapMs
+    )
     if (deltaStart < now) {
       ranges.push({
         start: deltaStart,
@@ -202,7 +209,7 @@ export async function getCachedTradeHistory(
   forceRefresh = false
 ): Promise<TradeData[]> {
   const normalizedSymbol = symbol.trim().toUpperCase()
-  const exchangeId = exchange.id
+  const exchangeId = exchange.storageId ?? exchange.id
   const now = Date.now()
   const requestedStartMs = now - daysBack * MS_PER_DAY
   const cached = readDiskCache(normalizedSymbol, exchangeId)
@@ -220,7 +227,11 @@ export async function getCachedTradeHistory(
 
   const inflightKey = `${normalizeExchangeKey(exchangeId)}:${normalizedSymbol}:${daysBack}:${forceRefresh ? '1' : '0'}`
   const existingFlight = inFlightFetches.get(inflightKey)
-  if (existingFlight) return existingFlight
+  if (existingFlight) {
+    if (!forceRefresh) return existingFlight
+    await existingFlight
+    return getCachedTradeHistory(exchange, symbol, daysBack, true)
+  }
 
   const cacheKey = getCacheKey(normalizedSymbol, exchangeId)
   const startInvalidationVersion = invalidationVersions.get(cacheKey) ?? 0
@@ -234,14 +245,14 @@ export async function getCachedTradeHistory(
       }
 
       const latestCached = readDiskCache(normalizedSymbol, exchangeId) ?? cached
-      const merged = mergeUniqueTrades(latestCached?.trades ?? [], fetchedTrades, 0)
+      const merged = mergeUniqueTrades(latestCached?.trades ?? [], fetchedTrades)
       const prevCoveredFrom = latestCached?.coveredFromMs ?? requestedStartMs
       const nextCoveredFrom = Math.min(prevCoveredFrom, requestedStartMs)
       const nextCoveredDays = Math.max(latestCached?.coveredDays ?? 0, daysBack)
       const invalidatedMidFlight = (invalidationVersions.get(cacheKey) ?? 0) !== startInvalidationVersion
       const nextLastFetchedAt = invalidatedMidFlight
         ? Math.max(1, now - CACHE_FRESH_TTL_MS - 1_000)
-        : now
+        : plan.ranges.some(range => range.end === now) ? now : cached!.lastFetchedAt
 
       const nextEntry: SymbolExecutionCache = {
         symbol: normalizedSymbol,

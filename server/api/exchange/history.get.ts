@@ -3,6 +3,7 @@ import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { checkAuth } from '~/server/utils/jwt'
 import { readValidatedSymbolQuery } from '~/server/utils/orderValidation'
 import { getCachedTradeHistory } from '~/server/utils/tradeHistoryStore'
+import { attachSellSources } from '~/server/utils/sellSources'
 import { DEFAULT_SYMBOL } from '~/utils/constants'
 
 export default defineEventHandler(async (event) => {
@@ -15,7 +16,7 @@ export default defineEventHandler(async (event) => {
   const force = query.force === 'true'
 
   try {
-    return await getCachedTradeHistory(exchange, symbol, daysBack, force)
+    return attachSellSources(exchange.storageId, await getCachedTradeHistory(exchange, symbol, daysBack, force))
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),

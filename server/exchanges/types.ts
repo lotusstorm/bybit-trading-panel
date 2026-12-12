@@ -13,6 +13,23 @@ export interface ExchangeOrderResult {
   orderId: string
 }
 
+export interface OrderLookup {
+  symbol: string
+  orderId?: string
+  orderLinkId?: string
+  submittedAt?: number
+}
+
+export interface OrderState {
+  orderId: string
+  status: 'open' | 'filled' | 'cancelled' | 'rejected'
+  orderedQty: number
+  filledQty: number
+  filledValue: number
+  avgPrice: number
+  updatedAt: number
+}
+
 export interface ExchangeLimitOrderRequest {
   symbol: string
   side: 'Buy' | 'Sell'
@@ -68,6 +85,7 @@ export interface ExchangeTickerStreamHandlers {
  */
 export interface IServerExchange {
   readonly id: ExchangeId
+  readonly storageId: string
   readonly displayName: string
   isConfigured(): boolean
   getConfigWarnings(): string[]
@@ -81,6 +99,7 @@ export interface IServerExchange {
 
   // Private account & spot trading
   getBalance(coin: string, mode: BalanceMode): Promise<number>
+  getOrderState(order: OrderLookup): Promise<OrderState | null>
   getActiveOrders(symbol: string): Promise<OrderData[]>
   fetchTradeHistoryRange(symbol: string, startMs: number, endMs: number): Promise<TradeData[]>
   createLimitOrder(order: ExchangeLimitOrderRequest): Promise<ExchangeOrderResult>

@@ -168,6 +168,12 @@
 
       <!-- Floating Notifications Overlay (ZERO layout shift) -->
       <TransitionGroup name="toast-pop" tag="div" class="toast-stack" aria-live="polite">
+        <div v-if="conflictingPairs" key="conflict" class="toast-card is-error">
+          <span class="toast-msg">{{ conflictingPairs }} · Правила пересекаются. Снимите дублирующее правило</span>
+        </div>
+        <div v-if="pendingPairs" key="pending" class="toast-card is-error">
+          <span class="toast-msg">{{ pendingPairs }} · Идёт сверка с биржей. Не повторяйте заявку</span>
+        </div>
         <div
           v-for="item in notifications"
           :key="item.id"
@@ -246,13 +252,13 @@ import {
   buildPriceLadderBlocks,
   computeBlockOrderCoverage,
   computeOrderLinkEstimates,
-  isDustOpenLot,
   planEmergencySellCancellations,
   type AutoSellMode,
   type GridBuyLevel,
   type LadderAutoSellRule,
   type LadderBuyBlock,
 } from '~/utils/priceLadderModel'
+import { blocksSale, sharesSellSources, sellOrderSignature, sellTriggerSignature, type SellSnapshot } from '~/utils/sellSnapshot'
 import { encodeBlockOrderLinkId, matchTradeHistory, type TradeMatchingMethod } from '~/utils/tradeMatchingEngine'
 import { getCachedPairTradesSync, loadCachedPairTrades, saveCachedPairTrades } from '~/utils/tradeHistoryCache'
 import { applyLivePriceToStats, buildTradingStats } from '~/utils/tradingStatsModel'
@@ -276,9 +282,12 @@ const ladderCanvasRef = ref<InstanceType<typeof PriceLadderCanvas> | null>(null)
 const {
   serverTriggers,
   serverOnline,
+  trackManualSale,
+  shouldNotifyFill,
   fetchServerTriggers,
   saveServerTriggerRule,
   updateServerTriggerTrailPct,
+  deleteServerTriggerIds,
   deleteServerTriggerById,
   deleteServerTriggersForBlock,
   startTriggerPolling,
@@ -399,8 +408,33 @@ const availableBaseBalance = computed(() => {
   return Math.max(0, baseBalance.value - lockedRealSellQty.value)
 })
 
-const pairMergedGroups = computed(() => ladderStore.getMergedGroups(activePair.value))
-const pairSellAttributions = computed(() => ladderStore.getSellAttributions(activePair.value))
+const conflictingPairs = computed(() => {
+  const active = serverTriggers.value.filter(rule => !isBuyTriggerRule(rule) && rule.status === 'active')
+  return [...new Set(active.filter(rule => active.some(other => other.pair === rule.pair
+    && other.blockId !== rule.blockId && sharesSellSources(other, rule))).map(rule => rule.pair))].join(', ')
+})
+
+const pendingPairs = computed(() => [...new Set(serverTriggers.value
+  .filter(rule => rule.status === 'pending').map(rule => rule.pair))].join(', '))
+
+const groupsForPair = (pair: string) => {
+  const groups = new Map(ladderStore.getMergedGroups(pair).map(group => [group.id, group]))
+  for (const rule of serverTriggers.value) {
+    if (rule.pair !== pair || !rule.blockId.startsWith('merge-') || isBuyTriggerRule(rule)
+      || (rule.status !== 'active' && rule.status !== 'pending')) continue
+    const existing = groups.get(rule.blockId)
+    groups.set(rule.blockId, {
+      id: rule.blockId, createdAt: rule.createdAt,
+      sourceOrderIds: [...new Set([...(existing?.sourceOrderIds ?? []), ...rule.sourceOrderIds])],
+    })
+  }
+  // A rule from another window takes precedence over an older local grouping.
+  const active = serverTriggers.value.filter(rule => rule.pair === pair && !isBuyTriggerRule(rule)
+    && (rule.status === 'active' || rule.status === 'pending'))
+  return [...groups.values()].filter(group => active.some(rule => rule.blockId === group.id)
+    || !active.some(rule => sharesSellSources(rule, { blockId: group.id, sourceOrderIds: group.sourceOrderIds })))
+}
+const pairMergedGroups = computed(() => groupsForPair(activePair.value))
 
 // Active 24/7 Server Auto & Trailing sell triggers for this pair (multiple legs per block allowed)
 const effectiveAutoSellRules = computed<Record<string, LadderAutoSellRule[]>>(() => {
@@ -455,7 +489,6 @@ const matchedHistory = computed(() => {
   return matchTradeHistory({
     trades: activePairTrades.value,
     method: matchingMethod.value,
-    sellAttributions: pairSellAttributions.value,
   })
 })
 
@@ -584,7 +617,9 @@ const fetchPairVolatility = async (pair: string, options?: { force?: boolean }) 
 }
 
 const hydratePairFromCache = async (pair: string): Promise<boolean> => {
-  const syncHit = getCachedPairTradesSync(pair, provider.exchangeId)
+  const scope = auth.storageId
+  if (!scope) return false
+  const syncHit = getCachedPairTradesSync(pair, scope)
   if (syncHit) {
     if (pair !== activePair.value) return false
     trades.value = syncHit
@@ -592,8 +627,8 @@ const hydratePairFromCache = async (pair: string): Promise<boolean> => {
     hasLoadedData.value = true
     return true
   }
-  const diskHit = await loadCachedPairTrades(pair, provider.exchangeId)
-  if (!diskHit || pair !== activePair.value) return false
+  const diskHit = await loadCachedPairTrades(pair, scope)
+  if (!diskHit || scope !== auth.storageId || pair !== activePair.value) return false
   // Only apply cached snapshot if a live network refresh for this pair hasn't already populated it
   if (loadedPair.value !== pair) {
     trades.value = diskHit
@@ -641,6 +676,7 @@ const clearRecentlySoldBlocksForPair = (pair: string, startedAt: number) => {
 const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = {}) => {
   if (!auth.isAuthenticated) return
   const pair = activePair.value
+  const scope = auth.storageId
   const refreshStartedAt = Date.now()
   const requestId = ++refreshRequestId
   const orderSeq = ++ordersRefreshSeq
@@ -655,9 +691,8 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
       fetchServerTriggers(),
     ])
 
-    void saveCachedPairTrades(pair, rawTrades, provider.exchangeId)
-
-    if (requestId !== refreshRequestId || pair !== activePair.value) return
+    if (requestId !== refreshRequestId || scope !== auth.storageId || pair !== activePair.value) return
+    void saveCachedPairTrades(pair, rawTrades, scope)
 
     trades.value = rawTrades
     loadedPair.value = pair
@@ -694,6 +729,7 @@ const loadPortfolioStats = async (force = false) => {
   const key = `${cupDayFilter.value}:${matchingMethod.value}:${market.pinnedPairs.join(',')}`
   if (!force && portfolioLoadedKey.value === key && portfolioRows.value.length > 0) return
 
+  const scope = auth.storageId
   const seq = ++portfolioRequestSeq
   portfolioLoading.value = true
   try {
@@ -715,7 +751,8 @@ const loadPortfolioStats = async (force = false) => {
         pairTrades = trades.value
       } else {
         pairTrades = await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force)
-        void saveCachedPairTrades(pair, pairTrades, provider.exchangeId)
+        if (scope !== auth.storageId) throw new Error('Сеанс изменился')
+        void saveCachedPairTrades(pair, pairTrades, scope)
       }
       const latestTradePrice = getLatestTradePrice(pairTrades)
       const tickerPrice = liveTickers[pair.replace('/', '').toUpperCase()]?.price ?? 0
@@ -724,16 +761,14 @@ const loadPortfolioStats = async (force = false) => {
         : tickerPrice > 0
           ? tickerPrice
           : latestTradePrice
-      const pairAttributions = ladderStore.getSellAttributions(pair)
       const pairMatched = matchTradeHistory({
         trades: pairTrades,
         method: matchingMethod.value,
-        sellAttributions: pairAttributions,
       })
       const pairBlocks = buildPriceLadderBlocks({
         trades: pairTrades,
         currentPrice: refPrice,
-        mergedGroups: ladderStore.getMergedGroups(pair),
+        mergedGroups: groupsForPair(pair),
         prematchedOpenLots: pairMatched.openLots,
         qtyStep: market.availablePairRules[pair]?.qtyStep,
       })
@@ -823,34 +858,82 @@ const schedulePostExecutionRefresh = () => {
   }, POST_EXECUTION_REFRESH_DELAY_MS)
 }
 
-const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+const sellSnapshot = (block: LadderBuyBlock, pair: string, orders: OrderData[], lockedQty: number): SellSnapshot => ({
+  blockId: block.id,
+  blockQty: block.qty,
+  sourceOrderIds: block.sourceOrderIds,
+  method: matchingMethod.value,
+  orders: sellOrderSignature(orders),
+  triggers: sellTriggerSignature(serverTriggers.value, pair, block.id),
+  lockedQty,
+})
 
-const syncOrdersAndTriggersForPair = async (pair: string, switchedMessage: string) => {
+const syncOrdersAndTriggersForPair = async (pair: string, switchedMessage: string, blocks: LadderBuyBlock[] = []) => {
   const orderSeq = ++ordersRefreshSeq
-  const [freshOrders] = await Promise.all([
-    provider.getOrders(pair).catch((err) => {
-      if (isHttpStatusCode(err, 401)) auth.logout()
-      return null
-    }),
-    fetchServerTriggers(),
-  ])
-  if (!auth.isAuthenticated) return null
-  if (pair !== activePair.value) {
-    showToast('error', switchedMessage)
+  const token = auth.token
+  const previousOrders = sellOrderSignature(ordersStore.activeOrders)
+  const previousRules = blocks.map(block => sellTriggerSignature(serverTriggers.value, pair, block.id))
+  try {
+    const [freshOrders, loaded, history] = await Promise.all([
+      provider.getOrders(pair),
+      fetchServerTriggers(),
+      blocks.length ? provider.getTradeHistory(pair, CUP_HISTORY_FILTER, true) : null,
+    ])
+    if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) throw new Error(switchedMessage)
+    if (!loaded || orderSeq !== ordersRefreshSeq || !Array.isArray(freshOrders) || (blocks.length && !Array.isArray(history))) {
+      throw new Error('Не удалось сверить ордера, историю и триггеры. Повторите обновление')
+    }
+    ordersStore.setOrders(freshOrders)
+    if (history) {
+      trades.value = history
+      loadedPair.value = pair
+      void saveCachedPairTrades(pair, history, auth.storageId)
+    }
+    if (serverTriggers.value.some(rule => rule.pair === pair && rule.status === 'pending' && blocks.some(block =>
+      blocksSale(rule, { blockId: block.id, sourceOrderIds: block.sourceOrderIds })))) {
+      throw new Error('Дождитесь подтверждения предыдущей заявки на бирже')
+    }
+    if (blocks.length && (previousOrders !== sellOrderSignature(freshOrders) || blocks.some((block, index) => {
+      const current = baseMatchedBlocks.value.find(item => item.id === block.id)
+      return !current || current.qty !== block.qty || current.sourceOrderIds.join() !== block.sourceOrderIds.join()
+        || previousRules[index] !== sellTriggerSignature(serverTriggers.value, pair, block.id)
+        || serverTriggers.value.some(rule => rule.pair === pair && rule.blockId === block.id && rule.status === 'triggered')
+    }))) throw new Error('Объём, ордера или триггеры изменились. Проверьте блок и подтвердите заново')
+    const latestCoverage = computeBlockOrderCoverage({
+      blocks: baseMatchedBlocks.value, orders: freshOrders, autoSellRules: effectiveAutoSellRules.value,
+    })
+    return { liveOrders: freshOrders, latestCoverage }
+  } catch (error) {
+    if (isHttpStatusCode(error, 401) && token === auth.token) auth.logout()
+    showToast('error', getStatusMessage(error, 'Не удалось сверить данные перед операцией'))
     return null
   }
-  if (freshOrders && orderSeq === ordersRefreshSeq) {
-    ordersStore.setOrders(freshOrders)
+}
+
+const submitMarketSale = (pair: string, qty: number, price: number, snapshot: SellSnapshot) => {
+  const link = encodeBlockOrderLinkId(snapshot.sourceOrderIds)
+  if (!link) throw new Error('Не определена исходная покупка')
+  return trackManualSale(link, () => provider.createOrder(pair, OrderSide.SELL, qty, price, 'Market', link, snapshot))
+}
+
+const submitLimit = async (pair: string, side: OrderSide, qty: number, price: number, snapshot?: SellSnapshot) => {
+  const token = auth.token
+  const updates = orderUpdates.value
+  const link = snapshot ? encodeBlockOrderLinkId(snapshot.sourceOrderIds) : undefined
+  const ok = await provider.createOrder(pair, side, qty, price, 'Limit', link, snapshot)
+  if (!ok || token !== auth.token) return false
+  const id = provider.lastCreatedOrderId
+  if (pair !== activePair.value || !id) return true
+  const existing = ordersStore.activeOrders.find(o => o.id === id)
+  if (existing && snapshot) {
+    ordersStore.upsertOrder({ ...existing, sourceOrderIds: snapshot.sourceOrderIds })
+  } else if (!existing && updates === orderUpdates.value) {
+    ordersStore.upsertOrder({
+      id, type: side, status: 'New', orderLinkId: link, sourceOrderIds: snapshot?.sourceOrderIds,
+      price: provider.lastLimit?.price ?? price, qty: provider.lastLimit?.qty ?? qty,
+    })
   }
-  const liveOrders = freshOrders ?? ordersStore.activeOrders
-  const latestCoverage = freshOrders
-    ? computeBlockOrderCoverage({
-        blocks: baseMatchedBlocks.value,
-        orders: liveOrders,
-        autoSellRules: effectiveAutoSellRules.value,
-      })
-    : blockOrderCoverage.value
-  return { freshOrders, liveOrders, latestCoverage }
+  return true
 }
 
 const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: number }) => {
@@ -864,77 +947,28 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
     return
   }
 
-  const formatCancelledSummary = (orders: number, triggers: number) => {
-    const parts: string[] = []
-    if (orders > 0) parts.push(`лим.: ${orders}`)
-    if (triggers > 0) parts.push(`триг.: ${triggers}`)
-    return parts.join(', ')
-  }
-
   const qtyStep = market.activePairRules?.qtyStep
   const cappedQty = Math.min(block.qty, qty)
   const executedQty = Math.min(block.qty, floorQtyToStep(cappedQty, qtyStep) || cappedQty)
   if (executedQty <= 0) return
 
-  const prevOrdersById = new Map(ordersStore.activeOrders.map(o => [o.id, o]))
-  const prevLinkedOrderQtys = new Map<string, number>()
-  for (const id of blockOrderCoverage.value[block.id]?.linkedOrderIds ?? []) {
-    const order = prevOrdersById.get(id)
-    if (order && order.type === OrderSide.SELL) {
-      prevLinkedOrderQtys.set(id, order.qty)
-    }
-  }
-  const prevActiveTriggerIds = new Set(
-    serverTriggers.value
-      .filter(
-        srv => srv.status === 'active'
-          && srv.pair.toUpperCase() === pairUpper
-          && srv.blockId === block.id
-          && !isBuyTriggerRule(srv)
-      )
-      .map(srv => srv.id)
-  )
-
+  const token = auth.token
   busyBlockId.value = block.id
   busyBlockAction.value = 'market'
 
   let cancelledOrdersCount = 0
-  let cancelledTriggersCount = 0
 
   try {
-    // 1. Refresh live exchange orders and server triggers so sibling-window legs are seen and filled/partially-filled legs abort safely
-    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — экстренная продажа отменена')
+    // Refresh live exchange orders and server triggers so sibling-window legs are seen and filled/partially-filled legs abort safely
+    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — экстренная продажа отменена', [block])
     if (!synced) return
-    const { freshOrders, liveOrders, latestCoverage } = synced
-
-    if (freshOrders && prevLinkedOrderQtys.size > 0) {
-      const freshById = new Map(freshOrders.map(o => [o.id, o]))
-      for (const [orderId, prevQty] of prevLinkedOrderQtys.entries()) {
-        const freshOrder = freshById.get(orderId)
-        const qtyChanged = !freshOrder || Math.abs(freshOrder.qty - prevQty) > Math.max(1e-8, prevQty * 1e-6)
-        if (qtyChanged) {
-          void refreshData({ blocking: false, force: true })
-          showToast('error', 'Лимитный ордер блока уже исполнился или изменился — данные обновлены, проверь и повтори')
-          return
-        }
-      }
-    }
-
+    const { liveOrders, latestCoverage } = synced
     const activeBlockTriggers = serverTriggers.value.filter(
       srv => srv.status === 'active'
         && srv.pair.toUpperCase() === pairUpper
         && srv.blockId === block.id
         && !isBuyTriggerRule(srv)
     )
-    if (prevActiveTriggerIds.size > 0) {
-      const currentTriggerIds = new Set(activeBlockTriggers.map(srv => srv.id))
-      if ([...prevActiveTriggerIds].some(id => !currentTriggerIds.has(id))) {
-        void refreshData({ blocking: false, force: true })
-        showToast('error', 'Триггер блока уже сработал или снят — данные обновлены, проверь и повтори')
-        return
-      }
-    }
-
     const activeOrdersById = new Map(liveOrders.map(o => [o.id, o]))
     const linkedOrders = (latestCoverage[block.id]?.linkedOrderIds ?? [])
       .map(id => activeOrdersById.get(id))
@@ -959,57 +993,14 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
       })),
     })
 
-    // 2. Force-cancel conflicting server triggers FIRST so armed stops cannot fire during exchange cancellation
-    if (cancelPlan.closesBlock && cancelPlan.triggerIdsToCancel.length > 0) {
-      try {
-        await deleteServerTriggersForBlock(pair, block.id)
-        cancelledTriggersCount += cancelPlan.triggerIdsToCancel.length
-      } catch (error) {
-        if (isHttpStatusCode(error, 409)) {
-          void refreshData({ blocking: false, force: true })
-        } else {
-          await fetchServerTriggers()
-        }
-        showToast(
-          'error',
-          `Не удалось снять триггеры перед продажей: ${getStatusMessage(error, 'ошибка сервера')}`
-        )
-        return
-      }
-    } else {
-      for (const triggerId of cancelPlan.triggerIdsToCancel) {
-        try {
-          await deleteServerTriggerById(triggerId)
-          cancelledTriggersCount += 1
-        } catch (error) {
-          if (isHttpStatusCode(error, 409)) {
-            void refreshData({ blocking: false, force: true })
-          } else {
-            await fetchServerTriggers()
-          }
-          const alreadySummary = formatCancelledSummary(cancelledOrdersCount, cancelledTriggersCount)
-          const alreadyNote = alreadySummary ? ` (уже снято: ${alreadySummary})` : ''
-          showToast(
-            'error',
-            `Не удалось снять триггер перед продажей: ${getStatusMessage(error, 'ошибка сервера')}${alreadyNote}`
-          )
-          return
-        }
-      }
-    }
-
-    // 3. Force-cancel conflicting Limit Sell orders on exchange to unlock coins before Market Sell
+    // Keep stops active until the server reserves the block. It trims siblings only after a confirmed fill.
+    const snapshot = sellSnapshot(block, pair, liveOrders, latestCoverage[block.id]?.limitOrderQty ?? 0)
     for (const orderId of cancelPlan.orderIdsToCancel) {
-      const cancelled = await provider.cancelOrder(pair, orderId)
+      if (token !== auth.token || pair !== activePair.value) return
+      const cancelled = await provider.cancelOrder(pair, orderId, activeOrdersById.get(orderId)?.qty)
       if (!cancelled) {
-        if (cancelledTriggersCount > 0) void fetchServerTriggers()
-        scheduleOrdersRefresh(0)
-        const alreadySummary = formatCancelledSummary(cancelledOrdersCount, cancelledTriggersCount)
-        const alreadyNote = alreadySummary ? ` (уже снято: ${alreadySummary})` : ''
-        showToast(
-          'error',
-          `Не удалось снять ордер перед продажей: ${provider.lastError || exchangeName}${alreadyNote}`
-        )
+        void refreshData({ blocking: false, force: true })
+        showToast('error', `Отмена не подтверждена: ${provider.lastError || exchangeName}. Снято лимиток: ${cancelledOrdersCount}`)
         return
       }
       cancelledOrdersCount += 1
@@ -1018,64 +1009,28 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
       }
     }
 
-    if (cancelledTriggersCount > 0) {
-      void fetchServerTriggers()
-    }
-
-    // Give the exchange a brief moment to release balance locked by cancelled Limit orders
-    if (cancelledOrdersCount > 0) {
-      await sleep(150)
-    }
-
-    // 4. Execute Market Sell (up to 2 short retries if exchange balance unlock lags transiently after cancel)
-    const sellPrice = pair === activePair.value && livePrice.value > 0 ? livePrice.value : initialSellPrice
-    const submitMarketSell = () => provider.createOrder(
-      pair,
-      OrderSide.SELL,
-      executedQty,
-      sellPrice,
-      'Market',
-      encodeBlockOrderLinkId(block.sourceOrderIds)
-    )
-    let ok = await submitMarketSell()
-    if (!ok && cancelledOrdersCount > 0) {
-      for (const retryDelayMs of [300, 600]) {
-        if (!auth.isAuthenticated || !/insufficient|170131/i.test(provider.lastError ?? '')) break
-        await sleep(retryDelayMs)
-        if (!auth.isAuthenticated) return
-        ok = await submitMarketSell()
-        if (ok) break
-      }
-    }
-
-    if (!ok) {
-      if (cancelledOrdersCount > 0 || cancelledTriggersCount > 0) {
-        scheduleOrdersRefresh(0)
-        void fetchServerTriggers()
-      }
-      const cancelledSummary = formatCancelledSummary(cancelledOrdersCount, cancelledTriggersCount)
-      const cancelledSuffix = cancelledSummary ? ` · Снято до ошибки: ${cancelledSummary}` : ''
-      showToast('error', `${provider.lastError || `${exchangeName} отклонил рыночную продажу`}${cancelledSuffix}`)
+    if (token !== auth.token || pair !== activePair.value) return
+    const remainingOrders = liveOrders.filter(order => !cancelPlan.orderIdsToCancel.includes(order.id))
+    snapshot.orders = sellOrderSignature(remainingOrders)
+    snapshot.lockedQty = computeBlockOrderCoverage({
+      blocks: baseMatchedBlocks.value, orders: remainingOrders, autoSellRules: effectiveAutoSellRules.value,
+    })[block.id]?.limitOrderQty ?? 0
+    const ok = await submitMarketSale(pair, executedQty, livePrice.value || initialSellPrice, snapshot)
+    if (token !== auth.token) return
+    const fill = provider.lastFill
+    if (!ok || !fill) {
+      void refreshData({ blocking: false, force: true })
+      const note = cancelledOrdersCount ? ` · снято лимиток: ${cancelledOrdersCount}` : ''
+      showToast('error', (provider.lastError || 'Продажа не подтверждена') + note)
       return
-    }
-
-    if (block.sourceOrderIds.length > 1) {
-      ladderStore.recordBlockSellAttribution(pair, block.sourceOrderIds, executedQty)
-    }
-    if (cancelPlan.closesBlock) {
-      await deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
-    }
-    if (cancelPlan.closesBlock || cancelledTriggersCount > 0) {
-      void fetchServerTriggers()
     }
 
     markBlockRecentlySold(pair, block.id)
     if (pair === activePair.value) {
       ladderCanvasRef.value?.closeExpandedBlock()
     }
-    const cancelledSummary = formatCancelledSummary(cancelledOrdersCount, cancelledTriggersCount)
-    const cancelledNote = cancelledSummary ? ` · снято (${cancelledSummary})` : ''
-    showToast('success', `Продано по рынку: ${formatQty(executedQty)} ${sellBaseCoin}${cancelledNote}`)
+    const note = cancelledOrdersCount ? ` · снято лимиток: ${cancelledOrdersCount}` : ''
+    showToast('success', `${fill.partial ? 'Частично продано' : 'Продано'}: ${formatQty(fill.qty)} ${sellBaseCoin} @ ${fill.avgPrice}${note}`)
     schedulePostExecutionRefresh()
   } finally {
     busyBlockId.value = ''
@@ -1117,7 +1072,7 @@ const handleApplyAutoSell = async ({
 
   try {
     // Refresh live orders and server triggers first so sibling-window legs cannot cause over-allocation
-    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — выставление отменено')
+    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — выставление отменено', [block])
     if (!synced) return
     const freeQty = synced.latestCoverage[block.id]?.freeQty ?? block.qty
     const freeTolerance = Math.max(1e-8, Math.abs(freeQty) * 1e-9)
@@ -1131,34 +1086,15 @@ const handleApplyAutoSell = async ({
       return
     }
 
+    const snapshot = sellSnapshot(block, pair, synced.liveOrders, synced.latestCoverage[block.id]?.limitOrderQty ?? 0)
     if (mode === 'limit') {
-      const linkId = encodeBlockOrderLinkId(block.sourceOrderIds)
-      const ok = await provider.createOrder(
-        pair,
-        OrderSide.SELL,
-        effectiveQty,
-        targetPrice,
-        'Limit',
-        linkId
-      )
-
+      const ok = await submitLimit(pair, OrderSide.SELL, effectiveQty, targetPrice, snapshot)
       if (!ok) {
-        showToast('error', provider.lastError || `Не удалось выставить лимитку Sell на ${exchangeName}`)
+        showToast('error', provider.lastError || 'Не удалось выставить лимитку Sell')
         return
       }
 
-      if (provider.lastCreatedOrderId && pair === activePair.value) {
-        ordersStore.upsertOrder({
-          id: provider.lastCreatedOrderId,
-          type: OrderSide.SELL,
-          price: targetPrice,
-          qty: effectiveQty,
-          status: 'New',
-          orderLinkId: linkId,
-        })
-      }
-
-      showToast('success', `Лимитка Sell @ ${formatPrice(targetPrice)} (+${profitPct}%) выставлена`)
+      showToast('success', `Лимитка Sell @ ${formatPrice(provider.lastLimit?.price ?? targetPrice)} (+${profitPct}%) выставлена`)
       scheduleOrdersRefresh()
       return
     }
@@ -1166,12 +1102,14 @@ const handleApplyAutoSell = async ({
     // Server-side 24/7 Auto or Trailing trigger
     const saved = await saveServerTriggerRule({
       pair,
+      snapshot,
       blockId: block.id,
       sourceOrderIds: block.sourceOrderIds,
       mode,
       entryPrice: block.entryPrice,
       qty: effectiveQty,
       blockQty: block.qty,
+      targetPrice,
       profitPct,
       trailPct: mode === 'trailing' ? (trailPct ?? 1.5) : 0,
       trailStrategy: mode === 'trailing' ? trailStrategy : undefined,
@@ -1186,8 +1124,8 @@ const handleApplyAutoSell = async ({
     showToast(
       'success',
       mode === 'trailing'
-        ? `Серверный трейлинг @ ${formatPrice(targetPrice)} (${trailTag}) включён`
-        : `Серверный авто-триггер @ ${formatPrice(targetPrice)} (+${profitPct}%) включён`
+        ? `Серверный трейлинг @ ${formatPrice(saved.targetPrice)} (${trailTag}) включён`
+        : `Серверный авто-триггер @ ${formatPrice(saved.targetPrice)} (+${profitPct}%) включён`
     )
   } catch (error) {
     showToast('error', getStatusMessage(error, 'Не удалось сохранить серверный триггер'))
@@ -1224,7 +1162,7 @@ const handleEditAutoRule = async ({
       return
     }
     try {
-      await saveServerTriggerRule({
+      const saved = await saveServerTriggerRule({
         id: existing.id,
         pair,
         blockId: existing.blockId,
@@ -1240,7 +1178,7 @@ const handleEditAutoRule = async ({
         atrPreset: existing.atrPreset,
       })
       await fetchServerTriggers()
-      showToast('success', `Активация трейл-покупки перенесена на ${formatPrice(newTargetPrice)}`)
+      showToast('success', `Активация трейл-покупки перенесена на ${formatPrice(saved.targetPrice)}`)
     } catch (error) {
       void fetchServerTriggers()
       showToast('error', getStatusMessage(error, 'Не удалось обновить трейл-покупку'))
@@ -1255,7 +1193,7 @@ const handleEditAutoRule = async ({
     return
   }
 
-  const nextProfitPct = Number((((newTargetPrice - existing.entryPrice) / existing.entryPrice) * 100).toFixed(2))
+  const nextProfitPct = ((newTargetPrice - existing.entryPrice) / existing.entryPrice) * 100
   if (livePrice.value > 0 && newTargetPrice <= livePrice.value) {
     showToast(
       'error',
@@ -1268,7 +1206,7 @@ const handleEditAutoRule = async ({
 
   try {
     const owningBlock = baseMatchedBlocks.value.find(b => b.id === existing.blockId)
-    await saveServerTriggerRule({
+    const saved = await saveServerTriggerRule({
       id: existing.id,
       pair,
       blockId: existing.blockId,
@@ -1277,13 +1215,14 @@ const handleEditAutoRule = async ({
       entryPrice: existing.entryPrice,
       qty: existing.qty,
       blockQty: owningBlock?.qty ?? existing.blockQty,
-      profitPct: Math.max(0.1, nextProfitPct),
+      targetPrice: newTargetPrice,
+      profitPct: nextProfitPct,
       trailPct: existing.mode === 'trailing' ? (existing.trailPct || 1.5) : 0,
       trailStrategy: existing.mode === 'trailing' ? existing.trailStrategy : undefined,
       atrPreset: existing.mode === 'trailing' ? existing.atrPreset : undefined,
     })
     await fetchServerTriggers()
-    showToast('success', `Триггер перенесён на ${formatPrice(newTargetPrice)} (+${Math.max(0.1, nextProfitPct)}%)`)
+    showToast('success', `Триггер перенесён на ${formatPrice(saved.targetPrice)} (+${trimFixed(saved.profitPct, 4)}%)`)
   } catch (error) {
     void fetchServerTriggers()
     showToast('error', getStatusMessage(error, 'Не удалось обновить цель триггера'))
@@ -1306,6 +1245,7 @@ const handleBatchTakeProfit = async ({
   atrPreset?: AtrTrailPreset
 }) => {
   const pair = activePair.value
+  const token = auth.token
   const initialLivePrice = livePrice.value
   if (isAnyBlockMutationBusy() || blocks.length === 0 || profitPct <= 0) return
 
@@ -1322,12 +1262,15 @@ const handleBatchTakeProfit = async ({
   const minAmt = market.activePairRules?.minOrderAmt ?? 0
 
   try {
-    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — групповое выставление отменено')
+    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — групповое выставление отменено', blocks)
     if (!synced) return
     const { latestCoverage } = synced
 
     for (const block of blocks) {
-      if (!auth.isAuthenticated) break
+      if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) {
+        lastErr = 'Пара или сеанс изменились'
+        break
+      }
       if (isBlockRecentlySold(pair, block.id)) {
         skippedNoFree += 1
         continue
@@ -1348,31 +1291,12 @@ const handleBatchTakeProfit = async ({
         continue
       }
 
+      const snapshot = sellSnapshot(block, pair, ordersStore.activeOrders, latestCoverage[block.id]?.limitOrderQty ?? 0)
       if (mode === 'limit') {
-        const linkId = encodeBlockOrderLinkId(block.sourceOrderIds)
-        const ok = await provider.createOrder(
-          pair,
-          OrderSide.SELL,
-          steppedQty,
-          targetPrice,
-          'Limit',
-          linkId
-        )
-        if (ok) {
-          placed += 1
-          if (provider.lastCreatedOrderId && pair === activePair.value) {
-            ordersStore.upsertOrder({
-              id: provider.lastCreatedOrderId,
-              type: OrderSide.SELL,
-              price: targetPrice,
-              qty: steppedQty,
-              status: 'New',
-              orderLinkId: linkId,
-            })
-          }
-        } else {
-          lastErr = provider.lastError || `ошибка ${exchangeName}`
-        }
+        const ok = await submitLimit(pair, OrderSide.SELL, steppedQty, targetPrice, snapshot)
+        if (token !== auth.token) return
+        if (ok) placed += 1
+        else lastErr = provider.lastError || `ошибка ${exchangeName}`
         continue
       }
 
@@ -1385,6 +1309,7 @@ const handleBatchTakeProfit = async ({
       try {
         const saved = await saveServerTriggerRule({
           pair,
+          snapshot,
           blockId: block.id,
           sourceOrderIds: block.sourceOrderIds,
           mode,
@@ -1405,9 +1330,12 @@ const handleBatchTakeProfit = async ({
 
     const totalSkipped = skippedNoFree + skippedBelowMarket + skippedBelowMin
     if (placed > 0) {
-      const skippedSuffix = totalSkipped > 0 ? `, пропущено ${totalSkipped}` : ''
+      const skippedSuffix = [
+        totalSkipped ? `, пропущено ${totalSkipped}` : '', lastErr ? `. ${lastErr}` : '',
+      ].join('')
+      const tone = lastErr ? 'error' : 'success'
       if (mode === 'limit') {
-        showToast('success', `Выставлено ${placed} лимиток Sell (+${profitPct}%)${skippedSuffix}`)
+        showToast(tone, `Выставлено ${placed}/${blocks.length} лимиток Sell (+${profitPct}%)${skippedSuffix}`)
         scheduleOrdersRefresh()
       } else {
         await fetchServerTriggers()
@@ -1415,9 +1343,9 @@ const handleBatchTakeProfit = async ({
           ? `ATR ${ATR_TRAIL_PRESETS[resolveAtrPreset(atrPreset)].shortLabel} −${trimFixed(lastSavedTrailPct, 1)}%`
           : `−${trimFixed(lastSavedTrailPct, 2)}%`
         const label = mode === 'trailing'
-          ? `Включено ${placed} трейлингов (+${profitPct}%, ${trailDesc})`
-          : `Включено ${placed} автопродаж (+${profitPct}%)`
-        showToast('success', `${label}${skippedSuffix}`)
+          ? `Включено ${placed}/${blocks.length} трейлингов (+${profitPct}%, ${trailDesc})`
+          : `Включено ${placed}/${blocks.length} автопродаж (+${profitPct}%)`
+        showToast(tone, `${label}${skippedSuffix}`)
       }
     } else if (skippedBelowMin > 0 && skippedBelowMin + skippedNoFree === blocks.length) {
       showToast('error', `Свободный объём выбранных блоков меньше минимума ${exchangeName} (${minAmt > 0 ? `$${minAmt}` : minQty})`)
@@ -1439,6 +1367,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
   if (isAnyBlockMutationBusy() || blocks.length === 0) return
 
   const pairUpper = pair.toUpperCase()
+  const token = auth.token
   const blockIds = new Set(blocks.map(b => b.id))
 
   batchBusy.value = true
@@ -1448,7 +1377,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
   let lastErr = ''
 
   try {
-    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — снятие отменено')
+    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — снятие отменено', blocks)
     if (!synced) return
     const { latestCoverage } = synced
 
@@ -1473,7 +1402,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
 
     // Cancel server triggers FIRST so armed stops cannot fire while exchange orders are cancelling
     for (const srv of triggersToCancel) {
-      if (!auth.isAuthenticated) break
+      if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) break
       try {
         await deleteServerTriggerById(srv.id)
         cancelledTriggers += 1
@@ -1484,7 +1413,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
     }
 
     for (const orderId of orderIdsToCancel) {
-      if (!auth.isAuthenticated) break
+      if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) break
       const ok = await provider.cancelOrder(pair, orderId)
       if (ok) {
         cancelledOrders += 1
@@ -1521,7 +1450,7 @@ const handleBatchCancel = async (blocks: LadderBuyBlock[]) => {
 
 const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
   const pair = activePair.value
-  const pairUpper = pair.toUpperCase()
+  const token = auth.token
   const sellPrice = livePrice.value
   if (isAnyBlockMutationBusy() || blocks.length === 0 || sellPrice <= 0) return
 
@@ -1530,19 +1459,25 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
   let failed = 0
   let skippedNoFree = 0
   let skippedBelowMin = 0
-  let cancelledTriggers = 0
+  let partial = 0
   let lastErr = ''
   const qtyStep = market.activePairRules?.qtyStep
   const minQty = market.activePairRules?.minOrderQty ?? 0
   const minAmt = market.activePairRules?.minOrderAmt ?? 0
 
   try {
-    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — групповая продажа отменена')
+    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — групповая продажа отменена', blocks)
     if (!synced) return
     const { latestCoverage } = synced
+    const snapshots = new Map(blocks.map(block => [
+      block.id, sellSnapshot(block, pair, synced.liveOrders, latestCoverage[block.id]?.limitOrderQty ?? 0),
+    ]))
 
     for (const block of blocks) {
-      if (!auth.isAuthenticated) break
+      if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) {
+        lastErr = 'Пара или сеанс изменились'
+        break
+      }
       if (isBlockRecentlySold(pair, block.id)) {
         skippedNoFree += 1
         continue
@@ -1560,65 +1495,30 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
         continue
       }
 
-      // Cancel all active server triggers on this block atomically BEFORE Market Sell so armed stops cannot double-sell mid-flight
-      const blockTriggerCount = serverTriggers.value.filter(
-        srv => srv.status === 'active'
-          && srv.pair.toUpperCase() === pairUpper
-          && srv.blockId === block.id
-          && !isBuyTriggerRule(srv)
-      ).length
-      if (blockTriggerCount > 0) {
-        try {
-          await deleteServerTriggersForBlock(pair, block.id)
-          cancelledTriggers += blockTriggerCount
-        } catch (err) {
-          if (isHttpStatusCode(err, 409)) {
-            void refreshData({ blocking: false, force: true })
-          }
-          failed += 1
-          lastErr = getStatusMessage(err, 'триггер уже исполняется')
-          continue
-        }
-      }
-
-      const ok = await provider.createOrder(
-        pair,
-        OrderSide.SELL,
-        steppedQty,
-        sellPrice,
-        'Market',
-        encodeBlockOrderLinkId(block.sourceOrderIds)
-      )
-      if (ok) {
+      const snapshot = snapshots.get(block.id)!
+      const ok = await submitMarketSale(pair, steppedQty, sellPrice, snapshot)
+      if (token !== auth.token) return
+      if (ok && provider.lastFill) {
         sold += 1
+        if (provider.lastFill.partial) partial++
         markBlockRecentlySold(pair, block.id)
-        if (block.sourceOrderIds.length > 1) {
-          ladderStore.recordBlockSellAttribution(pair, block.sourceOrderIds, steppedQty)
-        }
-        const remainingAfterSell = Math.max(0, block.qty - steppedQty)
-        const closesBlock = steppedQty >= block.qty * 0.995
-          || isDustOpenLot(remainingAfterSell, block.entryPrice, qtyStep)
-        if (closesBlock) {
-          await deleteServerTriggersForBlock(pair, block.id).catch(() => undefined)
-        }
       } else {
         failed += 1
-        lastErr = provider.lastError || `ошибка ${exchangeName}`
+        lastErr = provider.lastError || 'Исполнение не подтверждено'
+        void refreshData({ blocking: false, force: true })
+        break
       }
-    }
-
-    if (cancelledTriggers > 0 || failed > 0) {
-      void fetchServerTriggers()
     }
 
     const totalSkipped = skippedNoFree + skippedBelowMin
     if (sold > 0) {
       const details = [
         totalSkipped > 0 ? `пропущено ${totalSkipped}` : '',
-        failed > 0 ? `ошибок ${failed}` : '',
+        partial ? `частично ${partial}` : '',
+        failed > 0 ? `остановлено: ${lastErr}` : '',
       ].filter(Boolean)
       const suffix = details.length > 0 ? `, ${details.join(', ')}` : ''
-      showToast('success', `Продано по рынку: ${sold} бл.${suffix}`)
+      showToast(failed || partial ? 'error' : 'success', `Продано по рынку: ${sold} бл.${suffix}`)
       schedulePostExecutionRefresh()
     } else if (skippedBelowMin > 0 && skippedBelowMin + skippedNoFree === blocks.length) {
       showToast('error', `Свободный объём выбранных блоков меньше минимума ${exchangeName} (${minAmt > 0 ? `$${minAmt}` : minQty})`)
@@ -1649,6 +1549,7 @@ const handleUpdateTriggerTrailPct = async ({
   if (isAnyBlockMutationBusy() || uniqueIds.length === 0) return
 
   const pair = activePair.value
+  const token = auth.token
   const pairTickSize = market.availablePairRules[pair]?.tickSize ?? market.activePairRules?.tickSize
   updatingTriggerTrail.value = true
   let updatedCount = 0
@@ -1664,7 +1565,7 @@ const handleUpdateTriggerTrailPct = async ({
 
   try {
     for (const ruleId of uniqueIds) {
-      if (!auth.isAuthenticated) break
+      if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) break
       try {
         const res = await updateServerTriggerTrailPct(ruleId, trailPct, { trailStrategy, atrPreset })
         updatedCount += 1
@@ -1722,47 +1623,38 @@ const handleCancelAutoRule = async ({ blockId, ruleId }: { blockId: string; rule
   }
 }
 
-const handleMergeBlocks = async (sourceOrderIds: string[]) => {
-  if (isAnyBlockMutationBusy()) return
+const changeGrouping = async (sourceOrderIds: string[], groupId?: string) => {
+  if (isAnyBlockMutationBusy() || (!groupId && new Set(sourceOrderIds).size < 2)) return
   const pair = activePair.value
-  const sourceSet = new Set(sourceOrderIds)
-  const pairUpper = pair.toUpperCase()
-
-  const created = ladderStore.mergeBlocks(pair, sourceOrderIds)
-  if (!created) return
-
-  // Refresh server triggers before scanning so triggers created in a sibling window aren't orphaned on merge
-  await fetchServerTriggers()
-  const staleServerTriggers = serverTriggers.value.filter(
-    srv => srv.status === 'active'
-      && srv.pair.toUpperCase() === pairUpper
-      && (sourceSet.has(srv.blockId) || srv.sourceOrderIds.some(id => sourceSet.has(id)))
-  )
-
-  if (staleServerTriggers.length > 0) {
-    await Promise.all(
-      staleServerTriggers.map(srv => deleteServerTriggerById(srv.id).catch(() => undefined))
-    )
-    await fetchServerTriggers()
-    showToast('success', `Блоки объединены (${created.sourceOrderIds.length}), старые триггеры сняты`)
-  } else {
-    showToast('success', `Блоки объединены (${created.sourceOrderIds.length}) по средней цене`)
+  const token = auth.token
+  const sources = new Set(sourceOrderIds)
+  batchBusy.value = true
+  try {
+    if (!await fetchServerTriggers() || pair !== activePair.value || token !== auth.token) {
+      throw new Error('Не удалось сверить правила перед изменением группы')
+    }
+    const related = serverTriggers.value.filter(rule => rule.pair === pair && !isBuyTriggerRule(rule)
+      && (groupId ? rule.blockId === groupId : sources.has(rule.blockId) || rule.sourceOrderIds.some(id => sources.has(id))))
+    if (related.some(rule => rule.status === 'pending' || rule.status === 'triggered')) {
+      throw new Error('Дождитесь обновления исполнений')
+    }
+    const ids = related.filter(rule => rule.status === 'active').map(rule => rule.id)
+    await deleteServerTriggerIds(ids)
+    if (token !== auth.token) return
+    if (groupId) ladderStore.unmergeBlock(pair, groupId)
+    else ladderStore.mergeBlocks(pair, sourceOrderIds)
+    const label = groupId ? 'Блок разъединён' : 'Блоки объединены'
+    showToast('success', ids.length ? `${label}, снято триггеров: ${ids.length}` : label)
+  } catch (error) {
+    showToast('error', getStatusMessage(error, 'Не удалось изменить группу'))
+    void fetchServerTriggers()
+  } finally {
+    batchBusy.value = false
   }
 }
 
-const handleUnmergeBlock = async (blockId: string) => {
-  if (isAnyBlockMutationBusy()) return
-  const pair = activePair.value
-  if (!ladderStore.unmergeBlock(pair, blockId)) return
-
-  const removedTrigger = await deleteServerTriggersForBlock(pair, blockId).catch(() => false)
-  if (removedTrigger) {
-    await fetchServerTriggers()
-    showToast('success', 'Блок разъединён, его триггер снят')
-  } else {
-    showToast('success', 'Блок разъединён')
-  }
-}
+const handleMergeBlocks = (ids: string[]) => changeGrouping(ids)
+const handleUnmergeBlock = (id: string) => changeGrouping([], id)
 
 const handleCreateTrailingBuy = async ({
   activationPrice,
@@ -1801,15 +1693,15 @@ const handleCreateTrailingBuy = async ({
       atrPreset: trailStrategy === 'atr' ? atrPreset : undefined,
     })
     await fetchServerTriggers()
-    closeQuickBuy()
+    if (activePair.value === pair) closeQuickBuy()
     const sizeText = hasQty && !hasQuote
-      ? `${formatQty(qty!)} ${baseCoin.value}`
+      ? `${formatQty(qty!)} ${pair.split('/')[0]}`
       : `$${trimFixed(quoteAmount!, 2)}`
     const savedPct = saved?.trailPct ?? trailPct
     const trailTag = trailStrategy === 'atr'
       ? `ATR ${ATR_TRAIL_PRESETS[resolveAtrPreset(atrPreset)].shortLabel} +${trimFixed(savedPct, 1)}%`
       : `+${trimFixed(savedPct, 2)}%`
-    showToast('success', `Серверная трейл-покупка ${sizeText} @ ${formatPrice(activationPrice)} (${trailTag}) включена`)
+    showToast('success', `Серверная трейл-покупка ${pair} ${sizeText} @ ${saved.targetPrice} (${trailTag}) включена`)
   } catch (error) {
     showToast('error', getStatusMessage(error, 'Не удалось создать трейл-покупку'))
   } finally {
@@ -1823,25 +1715,17 @@ const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number 
 
   submittingBuy.value = true
   try {
-    const ok = await provider.createOrder(pair, OrderSide.BUY, qty, price, 'Limit')
+    const ok = await submitLimit(pair, OrderSide.BUY, qty, price)
     if (!ok) {
       showToast('error', provider.lastError || `Не удалось выставить Buy-ордер на ${exchangeName}`)
       return
     }
 
-    if (provider.lastCreatedOrderId) {
-      ordersStore.upsertOrder({
-        id: provider.lastCreatedOrderId,
-        type: OrderSide.BUY,
-        price,
-        qty,
-        status: 'New',
-      })
+    if (pair === activePair.value) {
+      closeQuickBuy()
+      scheduleOrdersRefresh()
     }
-
-    closeQuickBuy()
-    showToast('success', `Buy Limit @ ${formatPrice(price)} (${formatQty(qty)} ${baseCoin.value}) выставлен`)
-    scheduleOrdersRefresh()
+    showToast('success', `Buy Limit ${pair} @ ${price} (${qty}) выставлен`)
   } finally {
     submittingBuy.value = false
   }
@@ -1856,33 +1740,27 @@ const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
   let lastErr = ''
 
   try {
+    const token = auth.token
     for (const level of levels) {
-      const ok = await provider.createOrder(pair, OrderSide.BUY, level.qty, level.price, 'Limit')
-      if (ok) {
-        placed += 1
-        if (provider.lastCreatedOrderId) {
-          ordersStore.upsertOrder({
-            id: provider.lastCreatedOrderId,
-            type: OrderSide.BUY,
-            price: level.price,
-            qty: level.qty,
-            status: 'New',
-          })
-        }
-      } else {
-        lastErr = provider.lastError || `ошибка ${exchangeName}`
+      if (pair !== activePair.value || token !== auth.token || !auth.isAuthenticated) {
+        lastErr = 'пара или сеанс изменились'
+        break
       }
+      const ok = await submitLimit(pair, OrderSide.BUY, level.qty, level.price)
+      if (token !== auth.token) return
+      if (ok) placed += 1
+      else lastErr = provider.lastError || `ошибка ${exchangeName}`
     }
 
-    closeQuickBuy()
+    if (pair === activePair.value) closeQuickBuy()
     if (placed === levels.length) {
-      showToast('success', `Сетка из ${placed} Buy-ордеров выставлена на ${exchangeName}`)
+      showToast('success', `Сетка ${pair} из ${placed} Buy-ордеров выставлена на ${exchangeName}`)
     } else if (placed > 0) {
       showToast('error', `Выставлено ${placed}/${levels.length} ордеров (${lastErr})`)
     } else {
       showToast('error', `Сетка не выставлена: ${lastErr}`)
     }
-    if (placed > 0) {
+    if (placed > 0 && pair === activePair.value) {
       scheduleOrdersRefresh()
     }
   } finally {
@@ -1949,7 +1827,7 @@ watch(orderUpdates, (updates) => {
   let hasExecution = false
   let hasOrderStateChange = false
   for (const update of updates) {
-    if (update.isFilled) {
+    if (update.isFilled && shouldNotifyFill(update.orderLinkId)) {
       const sideLabel = update.side === OrderSide.BUY ? 'Покупка исполнена' : 'Продажа исполнена'
       const text = `${update.symbol}: ${update.qty} @ ${update.avgPrice || update.price}`
       showToast('success', `${sideLabel} · ${text}`)
@@ -2087,9 +1965,24 @@ const handlePageResume = () => {
 }
 
 watch(
-  () => auth.isAuthenticated,
-  async (isAuthed) => {
-    if (isAuthed) {
+  () => auth.storageId,
+  async (scope) => {
+    refreshRequestId++
+    ordersRefreshSeq++
+    portfolioRequestSeq++
+    trades.value = []
+    loadedPair.value = ''
+    hasLoadedData.value = false
+    portfolioRows.value = []
+    portfolioLoadedKey.value = ''
+    portfolioLoading.value = false
+    serverTriggers.value = []
+    ordersStore.setOrders([])
+    baseBalance.value = null
+    usdtBalance.value = null
+    recentlySoldBlockAt.clear()
+    closeQuickBuy()
+    if (scope) {
       const hadCache = await hydratePairFromCache(activePair.value)
       void refreshData({ blocking: !hadCache })
       startTriggerPolling()

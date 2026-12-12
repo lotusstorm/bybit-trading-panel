@@ -1,3 +1,4 @@
+import type { SellSnapshot } from '~/utils/sellSnapshot'
 import type { BalanceMode, ExchangeId, ITradingProvider, InstrumentRules, OrderData, SpotTickerPrice, SpotVolatilitySnapshot, TradeData } from '~/types'
 import type { OrderSide, TimeFilter } from '~/utils/constants'
 import { useAuthStore } from '~/stores/auth'
@@ -12,6 +13,8 @@ export class HttpTradingProvider implements ITradingProvider {
   readonly exchangeId: ExchangeId
   readonly exchangeName: string
   lastError = ''
+  lastFill?: ITradingProvider['lastFill']
+  lastLimit?: ITradingProvider['lastLimit']
   lastCreatedOrderId = ''
   lastEditedOrderId = ''
 
@@ -32,7 +35,6 @@ export class HttpTradingProvider implements ITradingProvider {
       useAuthStore().logout()
     }
     this.lastError = getStatusMessage(error, fallback)
-    console.error(error)
   }
 
   async getInstrumentRules(): Promise<InstrumentRules[]> {
@@ -66,6 +68,8 @@ export class HttpTradingProvider implements ITradingProvider {
 
   async editOrder(symbol: string, orderId: string, newPrice: number, newQty: number | undefined, side: OrderSide): Promise<boolean> {
     const normalizedSymbol = symbol.replace('/', '')
+    const auth = useAuthStore()
+    const token = auth.token
     this.lastError = ''
     this.lastEditedOrderId = ''
     try {
@@ -76,25 +80,30 @@ export class HttpTradingProvider implements ITradingProvider {
           ? { orderId, price: newPrice, qty: newQty, symbol: normalizedSymbol, side }
           : { orderId, price: newPrice, symbol: normalizedSymbol, side },
       })
+      if (auth.token !== token) return false
       this.lastEditedOrderId = res?.orderId || orderId
       return true
     } catch (e) {
+      if (auth.token !== token) return false
       this.handleMutationError(e, 'Не удалось изменить ордер')
       return false
     }
   }
 
-  async cancelOrder(symbol: string, orderId: string): Promise<boolean> {
+  async cancelOrder(symbol: string, orderId: string, expectedRemainingQty?: number): Promise<boolean> {
     const normalizedSymbol = symbol.replace('/', '')
+    const auth = useAuthStore()
+    const token = auth.token
     this.lastError = ''
     try {
       await useApiFetch('/api/exchange/cancel-order', {
         method: 'POST',
         headers: this.headers,
-        body: { orderId, symbol: normalizedSymbol },
+        body: { orderId, symbol: normalizedSymbol, expectedRemainingQty },
       })
-      return true
+      return auth.token === token
     } catch (e) {
+      if (auth.token !== token) return false
       this.handleMutationError(e, 'Не удалось отменить ордер')
       return false
     }
@@ -121,7 +130,8 @@ export class HttpTradingProvider implements ITradingProvider {
     qty: number,
     price: number,
     orderType: 'Limit' | 'Market' = 'Limit',
-    orderLinkId?: string
+    orderLinkId?: string,
+    snapshot?: SellSnapshot
   ): Promise<boolean> {
     const normalizedSymbol = symbol.replace('/', '')
     const body = {
@@ -131,19 +141,28 @@ export class HttpTradingProvider implements ITradingProvider {
       qty,
       price,
       orderLinkId,
+      snapshot,
     }
 
+    const auth = useAuthStore()
+    const token = auth.token
     this.lastError = ''
     this.lastCreatedOrderId = ''
+    this.lastFill = undefined
+    this.lastLimit = undefined
     try {
-      const res = await useApiFetch<{ success?: boolean; orderId?: string }>('/api/exchange/create-order', {
+      const res = await useApiFetch<{ success?: boolean; orderId?: string; fill?: ITradingProvider['lastFill']; limit?: ITradingProvider['lastLimit'] }>('/api/exchange/create-order', {
         method: 'POST',
         headers: this.headers,
         body,
       })
+      if (auth.token !== token) return false
+      this.lastFill = res?.fill
+      this.lastLimit = res?.limit
       this.lastCreatedOrderId = res?.orderId ?? ''
-      return true
+      return res?.success === true && (orderType !== 'Market' || Boolean(res.fill))
     } catch (e) {
+      if (auth.token !== token) return false
       this.handleMutationError(e, `${this.exchangeName} отклонил ордер`)
       return false
     }

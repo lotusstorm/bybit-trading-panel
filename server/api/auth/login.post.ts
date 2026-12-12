@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { H3Event } from 'h3'
+import { useServerExchange } from '~/server/exchanges'
 import { signToken } from '~/server/utils/jwt'
 
 const WINDOW_MS = 60 * 1000
@@ -94,7 +95,7 @@ export default defineEventHandler(async (event) => {
 
     if (constantTimeEqual(password, masterPassword)) {
         clearAttempts(clientKey)
-        const token = signToken({ admin: true })
+        const token = signToken({ admin: true, scope: useServerExchange().storageId })
         return { token }
     }
 

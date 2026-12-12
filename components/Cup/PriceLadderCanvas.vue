@@ -483,6 +483,7 @@
     <!-- Floating Batch / Merge Bar when 2+ blocks selected -->
     <LadderBatchBar
       v-if="selectedBlocks.length >= 2"
+      :key="selectionKey"
       :selected-count="selectedBlocks.length"
       :formatted-qty="formatQty(mergePreview.qty)"
       :base-coin="baseCoin"
@@ -1099,10 +1100,23 @@ const isCurrentPriceInView = computed(() => {
   return currentPriceYPct.value >= 1 && currentPriceYPct.value <= 99
 })
 
+// Reuses array reference across live WS PnL ticks so PAVA blockLayout & orderDisplayMeta don't recompute 20x/sec
+const blockLayoutAnchors = computed<Array<{ id: string; entryPrice: number }>>((prev) => {
+  const next = props.blocks
+  if (
+    prev
+    && prev.length === next.length
+    && prev.every((item, idx) => item.id === next[idx]!.id && item.entryPrice === next[idx]!.entryPrice)
+  ) {
+    return prev
+  }
+  return next.map(block => ({ id: block.id, entryPrice: block.entryPrice }))
+})
+
 // Compute collision-free layout across ALL blocks first so scrolling blocks across viewport edges never shifts neighbors
 const blockLayout = computed(() => {
   return computeBlockLayoutPositions(
-    props.blocks,
+    blockLayoutAnchors.value,
     viewport.value.minPrice,
     viewport.value.maxPrice,
     canvasHeight.value,
@@ -1256,10 +1270,16 @@ const orderLivePnlById = computed<Record<string, { pnlUsd: number; pnlPct: numbe
 
 const visibleBlockYs = computed(() => {
   if (!layers.value.blocks) return [] as number[]
+  const height = canvasHeight.value
+  const padPx = 48
   const ys: number[] = []
-  for (const block of visibleBlocks.value) {
-    const pos = blockLayout.value[block.id]
-    if (pos) ys.push(pos.displayY)
+  for (const pos of Object.values(blockLayout.value)) {
+    if (
+      (pos.displayY >= -padPx && pos.displayY <= height + padPx)
+      || (pos.anchorY >= -padPx && pos.anchorY <= height + padPx)
+    ) {
+      ys.push(pos.displayY)
+    }
   }
   return ys
 })
@@ -1361,6 +1381,11 @@ const orderDisplayMeta = computed(() => {
 const selectedBlocks = computed(() => {
   return props.blocks.filter(block => selectedBlockIdSet.value.has(block.id))
 })
+
+const selectionKey = computed(() => JSON.stringify(selectedBlocks.value.map(block => [
+  block.id, block.qty, block.sourceOrderIds, blockCoverage.value[block.id]?.linkedOrderAllocations,
+  props.autoSellRules[block.id]?.map(rule => [rule.id, rule.qty, rule.targetPrice, rule.armed]),
+])))
 
 const selectedCancellableCount = computed(() => {
   const orderIds = new Set<string>()

@@ -931,3 +931,20 @@ describe('price ladder model', () => {
     assert.equal(cancelShared.cancelledLimitQty, 10)
   })
 })
+
+test('regrouping keeps the lot already used by a separate limit out of the merged allocation', () => {
+  const trades = ['A', 'B', 'C'].map((id, i) => ({
+    id, orderId: id, type: 'BUY', qty: 1, price: 100 + i, timestamp: 1000 + i,
+  }))
+  const orders = [
+    { id: 'group', type: 'SELL', price: 110, qty: 1, sourceOrderIds: ['order-A', 'order-B'], orderLinkId: 'mrg_A_first' },
+    { id: 'single', type: 'SELL', price: 120, qty: 1, orderLinkId: 'blk_A_second' },
+  ]
+  for (const mergedGroups of [[], [{ id: 'merge-ac', sourceOrderIds: ['order-A', 'order-C'] }]]) {
+    const blocks = buildPriceLadderBlocks({ currentPrice: 105, trades, mergedGroups })
+    const coverage = computeBlockOrderCoverage({ blocks, orders })
+    assert.equal(coverage['order-B'].freeQty, 0)
+    assert.deepEqual(coverage['order-B'].linkedOrderIds, ['group'])
+    assert.equal(coverage[mergedGroups.length ? 'merge-ac' : 'order-C'].freeQty, 1)
+  }
+})

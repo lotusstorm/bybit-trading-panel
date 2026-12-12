@@ -8,6 +8,8 @@ import type {
   ExchangeTickerStreamHandlers,
   IExchangeTickerStream,
   IServerExchange,
+  OrderLookup,
+  OrderState,
 } from '../types'
 import { BybitRestClient, type BybitActiveOrderItem } from './client'
 import { fetchBybitExecutionsRange } from './executions'
@@ -33,6 +35,7 @@ interface BybitRawSpotInstrument {
     minOrderAmt?: string
     maxOrderAmt?: string
     maxLimitOrderQty?: string
+    maxMarketOrderQty?: string
   }
   priceFilter?: {
     tickSize?: string
@@ -53,9 +56,10 @@ const mapBybitSpotInstrumentRules = (item: BybitRawSpotInstrument): InstrumentRu
 
   const lotSizeFilter = item.lotSizeFilter ?? {}
   const priceFilter = item.priceFilter ?? {}
-  const qtyStep = lotSizeFilter.basePrecision || lotSizeFilter.minOrderQty || '1'
+  const qtyStep = lotSizeFilter.basePrecision || lotSizeFilter.minOrderQty
   const quotePrecision = lotSizeFilter.quotePrecision || '0.01'
-  const tickSize = priceFilter.tickSize || '0.01'
+  const tickSize = priceFilter.tickSize
+  if (!qtyStep || !tickSize || !readPositiveFilterNumber(qtyStep) || !readPositiveFilterNumber(tickSize)) return null
 
   return {
     symbol: item.symbol,
@@ -69,7 +73,8 @@ const mapBybitSpotInstrumentRules = (item: BybitRawSpotInstrument): InstrumentRu
     minOrderQty: readPositiveFilterNumber(lotSizeFilter.minOrderQty),
     maxOrderQty: readPositiveFilterNumber(lotSizeFilter.maxLimitOrderQty || lotSizeFilter.maxOrderQty),
     minOrderAmt: readPositiveFilterNumber(lotSizeFilter.minOrderAmt),
-    maxOrderAmt: readPositiveFilterNumber(lotSizeFilter.maxOrderAmt),
+    maxMarketOrderQty: readPositiveFilterNumber(lotSizeFilter.maxMarketOrderQty || lotSizeFilter.maxOrderQty),
+    maxOrderAmt: lotSizeFilter.maxMarketOrderQty ? 0 : readPositiveFilterNumber(lotSizeFilter.maxOrderAmt),
   }
 }
 
@@ -79,9 +84,15 @@ interface BybitExchangeOptions {
   testnet?: boolean
 }
 
+export const bybitStorageId = (apiKey: string, testnet: boolean): string => {
+  const account = crypto.createHash('sha256').update(apiKey.trim()).digest('hex').slice(0, 24)
+  return `bybit-${testnet ? 'testnet' : 'mainnet'}-${account}`
+}
+
 export class BybitServerExchange implements IServerExchange {
   readonly id = 'bybit'
   readonly displayName = 'Bybit'
+  readonly storageId: string
 
   private readonly apiKey: string
   private readonly apiSecret: string
@@ -92,6 +103,7 @@ export class BybitServerExchange implements IServerExchange {
     this.apiKey = (options.apiKey || '').trim()
     this.apiSecret = (options.apiSecret || '').trim()
     this.testnet = Boolean(options.testnet)
+    this.storageId = bybitStorageId(this.apiKey, this.testnet)
     this.client = new BybitRestClient({
       key: this.apiKey,
       secret: this.apiSecret,
@@ -171,11 +183,11 @@ export class BybitServerExchange implements IServerExchange {
 
   async fetchSpotKlines(symbol: string, intervalMinutes = 15, limit = 20): Promise<SpotKlineCandle[]> {
     const normalizedSymbol = symbol.trim().toUpperCase()
-    const safeLimit = Math.min(200, Math.max(2, Math.floor(limit)))
+    const safeLimit = Math.min(1000, Math.max(2, Math.floor(limit)))
     const response = await this.client.getKline({
       category: 'spot',
       symbol: normalizedSymbol,
-      interval: String(intervalMinutes),
+      interval: intervalMinutes === 1440 ? 'D' : String(intervalMinutes),
       limit: safeLimit,
     })
     if (response.retCode !== 0) {
@@ -244,6 +256,35 @@ export class BybitServerExchange implements IServerExchange {
     return Number.isFinite(bal) && bal > 0 ? bal : 0
   }
 
+  async getOrderState(order: OrderLookup): Promise<OrderState | null> {
+    this.assertConfigured()
+    const { symbol, orderId, orderLinkId, submittedAt } = order
+    if (!orderId && !orderLinkId) throw new Error('Order identifier required')
+    for (const history of [false, true]) {
+      const startTime = history && submittedAt ? Math.max(0, submittedAt - 60_000) : undefined
+      const response = await this.client.lookupOrder({ symbol, orderId, orderLinkId, startTime }, history)
+      if (response.retCode !== 0) throw new Error('Order status unavailable')
+      const item = response.result?.list?.find(row => row.symbol === symbol
+        && (!orderId || row.orderId === orderId) && (!orderLinkId || row.orderLinkId === orderLinkId))
+      if (!item) continue
+      const status = item.orderStatus === 'Filled' ? 'filled'
+        : item.orderStatus === 'Rejected' ? 'rejected'
+          : ['Cancelled', 'PartiallyFilledCanceled', 'Deactivated'].includes(item.orderStatus) ? 'cancelled' : 'open'
+      const filledQty = Number(item.cumExecQty ?? NaN)
+      const filledValue = Number(item.cumExecValue || 0)
+      const avgPrice = Number(item.avgPrice) || (filledQty > 0 ? filledValue / filledQty : 0)
+      if (!Number.isFinite(filledQty) || filledQty < 0 || !Number.isFinite(avgPrice)
+        || (filledQty > 0 && avgPrice <= 0)
+        || (['Filled', 'PartiallyFilledCanceled'].includes(item.orderStatus) && !(filledQty > 0))) return null
+      return {
+        orderId: item.orderId, status, orderedQty: Number(item.qty), filledQty,
+        filledValue: filledValue > 0 ? filledValue : avgPrice * filledQty,
+        avgPrice, updatedAt: Number(item.updatedTime) || Date.now(),
+      }
+    }
+    return null
+  }
+
   async getActiveOrders(symbol: string): Promise<OrderData[]> {
     this.assertConfigured()
     const normalizedSymbol = symbol.trim().toUpperCase()
@@ -270,8 +311,9 @@ export class BybitServerExchange implements IServerExchange {
       allRawOrders.push(...list)
 
       const nextCursor = response.result?.nextPageCursor || undefined
-      if (!nextCursor || seenCursors.has(nextCursor) || list.length < ACTIVE_ORDER_LIMIT) {
-        break
+      if (!nextCursor) break
+      if (seenCursors.has(nextCursor) || page === MAX_ORDER_PAGES - 1) {
+        throw createError({ statusCode: 503, statusMessage: 'Список активных ордеров неполон' })
       }
       seenCursors.add(nextCursor)
       cursor = nextCursor
@@ -285,7 +327,9 @@ export class BybitServerExchange implements IServerExchange {
         return {
           id: o.orderId,
           type: o.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-          price: Number(o.price),
+          price: Number(o.price) || Number(o.triggerPrice) || 0,
+          conditional: Number(o.triggerPrice) > 0,
+          takeProfit: Number(o.takeProfit) || undefined,
           qty,
           status: o.orderStatus,
           orderLinkId: o.orderLinkId || undefined,
@@ -311,7 +355,7 @@ export class BybitServerExchange implements IServerExchange {
     })
 
     if (response.retCode !== 0) {
-      throw createError({ statusCode: 400, statusMessage: response.retMsg })
+      throw createError({ statusCode: 400, statusMessage: `${response.retCode}: ${response.retMsg}` })
     }
 
     return { orderId: response.result.orderId }

@@ -9,6 +9,7 @@ interface MatchableTrade {
   id: string
   orderId?: string
   orderLinkId?: string
+  sourceOrderIds?: string[]
   type: string
   price: number
   qty: number
@@ -65,7 +66,7 @@ export const encodeBlockOrderLinkId = (sourceOrderIds: string[]): string | undef
   const clean = first.replace(/^(order|exec)-/, '').replace(/[^A-Za-z0-9]/g, '')
   if (!clean) return undefined
 
-  const rnd = `${Date.now().toString(36).slice(-3)}${Math.random().toString(36).slice(2, 5)}`
+  const rnd = crypto.randomUUID().replaceAll('-', '').slice(0, 13)
   if (sourceOrderIds.length === 1) {
     return `blk_${clean.slice(-SINGLE_LINK_SUFFIX_MAX)}_${rnd}`.slice(0, 36)
   }
@@ -250,7 +251,14 @@ export const matchTradeHistory = ({
 
     // 1. Exchange-persisted orderLinkId match (single lot)
     const decodedLink = decodeBlockOrderLinkId(trade.orderLinkId)
-    if (decodedLink?.kind === 'single' && remainingSellQty > MATCHING_QTY_EPSILON) {
+    if (trade.sourceOrderIds?.length) {
+      const sources = new Set(trade.sourceOrderIds)
+      const res = consumeFiltered(remainingSellQty, lot => sources.has(lot.sourceOrderId))
+      remainingSellQty -= res.consumedQty
+      matchedQty += res.consumedQty
+      matchedCost += res.consumedCost
+      if (res.consumedQty > MATCHING_QTY_EPSILON) matchSource = 'link'
+    } else if (decodedLink?.kind === 'single' && remainingSellQty > MATCHING_QTY_EPSILON) {
       const res = consumeFiltered(remainingSellQty, lot => sourceIdMatchesOrderLink(lot.sourceOrderId, decodedLink))
       if (res.consumedQty > MATCHING_QTY_EPSILON) {
         remainingSellQty -= res.consumedQty

@@ -62,6 +62,7 @@ const openCacheDb = (): Promise<IDBDatabase | null> => {
 
 const toPlainTrade = (trade: TradeData): TradeData => ({
   id: trade.id,
+  sourceOrderIds: trade.sourceOrderIds,
   orderId: trade.orderId,
   orderLinkId: trade.orderLinkId,
   type: trade.type,

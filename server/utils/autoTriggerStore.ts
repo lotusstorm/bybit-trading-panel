@@ -68,7 +68,7 @@ const resolveExchangeKey = (exchangeId?: ExchangeId): string => {
 
 export const getTriggersFilePath = (exchangeId?: ExchangeId): string => {
   const key = resolveExchangeKey(exchangeId)
-  // Keep legacy filename for Bybit so existing persisted triggers work without migration
+  // The unscoped legacy file is reserved for explicit migration.
   return key === DEFAULT_EXCHANGE_ID
     ? path.join(DATA_DIR, 'auto-triggers.json')
     : path.join(DATA_DIR, `auto-triggers-${key}.json`)
@@ -91,6 +91,32 @@ const notifyMutated = () => {
   }
 }
 
+// One-time opt-in is bound to the exact scope selected by the operator.
+// Only the new watcher can consume it, after the previous worker has flushed its stops.
+const migrateApprovedStore = (file: string) => {
+  const approval = file + '.migrate'
+  const legacy = getTriggersFilePath(DEFAULT_EXCHANGE_ID)
+  if (file === legacy || fs.existsSync(file)) return
+  if (!fs.existsSync(approval)) {
+    if (fs.existsSync(legacy)) {
+      console.warn(
+        `[auto-trigger] Found unmigrated legacy store "${path.basename(legacy)}" while loading "${path.basename(file)}". `
+        + `Create "${path.basename(approval)}" and restart to migrate existing rules safely.`
+      )
+    }
+    return
+  }
+  const rules = JSON.parse(fs.readFileSync(legacy, 'utf8'))
+  if (!Array.isArray(rules) || !rules.every(rule => rule?.id && rule.pair && rule.symbol && Array.isArray(rule.sourceOrderIds))) {
+    throw new Error('Неверный формат старого файла правил')
+  }
+  const backup = legacy + '.bak'
+  if (!fs.existsSync(backup)) fs.copyFileSync(legacy, backup, fs.constants.COPYFILE_EXCL)
+  else if (!fs.readFileSync(backup).equals(fs.readFileSync(legacy))) throw new Error('Резервная копия уже существует')
+  fs.renameSync(legacy, file)
+  fs.unlinkSync(approval)
+}
+
 const ensureLoaded = (exchangeId?: ExchangeId): ServerAutoTriggerRule[] => {
   const key = resolveExchangeKey(exchangeId)
   const cached = cacheByExchange.get(key)
@@ -98,6 +124,7 @@ const ensureLoaded = (exchangeId?: ExchangeId): ServerAutoTriggerRule[] => {
 
   const file = getTriggersFilePath(key)
   try {
+    migrateApprovedStore(file)
     if (fs.existsSync(file)) {
       const raw = fs.readFileSync(file, 'utf8')
       const parsed = JSON.parse(raw)
@@ -114,9 +141,10 @@ const ensureLoaded = (exchangeId?: ExchangeId): ServerAutoTriggerRule[] => {
         cacheByExchange.set(key, list)
         return list
       }
+      throw new Error('Invalid trigger store format')
     }
   } catch (error) {
-    console.error(`[auto-triggers:${key}] Failed to read triggers store:`, error)
+    throw new Error('Не удалось прочитать файл триггеров', { cause: error })
   }
 
   const empty: ServerAutoTriggerRule[] = []
@@ -132,36 +160,44 @@ const writeDiskNow = (key: string, rules: ServerAutoTriggerRule[]) => {
     }
     const targetFile = getTriggersFilePath(key)
     tmpFile = `${targetFile}.${process.pid}.${Date.now()}.tmp`
-    fs.writeFileSync(tmpFile, JSON.stringify(rules, null, 2), 'utf8')
+    fs.writeFileSync(tmpFile, JSON.stringify(rules, null, 2), { mode: 0o600 })
     fs.renameSync(tmpFile, targetFile)
   } catch (error) {
     if (tmpFile) {
       try { fs.rmSync(tmpFile, { force: true }) } catch { /* ignore */ }
     }
-    console.error(`[auto-triggers:${key}] Failed to persist triggers store:`, error)
+    throw new Error('Не удалось записать файл триггеров', { cause: error })
   }
 }
 
 const persist = (key: string, rules: ServerAutoTriggerRule[], deferMs = 0) => {
-  cacheByExchange.set(key, rules)
   if (deferMs > 0) {
+    cacheByExchange.set(key, rules)
     if (!deferredTimerByExchange.has(key)) {
       const timer = setTimeout(() => {
         deferredTimerByExchange.delete(key)
         const latest = cacheByExchange.get(key)
-        if (latest) writeDiskNow(key, latest)
+        if (latest) {
+          try {
+            writeDiskNow(key, latest)
+          } catch {
+            console.error('[auto-trigger] Не удалось сохранить стопы, повтор через 5 секунд')
+            persist(key, latest, 5000)
+          }
+        }
       }, deferMs)
       timer.unref?.()
       deferredTimerByExchange.set(key, timer)
     }
     return
   }
+  writeDiskNow(key, rules)
+  cacheByExchange.set(key, rules)
   const existingTimer = deferredTimerByExchange.get(key)
   if (existingTimer) {
     clearTimeout(existingTimer)
     deferredTimerByExchange.delete(key)
   }
-  writeDiskNow(key, rules)
 }
 
 export const flushServerTriggersStore = () => {
@@ -224,7 +260,7 @@ export const upsertServerTrigger = (input: {
   const id = input.id?.trim() || createTriggerId(pair, input.blockId, input.mode)
   const targetPrice = isBuy
     ? (input.targetPrice && input.targetPrice > 0 ? input.targetPrice : input.entryPrice)
-    : calculateTargetPrice(input.entryPrice, input.profitPct)
+    : (input.targetPrice ?? calculateTargetPrice(input.entryPrice, input.profitPct))
   const rawTrail = Number(input.trailPct)
   const clampedTrail = Math.max(MIN_TRAIL_PCT, Math.min(MAX_TRAIL_PCT, Number.isFinite(rawTrail) && rawTrail > 0 ? rawTrail : 1.5))
   const trailPct = isTrailing
@@ -335,30 +371,43 @@ export const applySiblingTriggerReconciliation = (
   return true
 }
 
-export const removeServerTriggerById = (id: string, exchangeId?: ExchangeId): boolean => {
-  const targetId = id.trim()
-  if (!targetId) return false
-  const key = resolveExchangeKey(exchangeId)
-  const current = ensureLoaded(key)
-  const next = current.filter(item => item.id !== targetId)
-  if (next.length === current.length) return false
-  persist(key, next)
+export const beginPendingOrder = (rule: ServerAutoTriggerRule, scope: string) => {
+  const current = ensureLoaded(scope)
+  if (rule.status !== 'pending' || !rule.orderLinkId) throw new Error('Missing pending order identifier')
+  if (rule.manual) {
+    if (current.some(item => item.id === rule.id)) throw new Error('Duplicate submission')
+    persist(scope, [rule, ...current])
+  } else {
+    const previous = current.find(item => item.id === rule.id)
+    if (previous?.status !== 'active' || previous.updatedAt !== rule.updatedAt) return false
+    persist(scope, current.map(item => item === previous ? rule : item))
+  }
   notifyMutated()
   return true
 }
 
-export const removeServerTrigger = (pair: string, blockId: string, exchangeId?: ExchangeId): boolean => {
-  const normalizedPair = pair.trim().toUpperCase()
-  const key = resolveExchangeKey(exchangeId)
-  const current = ensureLoaded(key)
-  const next = current.filter(
-    item => !(item.pair.toUpperCase() === normalizedPair && item.blockId === blockId)
-  )
-  if (next.length === current.length) return false
-  persist(key, next)
+export const releaseOpenLimit = (rule: ServerAutoTriggerRule, scope: string) => {
+  const current = ensureLoaded(scope)
+  if (!rule.limitPrice || rule.status !== 'pending' || !current.includes(rule) || isTriggerExecuting(rule.id)) return false
+  persist(scope, current.filter(item => item !== rule))
   notifyMutated()
   return true
 }
+
+export const removeServerTriggersByIds = (ids: string[], exchangeId?: ExchangeId): boolean => {
+  const key = resolveExchangeKey(exchangeId)
+  const current = ensureLoaded(key)
+  const selected = new Set(ids)
+  const matches = current.filter(item => selected.has(item.id))
+  if (matches.length !== selected.size || matches.length === 0
+    || matches.some(item => item.status === 'pending' || item.status === 'triggered' || isTriggerExecuting(item.id))) return false
+  persist(key, current.filter(item => !selected.has(item.id)))
+  notifyMutated()
+  return true
+}
+
+export const removeServerTriggerById = (id: string, exchangeId?: ExchangeId) =>
+  removeServerTriggersByIds([id.trim()], exchangeId)
 
 export const clearFinishedServerTriggers = (
   pair?: string,
@@ -369,11 +418,17 @@ export const clearFinishedServerTriggers = (
   const current = ensureLoaded(key)
   const normalized = pair?.trim().toUpperCase()
   const idSet = onlyIds && onlyIds.length > 0 ? new Set(onlyIds) : null
-  const next = current.filter((item) => {
-    if (item.status === 'active') return true
+  const now = Date.now()
+  const next = current.map(item => {
+    if (item.status === 'triggered' && item.orderId && (!normalized || item.pair === normalized)
+      && (!idSet || idSet.has(item.id))) return { ...item, acknowledged: true }
+    return item
+  }).filter((item) => {
+    if (item.acknowledged) return now - item.updatedAt < 180_000
+    if (item.status === 'active' || item.status === 'pending') return true
     if (normalized && item.pair.toUpperCase() !== normalized) return true
     if (idSet && !idSet.has(item.id)) return true
     return false
   })
-  if (next.length !== current.length) persist(key, next)
+  if (next.length !== current.length || next.some((item, i) => item !== current[i])) persist(key, next)
 }

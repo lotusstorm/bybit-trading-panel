@@ -1,6 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue'
+import type { SellSnapshot } from '~/utils/sellSnapshot'
 import { useAuthStore } from '~/stores/auth'
-import { usePriceLadderStore } from '~/stores/priceLadder'
 import {
   isBuyTriggerRule,
   isQuoteBuyTrigger,
@@ -12,6 +12,7 @@ import {
 import { isHttpStatusCode } from '~/utils/httpErrors'
 
 interface UpsertTriggerPayload {
+  snapshot?: SellSnapshot
   id?: string
   pair: string
   blockId: string
@@ -40,12 +41,13 @@ export const useServerTriggers = ({
   onTriggerExecuted: () => void
 }) => {
   const auth = useAuthStore()
-  const ladderStore = usePriceLadderStore()
+  let requestSeq = 0
 
   const serverTriggers = ref<ServerAutoTriggerRule[]>([])
   const serverOnline = ref(true)
   const MAX_SEEN_FINISHED = 500
   const seenFinishedTriggerIds = new Set<string>()
+  const submitting = new Set<string>()
   const markFinishedSeen = (key: string) => {
     seenFinishedTriggerIds.add(key)
     while (seenFinishedTriggerIds.size > MAX_SEEN_FINISHED) {
@@ -54,26 +56,40 @@ export const useServerTriggers = ({
       seenFinishedTriggerIds.delete(oldest)
     }
   }
+  const shouldNotifyFill = (link?: string) => {
+    if (!link) return true
+    if (submitting.has(link) || seenFinishedTriggerIds.has(link)) return false
+    markFinishedSeen(link)
+    return true
+  }
   let triggerPollTimer: ReturnType<typeof setInterval> | undefined
 
   const authHeaders = () => ({ Authorization: `Bearer ${auth.token}` })
 
   const fetchServerTriggers = async () => {
-    if (!auth.isAuthenticated || !auth.token) return
+    if (!auth.isAuthenticated || !auth.token) return false
+    const token = auth.token
+    const seq = ++requestSeq
     try {
       const list = await useApiFetch<ServerAutoTriggerRule[]>('/api/triggers', {
         headers: authHeaders(),
       })
+      if (seq !== requestSeq || token !== auth.token || !Array.isArray(list)) return false
       serverOnline.value = true
       serverTriggers.value = list
 
       const finishedIdsToClear: string[] = []
+      let hasNewResult = false
       for (const rule of list) {
-        if (rule.status === 'active') continue
-        const key = `${rule.id}:${rule.triggeredAt ?? rule.updatedAt}`
+        if (rule.status === 'active' || rule.status === 'pending') continue
+        if (rule.manual && rule.orderLinkId && submitting.has(rule.orderLinkId)) continue
+        const key = rule.status === 'triggered' && rule.orderLinkId
+          ? rule.orderLinkId
+          : `${rule.id}:${rule.triggeredAt ?? rule.updatedAt}`
+        finishedIdsToClear.push(rule.id)
         if (seenFinishedTriggerIds.has(key)) continue
         markFinishedSeen(key)
-        finishedIdsToClear.push(rule.id)
+        hasNewResult = true
 
         if (rule.status === 'triggered') {
           if (isBuyTriggerRule(rule)) {
@@ -81,21 +97,20 @@ export const useServerTriggers = ({
             const amountLabel = isQuoteBuyTrigger(rule)
               ? `$${rule.quoteAmount ?? 0}`
               : `${rule.qty} ${baseCoin}`.trim()
-            const msg = `Трейл-покупка ${rule.pair}: ${amountLabel} @ ${rule.triggeredPrice ?? rule.targetPrice}`
+            const msg = `${rule.partial ? 'Частично · ' : ''}Трейл-покупка ${rule.pair}: ${amountLabel} @ ${rule.triggeredPrice ?? rule.targetPrice}`
             onToast('success', msg)
             onTradeAlert(`${exchangeName}: трейл-покупка сработала`, msg, 'success')
           } else {
-            if (rule.sourceOrderIds.length > 1) {
-              ladderStore.recordBlockSellAttribution(rule.pair, rule.sourceOrderIds, rule.qty)
-            }
-            const msg = `${rule.mode === 'trailing' ? 'Трейлинг' : 'Автопродажа'} ${rule.pair}: ${rule.qty} @ ${rule.triggeredPrice ?? rule.targetPrice}`
+            const label = rule.manual ? 'Продажа' : rule.mode === 'trailing' ? 'Трейлинг' : 'Автопродажа'
+            const msg = `${rule.partial ? 'Частично · ' : ''}${label} ${rule.pair}: ${rule.qty} @ ${rule.triggeredPrice ?? rule.targetPrice}`
             onToast('success', msg)
-            onTradeAlert(`${exchangeName}: автопродажа сработала`, msg, 'success')
+            onTradeAlert(`${exchangeName}: ${rule.manual ? 'продажа исполнена' : 'автопродажа сработала'}`, msg, 'success')
           }
         } else if (rule.status === 'failed') {
-          const msg = `Ошибка триггера ${rule.pair}: ${rule.lastError || 'отклонён биржей'}`
+          const label = rule.manual ? 'Ошибка заявки' : 'Ошибка триггера'
+          const msg = `${label} ${rule.pair}: ${rule.lastError || 'отклонён биржей'}`
           onToast('error', msg)
-          onTradeAlert(`${exchangeName}: ошибка триггера`, msg, 'error')
+          onTradeAlert(`${exchangeName}: ${label}`, msg, 'error')
         }
       }
 
@@ -105,14 +120,30 @@ export const useServerTriggers = ({
           method: 'DELETE',
           headers: authHeaders(),
         }).catch(() => undefined)
-        onTriggerExecuted()
+        if (hasNewResult) onTriggerExecuted()
       }
+      return true
     } catch (error) {
+      if (seq !== requestSeq || token !== auth.token) return false
       if (isHttpStatusCode(error, 401)) {
         auth.logout()
       } else {
         serverOnline.value = false
       }
+      return false
+    }
+  }
+
+  const trackManualSale = async (link: string, send: () => Promise<boolean>) => {
+    submitting.add(link)
+    const token = auth.token
+    try {
+      const shown = await send()
+      if (token !== auth.token) return false
+      if (shown) markFinishedSeen(link)
+      return shown
+    } finally {
+      submitting.delete(link)
     }
   }
 
@@ -124,15 +155,17 @@ export const useServerTriggers = ({
   }
 
   const saveServerTriggerRule = async (body: UpsertTriggerPayload) => {
+    const token = auth.token
     try {
       const res = await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
         method: 'POST',
         headers: requireAuthHeaders(),
         body,
       })
+      if (token !== auth.token) throw new Error('Сеанс изменился')
       return res?.rule
     } catch (error) {
-      if (isHttpStatusCode(error, 401)) auth.logout()
+      if (token === auth.token && isHttpStatusCode(error, 401)) auth.logout()
       throw error
     }
   }
@@ -142,8 +175,9 @@ export const useServerTriggers = ({
     trailPct: number,
     options?: { trailStrategy?: TrailStrategy; atrPreset?: AtrTrailPreset }
   ) => {
+    const token = auth.token
     try {
-      return await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
+      const result = await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
         method: 'PATCH',
         headers: requireAuthHeaders(),
         body: {
@@ -153,25 +187,30 @@ export const useServerTriggers = ({
           atrPreset: options?.atrPreset,
         },
       })
+      if (token !== auth.token) throw new Error('Сеанс изменился')
+      return result
     } catch (error) {
-      if (isHttpStatusCode(error, 401)) auth.logout()
+      if (token === auth.token && isHttpStatusCode(error, 401)) auth.logout()
       throw error
     }
   }
 
-  const deleteServerTriggerById = async (ruleId: string) => {
-    try {
-      await useApiFetch(`/api/triggers?id=${encodeURIComponent(ruleId)}`, {
-        method: 'DELETE',
-        headers: requireAuthHeaders(),
-      })
-    } catch (error) {
-      if (isHttpStatusCode(error, 401)) auth.logout()
-      throw error
-    }
+  const deleteServerTriggerIds = async (ids: string[]) => {
+    if (!ids.length) return
+    const token = auth.token
+    const result = await useApiFetch<{ removed: boolean }>(`/api/triggers?ids=${encodeURIComponent(ids.join(','))}`, {
+      method: 'DELETE',
+      headers: requireAuthHeaders(),
+    })
+    if (token !== auth.token || !result?.removed) throw new Error('Не удалось снять все правила')
+    requestSeq++
+    serverTriggers.value = serverTriggers.value.filter(rule => !ids.includes(rule.id))
   }
+
+  const deleteServerTriggerById = (id: string) => deleteServerTriggerIds([id])
 
   const deleteServerTriggersForBlock = async (pair: string, blockId: string): Promise<boolean> => {
+    const token = auth.token
     try {
       const res = await useApiFetch<{ success?: boolean; removed?: boolean }>(
         `/api/triggers?pair=${encodeURIComponent(pair)}&blockId=${encodeURIComponent(blockId)}`,
@@ -180,9 +219,11 @@ export const useServerTriggers = ({
           headers: requireAuthHeaders(),
         }
       )
-      return Boolean(res?.removed)
+      if (token !== auth.token) throw new Error('Сеанс изменился')
+      if (!res?.removed) throw new Error('Правило уже изменилось или удалено')
+      return true
     } catch (error) {
-      if (isHttpStatusCode(error, 401)) auth.logout()
+      if (token === auth.token && isHttpStatusCode(error, 401)) auth.logout()
       throw error
     }
   }
@@ -209,9 +250,12 @@ export const useServerTriggers = ({
   return {
     serverTriggers,
     serverOnline,
+    trackManualSale,
+    shouldNotifyFill,
     fetchServerTriggers,
     saveServerTriggerRule,
     updateServerTriggerTrailPct,
+    deleteServerTriggerIds,
     deleteServerTriggerById,
     deleteServerTriggersForBlock,
     startTriggerPolling,

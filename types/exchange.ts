@@ -1,3 +1,4 @@
+import type { SellSnapshot } from '../utils/sellSnapshot'
 import type { Ref } from 'vue'
 import type { OrderSide, TimeFilter } from '../utils/constants'
 
@@ -34,6 +35,9 @@ export interface SpotVolatilitySnapshot {
 }
 
 export interface OrderData {
+  conditional?: boolean
+  takeProfit?: number
+  sourceOrderIds?: string[]
   id: string
   type: OrderSide
   price: number
@@ -43,6 +47,7 @@ export interface OrderData {
 }
 
 export interface TradeData {
+  sourceOrderIds?: string[]
   id: string
   orderId?: string
   orderLinkId?: string
@@ -64,6 +69,7 @@ export interface InstrumentRules {
   tickSize: string
   minOrderQty: number
   maxOrderQty: number
+  maxMarketOrderQty?: number
   minOrderAmt: number
   maxOrderAmt: number
 }
@@ -75,6 +81,7 @@ export interface BalanceUpdate {
 }
 
 export interface OrderStreamUpdate {
+  takeProfit?: number
   orderId: string
   orderLinkId?: string
   symbol: string
@@ -97,14 +104,16 @@ export interface ITradingProvider {
   readonly exchangeId: ExchangeId
   readonly exchangeName: string
   lastError?: string
+  lastFill?: { qty: number; avgPrice: number; partial: boolean }
   lastCreatedOrderId?: string
+  lastLimit?: { price: number; qty: number }
   lastEditedOrderId?: string
   getInstrumentRules(): Promise<InstrumentRules[]>
   getTickers(pairs: string[]): Promise<Record<string, SpotTickerPrice>>
   getVolatility(pair: string): Promise<SpotVolatilitySnapshot | null>
   getOrders(pair: string): Promise<OrderData[]>
   editOrder(symbol: string, orderId: string, newPrice: number, newQty: number | undefined, side: OrderSide): Promise<boolean>
-  cancelOrder(symbol: string, orderId: string): Promise<boolean>
+  cancelOrder(symbol: string, orderId: string, expectedRemainingQty?: number): Promise<boolean>
   getTradeHistory(pair: string, timeFilter: TimeFilter, force?: boolean): Promise<TradeData[]>
   getBalance(asset: string, mode?: BalanceMode): Promise<number>
   createOrder(
@@ -113,7 +122,8 @@ export interface ITradingProvider {
     qty: number,
     price: number,
     orderType?: 'Limit' | 'Market',
-    orderLinkId?: string
+    orderLinkId?: string,
+    snapshot?: SellSnapshot
   ): Promise<boolean>
 }
 

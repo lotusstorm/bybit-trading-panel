@@ -6,9 +6,9 @@ import { readValidatedPair } from '~/server/utils/orderValidation'
 export default defineEventHandler((event) => {
   checkAuth(event)
   const query = getQuery(event)
-  const exchangeId = useServerExchange().id
+  const { id: providerId, storageId: exchangeId } = useServerExchange()
   const pair = typeof query.pair === 'string' && query.pair.trim()
-    ? readValidatedPair(query.pair, exchangeId)
+    ? readValidatedPair(query.pair, providerId)
     : undefined
-  return listServerTriggers(pair, exchangeId)
+  return listServerTriggers(pair, exchangeId).filter(rule => !rule.acknowledged)
 })

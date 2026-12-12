@@ -1,7 +1,9 @@
 import { useServerExchange } from '~/server/exchanges'
-import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from '~/server/utils/instrumentRules'
+import { normalizeSpotMarketBuyQuote } from '~/server/utils/instrumentRules'
+import { prepareSellCheck } from '~/server/utils/sellGuard'
+import type { SellSnapshot } from '~/utils/sellSnapshot'
 import { checkAuth } from '~/server/utils/jwt'
-import { getServerTriggerById, isTriggerExecuting, listActiveServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
+import { getServerTriggerById, isTriggerExecuting, listServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
 import { readValidatedPair } from '~/server/utils/orderValidation'
 import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
@@ -17,7 +19,7 @@ import {
   type ServerTriggerMode,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
-import { isHttpStatusCode } from '~/utils/httpErrors'
+import { getTriggerChecks, normalizeTriggerTarget, validateTriggerQty } from '~/server/utils/triggerValidation'
 
 const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
 const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
@@ -59,7 +61,7 @@ export default defineEventHandler(async (event) => {
   if (rawId && !TRIGGER_ID_RE.test(rawId)) {
     throw createError({ statusCode: 400, statusMessage: 'Invalid trigger id' })
   }
-  assertEditableTrigger(rawId, exchange.id)
+  assertEditableTrigger(rawId, exchange.storageId)
   const rawBlockId = typeof body?.blockId === 'string' ? body.blockId.trim() : ''
   const mode: ServerTriggerMode | null = body?.mode === 'trailing'
     ? 'trailing'
@@ -73,13 +75,22 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Valid mode (auto|trailing|trailing_buy) is required' })
   }
 
+  const original = rawId ? getServerTriggerById(rawId, exchange.storageId) : null
+  const verifyEdit = () => {
+    assertEditableTrigger(rawId, exchange.storageId)
+    if (original && (original !== getServerTriggerById(rawId, exchange.storageId)
+      || original.pair !== pair || original.mode !== mode || original.blockId !== rawBlockId)) {
+      throw createError({ statusCode: 409, statusMessage: 'Параметры правила изменились' })
+    }
+  }
+
   if (mode === 'trailing_buy') {
     const blockId = rawBlockId || 'buy_trailing'
     if (!BLOCK_ID_RE.test(blockId)) {
       throw createError({ statusCode: 400, statusMessage: 'Invalid blockId' })
     }
-    const existingBuyRule = rawId ? getServerTriggerById(rawId, exchange.id) : null
-    const targetPrice = readBoundedPositive(body.targetPrice ?? body.entryPrice, 'targetPrice', 1e9)
+    const existingBuyRule = original
+    const rawTarget = readBoundedPositive(body.targetPrice ?? body.entryPrice, 'targetPrice', 1e9)
     const rawStrategy = body.trailStrategy === 'atr'
       ? 'atr'
       : body.trailStrategy === 'fixed'
@@ -123,34 +134,18 @@ export default defineEventHandler(async (event) => {
       normalizedQuoteAmount = readBoundedPositive(body.quoteAmount, 'quoteAmount', 1e9)
     }
 
-    try {
-      const rules = await getSpotInstrumentRules(exchange, symbol)
-      if (hasQty) {
-        const normalized = normalizeSpotMarketOrder(
-          { symbol, side: 'Buy', orderType: 'Market', qty: normalizedQty, price: targetPrice * (1 + trailPct / 100) },
-          rules
-        )
-        normalizedQty = Number(normalized.qty)
-      } else {
-        const normalized = normalizeSpotMarketBuyQuote(
-          { symbol, quoteAmount: normalizedQuoteAmount! },
-          rules
-        )
-        normalizedQuoteAmount = Number(normalized.qty)
-      }
-    } catch (error) {
-      // Re-throw explicit 400 validation errors (e.g., below Bybit minOrderAmt $5); ignore transient public fetch errors
-      if (isHttpStatusCode(error, 400)) {
-        throw error
-      }
+    const { rules, livePrice } = await getTriggerChecks(exchange, symbol)
+    const targetPrice = normalizeTriggerTarget(rawTarget, 'Buy', rules, livePrice, Boolean(rawId))
+    if (hasQty) {
+      normalizedQty = validateTriggerQty(symbol, 'Buy', normalizedQty, rules, livePrice, targetPrice, targetPrice * (1 + trailPct / 100))
+    } else {
+      normalizedQuoteAmount = Number(normalizeSpotMarketBuyQuote({ symbol, quoteAmount: normalizedQuoteAmount! }, rules).qty)
     }
-
-    // Re-check after async rules fetch in case the trigger armed or executed while awaiting exchange rules
-    assertEditableTrigger(rawId, exchange.id)
+    verifyEdit()
 
     const rule = upsertServerTrigger({
       id: rawId || undefined,
-      exchangeId: exchange.id,
+      exchangeId: exchange.storageId,
       pair,
       blockId,
       sourceOrderIds: [],
@@ -175,7 +170,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Valid blockId is required' })
   }
 
-  const preExistingRule = rawId ? getServerTriggerById(rawId, exchange.id) : null
+  const preExistingRule = original
   const entryPrice = readBoundedPositive(body.entryPrice, 'entryPrice', 1e9)
   let normalizedQty = readBoundedPositive(body.qty, 'qty', 1e12)
   const rawBlockQty = body.blockQty !== undefined && body.blockQty !== null && body.blockQty !== ''
@@ -195,6 +190,10 @@ export default defineEventHandler(async (event) => {
   const fallbackTrailPct = mode === 'trailing'
     ? Math.round(readBoundedRange(body.trailPct ?? preExistingRule?.trailPct ?? 1.5, 'trailPct', MIN_TRAIL_PCT, MAX_TRAIL_PCT) * 100) / 100
     : 0
+  if (Array.isArray(body.sourceOrderIds) && (body.sourceOrderIds.length > 200
+    || body.sourceOrderIds.some(id => typeof id !== 'string' || !BLOCK_ID_RE.test(id)))) {
+    throw createError({ statusCode: 400, statusMessage: 'Некорректный состав блока' })
+  }
   const sourceOrderIds = Array.isArray(body.sourceOrderIds)
     ? body.sourceOrderIds
         .filter((id): id is string => typeof id === 'string' && BLOCK_ID_RE.test(id))
@@ -215,38 +214,40 @@ export default defineEventHandler(async (event) => {
           })
         : fallbackTrailPct)
     : 0
-  const targetPrice = calculateTargetPrice(entryPrice, profitPct)
-  const effectiveFloorPrice = mode === 'trailing'
-    ? targetPrice * (1 - trailPct / 100)
-    : targetPrice
-
-  try {
-    const rules = await getSpotInstrumentRules(exchange, symbol)
-    const normalized = normalizeSpotMarketOrder(
-      { symbol, side: 'Sell', orderType: 'Market', qty: normalizedQty, price: effectiveFloorPrice },
-      rules
-    )
-    normalizedQty = Number(normalized.qty)
-  } catch (error) {
-    // Re-throw explicit 400 validation errors (e.g., below exchange minOrderAmt/qtyStep); ignore transient public fetch errors
-    if (isHttpStatusCode(error, 400)) {
-      throw error
-    }
+  const snapshot = body.snapshot as SellSnapshot | undefined
+  if (snapshot && (snapshot.blockId !== rawBlockId || snapshot.blockQty !== rawBlockQty
+    || !Array.isArray(snapshot.sourceOrderIds) || snapshot.sourceOrderIds.join() !== sourceOrderIds.join())) {
+    throw createError({ statusCode: 409, statusMessage: 'Состав блока изменился' })
   }
-
-  // Re-verify edit conflict and block sell budget synchronously after async rules fetch (zero TOCTOU gap)
-  assertEditableTrigger(rawId, exchange.id)
-
-  const existingRule = rawId ? getServerTriggerById(rawId, exchange.id) : null
-  const effectiveBlockQty = rawBlockQty ?? existingRule?.blockQty
-  const isPriceOnlyMove = Boolean(
-    existingRule
-    && existingRule.pair === pair
-    && existingRule.blockId === rawBlockId
-    && normalizedQty <= existingRule.qty + 1e-8
+  const check = original ? undefined : await prepareSellCheck(exchange, symbol, pair, snapshot ?? {
+    blockId: rawBlockId, sourceOrderIds, blockQty: rawBlockQty ?? 0, lockedQty: 0,
+    method: 'grid', orders: '[]', triggers: '[]',
+  }, { qty: normalizedQty })
+  const { rules, livePrice } = await getTriggerChecks(exchange, symbol)
+  const targetPrice = normalizeTriggerTarget(
+    readBoundedPositive(body.targetPrice ?? calculateTargetPrice(entryPrice, profitPct), 'targetPrice', 1e9),
+    'Sell', rules, livePrice, mode === 'auto' || Boolean(rawId)
   )
-  if (!isPriceOnlyMove) {
-    const overAllocError = getBlockSellOverAllocationError(listActiveServerTriggers(exchange.id), {
+  if (targetPrice <= entryPrice) {
+    throw createError({ statusCode: 400, statusMessage: 'Цель должна быть выше цены входа' })
+  }
+  const stop = mode === 'trailing' ? targetPrice * (1 - trailPct / 100) : targetPrice
+  normalizedQty = validateTriggerQty(symbol, 'Sell', normalizedQty, rules, livePrice, targetPrice, stop)
+  verifyEdit()
+
+  const existingRule = original
+  const active = listServerTriggers(pair, exchange.storageId)
+  if (active.some(item => item.status === 'pending' && item.blockId === rawBlockId)) {
+    throw createError({ statusCode: 409, statusMessage: 'Дождитесь сверки заявки по блоку' })
+  }
+  if (existingRule && (existingRule.qty !== normalizedQty || existingRule.entryPrice !== entryPrice
+    || existingRule.sourceOrderIds.join() !== sourceOrderIds.join())) {
+    throw createError({ statusCode: 409, statusMessage: 'Объём или состав правила изменился' })
+  }
+  check?.()
+  const effectiveBlockQty = existingRule?.blockQty ?? rawBlockQty
+  if (!existingRule) {
+    const overAllocError = getBlockSellOverAllocationError(active, {
       pair,
       blockId: rawBlockId,
       excludeRuleId: rawId || undefined,
@@ -260,7 +261,7 @@ export default defineEventHandler(async (event) => {
 
   const rule = upsertServerTrigger({
     id: rawId || undefined,
-    exchangeId: exchange.id,
+    exchangeId: exchange.storageId,
     pair,
     blockId: rawBlockId,
     sourceOrderIds,
@@ -268,7 +269,8 @@ export default defineEventHandler(async (event) => {
     entryPrice,
     qty: normalizedQty,
     blockQty: effectiveBlockQty,
-    profitPct,
+    profitPct: (targetPrice / entryPrice - 1) * 100,
+    targetPrice,
     trailPct,
     trailStrategy: mode === 'trailing' ? trailStrategy : undefined,
     atrPreset,

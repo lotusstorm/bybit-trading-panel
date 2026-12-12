@@ -73,13 +73,6 @@
 
         <div class="buy-block-right">
           <span
-            v-if="coverageOrderBadge"
-            class="buy-block-pill buy-block-pill-ordered"
-            :class="{ 'is-full': isFullyOrdered }"
-            :title="coverageTooltip">
-            {{ coverageOrderBadge }}
-          </span>
-          <span
             v-if="autoTriggerBadge"
             class="buy-block-pill buy-block-pill-auto"
             :class="{ 'is-overallocated': isOverAllocated }"
@@ -802,13 +795,6 @@ const triggerCoveragePct = computed(() => props.coverage?.triggerPct ?? 0)
 const isFullyOrdered = computed(() => (props.coverage?.coveredPct ?? 0) >= 99.5)
 const isOverAllocated = computed(() => Boolean(props.coverage?.isOverAllocated))
 
-const coverageOrderBadge = computed(() => {
-  const cov = props.coverage
-  if (!cov || cov.limitOrderQty <= 1e-9) return ''
-  const pct = Math.round(cov.limitPct)
-  return pct >= 99 ? 'орд 100%' : `орд ${pct}%`
-})
-
 const coverageTooltip = computed(() => {
   const cov = props.coverage
   if (!cov) return ''
@@ -983,7 +969,7 @@ const estimatedTargetProfitUsd = computed(() => {
   return Math.max(0, (targetSellPrice.value - props.block.entryPrice) * autoSellQty.value)
 })
 
-const validateSellAmount = (qty: number, unitPrice: number) => {
+const validateSellAmount = (qty: number, unitPrice: number, market = true) => {
   const rules = props.instrumentRules
   if (!rules || qty <= 0) return ''
   const effectiveQty = floorToStep(qty)
@@ -993,6 +979,8 @@ const validateSellAmount = (qty: number, unitPrice: number) => {
   if (rules.minOrderQty > 0 && effectiveQty < rules.minOrderQty) {
     return `Ниже минимума биржи: мин. ${formatQty(rules.minOrderQty)} ${props.baseCoin}`
   }
+  const max = market ? rules.maxMarketOrderQty ?? rules.maxOrderQty : rules.maxOrderQty
+  if (max > 0 && effectiveQty > max) return `Максимум за ордер · ${formatQty(max)} ${props.baseCoin}`
   const usdtValue = unitPrice > 0 ? effectiveQty * unitPrice : 0
   if (rules.minOrderAmt > 0 && usdtValue > 0 && usdtValue < rules.minOrderAmt) {
     return `Ниже минимума биржи: мин. $${trimFixed(rules.minOrderAmt, 2)}`
@@ -1033,10 +1021,9 @@ const emergencyCancelNotice = computed(() => {
   const triggerCount = plan.triggerIdsToCancel.length
   if (orderCount === 0 && triggerCount === 0) return ''
   const parts: string[] = []
-  if (orderCount > 0) parts.push(`лим.: ${orderCount}`)
-  if (triggerCount > 0) parts.push(`триг.: ${triggerCount}`)
-  const prefix = plan.closesBlock ? 'Снимет все ордера блока' : 'Принудительно снимет'
-  return `${prefix} (${parts.join(', ')})`
+  if (orderCount > 0) parts.push(`Снимет лимитки (${orderCount})`)
+  if (triggerCount > 0) parts.push('После исполнения пересчитает триггеры')
+  return parts.join(' · ')
 })
 
 const marketSellBlocking = computed(() => {
@@ -1073,7 +1060,8 @@ const autoSellBlocking = computed(() => {
   const effectivePrice = autoMode.value === 'trailing'
     ? targetSellPrice.value * (1 - Math.max(0.2, Math.min(30, effectiveTrailingPct.value || 1.5)) / 100)
     : targetSellPrice.value
-  return validateSellAmount(autoSellQty.value, effectivePrice)
+  if (autoMode.value === 'limit') return validateSellAmount(autoSellQty.value, effectivePrice, false)
+  return validateSellAmount(autoSellQty.value, props.currentPrice) || validateSellAmount(autoSellQty.value, effectivePrice)
 })
 
 const autoValidationWarning = computed(() => {
@@ -1255,17 +1243,6 @@ const handleAutoSellApply = () => {
   height: 100%;
   background: rgba(168, 85, 247, 0.85);
   transition: width 220ms ease;
-}
-
-.buy-block-pill-ordered {
-  background: rgba(245, 158, 11, 0.18);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.3);
-}
-
-.buy-block-pill-ordered.is-full {
-  background: rgba(245, 158, 11, 0.28);
-  color: #fde68a;
 }
 
 .coverage-drawer-box {
@@ -1490,11 +1467,6 @@ const handleAutoSellApply = () => {
 .buy-block-pill-auto {
   background: rgba(59, 130, 246, 0.22);
   color: #60a5fa;
-}
-
-.buy-block-pill-limit {
-  background: rgba(245, 158, 11, 0.2);
-  color: #fbbf24;
 }
 
 .buy-block-pill-trail {
