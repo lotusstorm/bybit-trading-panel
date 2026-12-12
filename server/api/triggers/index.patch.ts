@@ -4,8 +4,9 @@ import {
   isTriggerExecuting,
   saveServerTrigger,
 } from '~/server/utils/autoTriggerStore'
-import { normalizeSpotMarketBuyQuote } from '~/server/utils/instrumentRules'
+import { getTriggerChecks, normalizeSpotMarketBuyQuote, validateTriggerQty } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
+import { TRIGGER_ID_RE } from '~/server/utils/orderValidation'
 import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
   computeUpdatedTrailPctRule,
@@ -18,9 +19,6 @@ import {
   type ServerAutoTriggerRule,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
-import { getTriggerChecks, validateTriggerQty } from '~/server/utils/triggerValidation'
-
-const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
 
 const parseTrailPctInput = (value: unknown): number => {
   if (typeof value === 'number') return value

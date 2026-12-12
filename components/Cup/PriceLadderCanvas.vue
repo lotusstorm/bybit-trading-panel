@@ -383,8 +383,9 @@
       <div
         v-if="orderDisplayMeta[order.id]?.showChip !== false"
         class="ladder-order-chip"
+        :class="{ 'cursor-default': order.conditional || order.takeProfit }"
         :style="orderDisplayMeta[order.id]?.chipOffsetY ? { transform: `translateY(${orderDisplayMeta[order.id]?.chipOffsetY}px)` } : undefined"
-        title="Потяни вверх/вниз, чтобы изменить цену ордера на бирже"
+        :title="order.conditional || order.takeProfit ? 'Условный или TP-ордер управляется биржей' : 'Потяни вверх/вниз, чтобы изменить цену ордера на бирже'"
         @mouseenter="onOrderHoverEnter(order.id)"
         @mouseleave="onOrderHoverLeave(order.id)"
         @pointerdown.stop="startDragOrder(order, $event)">
@@ -1841,7 +1842,7 @@ const startAxisZoom = (event: PointerEvent) => {
 }
 
 const startDragOrder = (order: OrderData, event: PointerEvent) => {
-  if (event.button !== 0) return
+  if (event.button !== 0 || order.conditional || order.takeProfit) return
   cancelHoverTimers()
   closeTriggerPopover()
   syncCanvasRect()

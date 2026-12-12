@@ -1,5 +1,4 @@
 import { onBeforeUnmount, ref } from 'vue'
-import type { SellSnapshot } from '~/utils/sellSnapshot'
 import { useAuthStore } from '~/stores/auth'
 import {
   isBuyTriggerRule,
@@ -12,7 +11,6 @@ import {
 import { isHttpStatusCode } from '~/utils/httpErrors'
 
 interface UpsertTriggerPayload {
-  snapshot?: SellSnapshot
   id?: string
   pair: string
   blockId: string

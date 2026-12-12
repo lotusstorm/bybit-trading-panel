@@ -17,13 +17,6 @@ interface MatchableTrade {
   timestamp: number
 }
 
-interface TargetedSellAttribution {
-  id: string
-  sourceOrderIds: string[]
-  qty: number
-  createdAt: number
-}
-
 interface MatchedOpenLot {
   sourceOrderId: string
   entryPrice: number
@@ -41,7 +34,7 @@ export interface MatchedClosedDeal {
   cost: number
   pnlUsd: number
   pnlPct: number
-  matchSource: 'link' | 'attribution' | TradeMatchingMethod
+  matchSource: 'link' | TradeMatchingMethod
 }
 
 export interface TradeMatchingResult {
@@ -156,31 +149,19 @@ const pickNextLotIndex = (
 
 /**
  * Matches BUY and SELL executions across the full loaded history using:
- * 1) Explicit Bybit orderLinkId tag (100% exchange-persisted ground truth)
- * 2) Local targeted sell attributions (for merged blocks)
- * 3) Selected matching strategy: 'grid' (Nearest-Below, default), 'lifo', or 'fifo'.
+ * 1) Explicit Bybit orderLinkId / server-recorded sourceOrderIds
+ * 2) Selected matching strategy: 'grid' (Nearest-Below, default), 'lifo', or 'fifo'.
  */
 export const matchTradeHistory = ({
   trades,
   method = 'grid',
-  sellAttributions = [],
 }: {
   trades: MatchableTrade[]
   method?: TradeMatchingMethod
-  sellAttributions?: TargetedSellAttribution[]
 }): TradeMatchingResult => {
   const sorted = trades.toSorted((a, b) => a.timestamp - b.timestamp)
   const lots: MatchedOpenLot[] = []
   const closedDeals: MatchedClosedDeal[] = []
-
-  const pendingAttributions = sellAttributions
-    .filter(item => item.qty > MATCHING_QTY_EPSILON && item.sourceOrderIds.length > 0)
-    .map(item => ({
-      sourceOrderIds: new Set(item.sourceOrderIds),
-      remainingQty: item.qty,
-      createdAt: item.createdAt,
-    }))
-    .sort((a, b) => a.createdAt - b.createdAt)
 
   const purgeEmptyLots = () => {
     for (let i = lots.length - 1; i >= 0; i--) {
@@ -194,7 +175,6 @@ export const matchTradeHistory = ({
     let remaining = qtyToConsume
     let consumedQty = 0
     let consumedCost = 0
-    const consumedSourceIds = new Set<string>()
 
     for (let i = 0; i < lots.length && remaining > MATCHING_QTY_EPSILON; i++) {
       const lot = lots[i]
@@ -205,11 +185,10 @@ export const matchTradeHistory = ({
       remaining -= take
       consumedQty += take
       consumedCost += take * lot.entryPrice
-      consumedSourceIds.add(lot.sourceOrderId)
     }
 
     purgeEmptyLots()
-    return { remaining, consumedQty, consumedCost, consumedSourceIds }
+    return { remaining, consumedQty, consumedCost }
   }
 
   for (const trade of sorted) {
@@ -265,41 +244,10 @@ export const matchTradeHistory = ({
         matchedQty += res.consumedQty
         matchedCost += res.consumedCost
         matchSource = 'link'
-
-        // Also retire any matching local attribution for the same lot so it cannot
-        // later hijack an unrelated untagged sell.
-        let toRetire = res.consumedQty
-        for (const attr of pendingAttributions) {
-          if (toRetire <= MATCHING_QTY_EPSILON) break
-          if (attr.remainingQty <= MATCHING_QTY_EPSILON) continue
-          if (trade.timestamp + 60_000 < attr.createdAt) continue
-          const overlaps = [...res.consumedSourceIds].some(id => attr.sourceOrderIds.has(id))
-          if (!overlaps) continue
-          const deduct = Math.min(attr.remainingQty, toRetire)
-          attr.remainingQty -= deduct
-          toRetire -= deduct
-        }
       }
     }
 
-    // 2. Targeted sell attribution match (merged blocks sold from panel)
-    for (const attr of pendingAttributions) {
-      if (remainingSellQty <= MATCHING_QTY_EPSILON) break
-      if (attr.remainingQty <= MATCHING_QTY_EPSILON) continue
-      if (trade.timestamp + 60_000 < attr.createdAt) continue
-
-      const toApply = Math.min(remainingSellQty, attr.remainingQty)
-      const res = consumeFiltered(toApply, lot => attr.sourceOrderIds.has(lot.sourceOrderId))
-      if (res.consumedQty > MATCHING_QTY_EPSILON) {
-        attr.remainingQty -= res.consumedQty
-        remainingSellQty -= res.consumedQty
-        matchedQty += res.consumedQty
-        matchedCost += res.consumedCost
-        if (matchSource === method) matchSource = 'attribution'
-      }
-    }
-
-    // 3. Selected strategy (Grid-Match / LIFO / FIFO)
+    // 2. Selected strategy (Grid-Match / LIFO / FIFO)
     while (remainingSellQty > MATCHING_QTY_EPSILON && lots.length > 0) {
       const idx = pickNextLotIndex(lots, trade.price, method)
       if (idx < 0) break

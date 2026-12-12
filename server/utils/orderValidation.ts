@@ -13,6 +13,9 @@ export interface ValidatedOrder {
     orderLinkId?: string
 }
 
+export const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
+export const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
+
 const SYMBOL_RE = /^[A-Z0-9]{2,40}$/
 const COIN_RE = /^[A-Z0-9]{1,20}$/
 const PAIR_RE = /^[A-Z0-9]{1,20}\/[A-Z0-9]{1,20}$/
@@ -139,6 +142,39 @@ export const readValidatedCoinQuery = (value: unknown, fallback = 'USDT', exchan
     }
     return coin
 }
+
+export const readBoundedRange = (val: unknown, name: string, min: number, max: number) => {
+    const num = Number(val)
+    if (!Number.isFinite(num) || num < min || num > max) {
+        throw createError({ statusCode: 400, statusMessage: `${name} must be between ${min} and ${max}` })
+    }
+    return num
+}
+
+export const readBoundedPositive = (val: unknown, name: string, max: number) => {
+    const num = Number(val)
+    if (!Number.isFinite(num) || num <= 0 || num > max) {
+        throw createError({ statusCode: 400, statusMessage: `${name} must be between 0 and ${max}` })
+    }
+    return num
+}
+
+export const isExpectedRemainingQtyMatch = (
+    orderedQty: number,
+    filledQty: number,
+    expectedRemainingQty: unknown
+): boolean => {
+    const expected = Number(expectedRemainingQty)
+    if (!Number.isFinite(expected) || !Number.isFinite(orderedQty) || !Number.isFinite(filledQty)) return false
+    const remaining = orderedQty - filledQty
+    const eps = Math.max(1e-12, Math.abs(orderedQty) * 1e-11)
+    return Math.abs(remaining - expected) <= eps
+}
+
+export const isAmendableSpotOrder = (
+    order: { conditional?: boolean; takeProfit?: number; type: string } | undefined,
+    side: 'Buy' | 'Sell'
+): boolean => Boolean(order && !order.conditional && !order.takeProfit && order.type === side.toUpperCase())
 
 export const readValidatedPair = (value: unknown, exchangeId?: string) => {
     if (typeof value !== 'string') {

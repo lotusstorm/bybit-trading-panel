@@ -1,4 +1,3 @@
-import crypto from 'node:crypto'
 import { BybitServerExchange } from './bybit/adapter'
 import type { IServerExchange, ServerExchangeFactory, ServerExchangeRuntimeConfig } from './types'
 import type { ExchangeId } from '~/types'
@@ -16,8 +15,7 @@ const computeConfigFingerprint = (exchangeId: string, config: ServerExchangeRunt
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, val]) => `${key}=${String(val)}`)
     .join('&')
-  const digest = parts ? crypto.createHash('sha256').update(parts).digest('hex').slice(0, 16) : ''
-  return `${exchangeId}:${digest}`
+  return `${exchangeId}:${parts}`
 }
 
 const createUnsupportedExchangeError = (statusMessage: string) => {

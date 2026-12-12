@@ -2,7 +2,7 @@ import { useServerExchange } from '~/server/exchanges'
 import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { getSpotInstrumentRules, normalizeSpotLimitOrder, normalizeSpotPrice } from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
-import { readValidatedOrderEdit } from '~/server/utils/orderValidation'
+import { isAmendableSpotOrder, readValidatedOrderEdit } from '~/server/utils/orderValidation'
 import { invalidateTradeHistoryCache } from '~/server/utils/tradeHistoryStore'
 
 export default defineEventHandler(async (event) => {
@@ -32,7 +32,7 @@ export default defineEventHandler(async (event) => {
         }
 
     const original = (await exchange.getActiveOrders(symbol)).find(o => o.id === orderId)
-    if (!original || original.conditional || original.takeProfit || original.type !== side.toUpperCase()) {
+    if (!isAmendableSpotOrder(original, side)) {
       throw createError({ statusCode: 409, statusMessage: 'Ордер изменён или управляется биржей' })
     }
 

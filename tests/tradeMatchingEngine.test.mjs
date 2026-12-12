@@ -53,7 +53,7 @@ describe('trade matching engine (Grid / LIFO / FIFO + orderLinkId + window split
     assert.equal(res.openLots[0].entryPrice, 104)
   })
 
-  test('partial single-lot orderLinkId sell retires matching local attribution so later untagged sells are not hijacked', () => {
+  test('partial single-lot orderLinkId sell leaves remaining lots intact for subsequent grid sells', () => {
     const linkA = encodeBlockOrderLinkId(['order-1111111111'])
     const trades = [
       { id: 'b1', orderId: '1111111111', type: 'BUY', price: 2.0, qty: 10, timestamp: 1000 },
@@ -67,9 +67,6 @@ describe('trade matching engine (Grid / LIFO / FIFO + orderLinkId + window split
     const res = matchTradeHistory({
       trades,
       method: 'grid',
-      sellAttributions: [
-        { id: 'legacy-attr', sourceOrderIds: ['order-1111111111'], qty: 5, createdAt: 2950 },
-      ],
     })
 
     assert.equal(res.closedDeals.length, 2)

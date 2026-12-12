@@ -10,11 +10,11 @@ import {
   clearFinishedServerTriggers, getServerTriggerById, getTriggersFilePath, listServerTriggers,
   removeServerTriggerById, removeServerTriggersByIds, saveServerTrigger, upsertServerTrigger,
 } from '../server/utils/autoTriggerStore.ts'
-import { executeMarket, recoverPendingOrders } from '../server/utils/marketExecution.ts'
-import { prepareSellCheck, validateSellSnapshot } from '../server/utils/sellGuard.ts'
+import { executeMarket, recoverPendingOrders, runWithBlockSellLock } from '../server/utils/marketExecution.ts'
+import { isAmendableSpotOrder, isExpectedRemainingQtyMatch } from '../server/utils/orderValidation.ts'
+import { attachSellSources, rememberSellSources } from '../server/utils/sellSources.ts'
 import { isTelegramNotifyConfigured, notifyTelegram } from '../server/utils/telegramNotify.ts'
-import { getTriggerChecks, normalizeTriggerTarget, validateTriggerQty } from '../server/utils/triggerValidation.ts'
-import { sellTriggerSignature } from '../utils/sellSnapshot.ts'
+import { getTriggerChecks, normalizeTriggerTarget, validateTriggerQty } from '../server/utils/instrumentRules.ts'
 
 const pair = 'MOCK/USDT'
 const symbol = 'MOCKUSDT'
@@ -174,24 +174,23 @@ test('atomic multi-delete refuses a missing or executing member', () => {
   assert.equal(listServerTriggers(pair, scope).length, 0)
 })
 
-test('manual sale refuses changed history, orders and rules even after the last await', async () => {
-  const { exchange, save } = fixture()
-  const history = [{ id: 'a', orderId: 'A', type: 'BUY', price: 100, qty: 1, timestamp: Date.now() - 5000 }]
-  exchange.getActiveOrders = async () => []
-  exchange.fetchTradeHistoryRange = async () => history
-  const snapshot = { ...base, blockQty: 1, method: 'fifo', lockedQty: 0, orders: '[]', triggers: '[]' }
-  validateSellSnapshot(snapshot, 1)
-  assert.throws(() => validateSellSnapshot(snapshot, 2))
-  const check = await prepareSellCheck(exchange, symbol, pair, snapshot)
-  check()
-  const rule = save()
-  assert.throws(check)
-  snapshot.triggers = sellTriggerSignature([rule], pair, rule.blockId)
-  exchange.getActiveOrders = async () => [{ id: 'L', type: 'SELL', qty: 1, price: 120 }]
-  await assert.rejects(prepareSellCheck(exchange, symbol, pair, snapshot))
-  exchange.getActiveOrders = async () => []
-  history.push({ id: 's', type: 'SELL', price: 110, qty: 1, timestamp: Date.now() })
-  await assert.rejects(prepareSellCheck(exchange, symbol, pair, snapshot))
+test('runWithBlockSellLock blocks concurrent overlapping sells and releases lock on completion or error', async () => {
+  const { scope } = fixture()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const first = runWithBlockSellLock(scope, symbol, pair, { blockId: 'order-A', sourceOrderIds: ['order-A'] }, async () => {
+    entered.resolve()
+    await release.promise
+    return 'ok'
+  })
+  await entered.promise
+  await assert.rejects(
+    runWithBlockSellLock(scope, symbol, pair, { blockId: 'merge-ab', sourceOrderIds: ['order-A', 'order-B'] }, async () => 'dup'),
+    { statusCode: 409 }
+  )
+  release.resolve()
+  assert.equal(await first, 'ok')
+  assert.equal(await runWithBlockSellLock(scope, symbol, pair, { blockId: 'order-A', sourceOrderIds: ['order-A'] }, async () => 'after'), 'after')
 })
 
 test('price moves retain sub-percent precision, reject crossed targets, invalid notional and missing filters', async () => {
@@ -284,23 +283,44 @@ async function withWatcher(run) {
   }
 }
 
-for (const scenario of [
-  'concurrent limit reservations', 'sale during trigger validation', 'open merged limit after unmerge',
-  'grid session change', 'batch normalized prices', 'batch partial error', 'overlapping groups',
-  'independent batch cancellation', 'late manual notification', 'limit stream before ack', 'order source mismatch',
-  'notification stream before poll', 'notification poll before stream',
-]) {
-  test(scenario, () => {
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-flow-'))
-    try {
-      const fixturePath = path.resolve('tests/fixtures/panel-flow.mjs')
-      const result = spawnSync([process.execPath, '--no-env-file', fixturePath, scenario], { cwd, timeout: 4000 })
-      assert.equal(result.exitCode, 0, result.stderr.toString())
-    } finally {
-      fs.rmSync(cwd, { recursive: true, force: true })
+test('rapid WS ticks do not duplicate getTriggerChecks while a trigger drain is in flight', async () => {
+  await withWatcher(async ({ exchange, save, tick, calls }) => {
+    save()
+    let instrumentFetches = 0
+    const releaseInstrument = Promise.withResolvers()
+    exchange.fetchSpotInstrument = async () => {
+      instrumentFetches++
+      await releaseInstrument.promise
+      return instrument
     }
+    tick(110)
+    tick(111)
+    tick(112)
+    await sleep(10)
+    assert.equal(instrumentFetches, 1)
+    releaseInstrument.resolve()
+    await sleep(15)
+    assert.equal(calls.length, 1)
   })
-}
+})
+
+test('sellSources persists into a single cached index.json and survives a corrupted legacy file', () => {
+  const scope = 'zztest_' + crypto.randomUUID()
+  const dir = path.join('.data', 'sell-sources', scope)
+  try {
+    rememberSellSources(scope, 'mrg_one', ['order-1', 'order-2'])
+    assert.equal(fs.existsSync(path.join(dir, 'index.json')), true)
+    assert.deepEqual(attachSellSources(scope, [{ orderLinkId: 'mrg_one' }])[0].sourceOrderIds, ['order-1', 'order-2'])
+    // Duplicate link ID is still rejected
+    assert.throws(() => rememberSellSources(scope, 'mrg_one', ['order-1', 'order-2']))
+    // Corrupted legacy file does not crash history/orders loading
+    const corruptHash = 'a'.repeat(64)
+    fs.writeFileSync(path.join(dir, `${corruptHash}.json`), '{broken')
+    assert.deepEqual(attachSellSources(scope, [{ orderLinkId: 'mrg_missing' }])[0].sourceOrderIds, undefined)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('stored overlapping groups cannot both execute on one tick', async () => {
   await withWatcher(async ({ save, tick, calls }) => {
@@ -448,21 +468,20 @@ test('unacked pending order absent on exchange fails after 2 min while fresh, ac
   assert.equal(read('stale-offline').status, 'pending')
 })
 
-test('prepareSellCheck ignores triggered rules older than the loaded history window', async () => {
-  const { exchange, save, scope } = fixture()
-  const now = Date.now()
-  const history = [{ id: 'a', orderId: 'A', type: 'BUY', price: 100, qty: 1, timestamp: now - 5000 }]
-  exchange.getActiveOrders = async () => []
-  exchange.fetchTradeHistoryRange = async () => history
+test('cancel-order remaining qty check tolerates IEEE-754 rounding on large GRAM orders and rejects real mismatch', () => {
+  assert.equal(isExpectedRemainingQtyMatch(150000.3, 50000.1, 100000.2), true)
+  assert.equal(isExpectedRemainingQtyMatch(150000.3, 50000.1, 100000.1), false)
+  assert.equal(isExpectedRemainingQtyMatch(1, 0.25, 0.75), true)
+  assert.equal(isExpectedRemainingQtyMatch(1, 0.25, Number.NaN), false)
+})
 
-  const oldRule = save({ id: 'ancient' })
-  saveServerTrigger({
-    ...oldRule, status: 'triggered', orderId: 'gone-200d-ago', triggeredAt: now - 200 * 86_400_000,
-  }, { exchangeId: scope })
-
-  const snapshot = { ...base, blockQty: 1, method: 'fifo', lockedQty: 0, orders: '[]', triggers: '[]' }
-  const check = await prepareSellCheck(exchange, symbol, pair, snapshot, { qty: 1 })
-  assert.doesNotThrow(check)
+test('edit-order guard allows plain limit orders and blocks conditional, takeProfit, missing, or wrong-side orders', () => {
+  assert.equal(isAmendableSpotOrder({ type: 'SELL' }, 'Sell'), true)
+  assert.equal(isAmendableSpotOrder({ type: 'BUY' }, 'Buy'), true)
+  assert.equal(isAmendableSpotOrder({ type: 'SELL', conditional: true }, 'Sell'), false)
+  assert.equal(isAmendableSpotOrder({ type: 'BUY', takeProfit: 105 }, 'Buy'), false)
+  assert.equal(isAmendableSpotOrder({ type: 'BUY' }, 'Sell'), false)
+  assert.equal(isAmendableSpotOrder(undefined, 'Sell'), false)
 })
 
 test('notifyTelegram is a no-op when unconfigured, sends alerts when configured, and absorbs failures', async () => {

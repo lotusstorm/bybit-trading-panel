@@ -103,7 +103,6 @@ export interface ServerAutoTriggerRule {
   orderLinkId?: string
   submittedAt?: number
   requestedQty?: number
-  limitPrice?: number
   retryRejected?: boolean
   partial?: boolean
   manual?: boolean
@@ -125,6 +124,19 @@ export const isQuoteBuyTrigger = (
 ): boolean => {
   return isBuyTriggerRule(rule) && Number.isFinite(rule.quoteAmount) && (rule.quoteAmount ?? 0) > 0
 }
+
+export interface SellBlockSource {
+  blockId: string
+  sourceOrderIds: string[]
+}
+
+export const sharesSellSources = (a: SellBlockSource, b: SellBlockSource): boolean =>
+  a.blockId === b.blockId || a.sourceOrderIds.includes(b.blockId) || b.sourceOrderIds.includes(a.blockId)
+  || a.sourceOrderIds.some(id => b.sourceOrderIds.includes(id))
+
+export const blocksSale = (rule: ServerAutoTriggerRule, selected: SellBlockSource): boolean =>
+  !isBuyTriggerRule(rule) && (rule.status === 'pending' || (rule.status === 'active' && rule.blockId !== selected.blockId))
+  && (sharesSellSources(rule, selected) || (!rule.sourceOrderIds.length && !rule.blockId.startsWith('order-')))
 
 export const MIN_TRAIL_PCT = 0.2
 export const MAX_TRAIL_PCT = 30
@@ -415,29 +427,15 @@ export const applyAtrRefreshToTriggerRule = (
 
   let nextStop = rule.trailStopPrice
   let stopMoved = false
-  if (rule.mode === 'trailing_buy') {
-    const lowWater = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
-    if (lowWater > 0) {
-      const candidate = lowWater * (1 + nextTrailPct / 100)
-      if (nextStop <= 0) {
-        nextStop = candidate
-        stopMoved = true
-      } else if (candidate < nextStop && safeLive > 0 && candidate > safeLive) {
-        nextStop = candidate
-        stopMoved = true
-      }
-    }
-  } else {
-    const highWater = rule.highWater > 0 ? rule.highWater : rule.targetPrice
-    if (highWater > 0) {
-      const candidate = highWater * (1 - nextTrailPct / 100)
-      if (nextStop <= 0) {
-        nextStop = candidate
-        stopMoved = true
-      } else if (candidate > nextStop && safeLive > 0 && candidate < safeLive) {
-        nextStop = candidate
-        stopMoved = true
-      }
+  const isBuy = rule.mode === 'trailing_buy'
+  const rawAnchor = isBuy ? rule.lowWater : rule.highWater
+  const anchor = rawAnchor && rawAnchor > 0 ? rawAnchor : rule.targetPrice
+  if (anchor > 0) {
+    const candidate = anchor * (1 + ((isBuy ? 1 : -1) * nextTrailPct) / 100)
+    const tightensSafely = safeLive > 0 && (isBuy ? (candidate < nextStop && candidate > safeLive) : (candidate > nextStop && candidate < safeLive))
+    if (nextStop <= 0 || tightensSafely) {
+      nextStop = candidate
+      stopMoved = true
     }
   }
 
@@ -577,78 +575,38 @@ export const computeUpdatedTrailPctRule = (
     }
   }
 
-  if (rule.mode === 'trailing_buy') {
-    const existingLow = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
-    const lowWater = livePrice > 0 && (existingLow <= 0 || livePrice < existingLow) ? livePrice : existingLow
-    if (!(lowWater > 0)) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: 'Некорректная цена минимума трейл-покупки',
-      }
-    }
-
-    const effectiveBuyPct = nextStrategy === 'atr'
-      ? getEffectiveRuleTrailPct({ ...rule, ...strategyPatch, lowWater, trailPct }, lowWater)
-      : trailPct
-    const newTrailStopPrice = lowWater * (1 + effectiveBuyPct / 100)
-    if (livePrice > 0 && newTrailStopPrice <= livePrice) {
-      const recoverable = lowWater * (1 + MAX_TRAIL_PCT / 100) > livePrice
-      let minSafeTrailPct: number | undefined
-      if (recoverable) {
-        const exactBouncePct = ((livePrice - lowWater) / lowWater) * 100
-        let candidate = Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.ceil((exactBouncePct + 0.05) * 10) / 10))
-        while (candidate < MAX_TRAIL_PCT && lowWater * (1 + candidate / 100) <= livePrice) {
-          candidate = Math.min(MAX_TRAIL_PCT, Math.round((candidate + 0.1) * 10) / 10)
-        }
-        minSafeTrailPct = candidate
-      }
-      return {
-        ok: false,
-        statusCode: 400,
-        minSafeTrailPct,
-        previewStopPrice: newTrailStopPrice,
-        error: recoverable
-          ? `Новый стоп уже ≤ текущей цены — укажи отскок от ${minSafeTrailPct}%`
-          : `Цена уже выше максимального отскока ${MAX_TRAIL_PCT}%`,
-      }
-    }
-
-    return {
-      ok: true,
-      newTrailStopPrice,
-      rule: {
-        ...rule,
-        ...strategyPatch,
-        lowWater,
-        trailPct: effectiveBuyPct,
-        trailStopPrice: newTrailStopPrice,
-        updatedAt: now,
-      },
-    }
-  }
-
-  const existingHigh = rule.highWater > 0 ? rule.highWater : rule.targetPrice
-  const highWater = livePrice > existingHigh ? livePrice : existingHigh
-  if (!(highWater > 0)) {
+  const isBuy = rule.mode === 'trailing_buy'
+  const dir = isBuy ? 1 : -1
+  const rawAnchor = isBuy ? rule.lowWater : rule.highWater
+  const existingAnchor = rawAnchor && rawAnchor > 0 ? rawAnchor : rule.targetPrice
+  const anchor = livePrice > 0 && (existingAnchor <= 0 || (isBuy ? livePrice < existingAnchor : livePrice > existingAnchor))
+    ? livePrice
+    : existingAnchor
+  if (!(anchor > 0)) {
     return {
       ok: false,
       statusCode: 400,
-      error: 'Некорректная цена пика трейлинга',
+      error: isBuy ? 'Некорректная цена минимума трейл-покупки' : 'Некорректная цена пика трейлинга',
     }
   }
 
-  const effectiveSellPct = nextStrategy === 'atr'
-    ? getEffectiveRuleTrailPct({ ...rule, ...strategyPatch, highWater, trailPct }, highWater)
+  const anchorPatch = isBuy ? { lowWater: anchor } : { highWater: anchor }
+  const effectivePct = nextStrategy === 'atr'
+    ? getEffectiveRuleTrailPct({ ...rule, ...strategyPatch, ...anchorPatch, trailPct }, anchor)
     : trailPct
-  const newTrailStopPrice = highWater * (1 - effectiveSellPct / 100)
-  if (livePrice > 0 && newTrailStopPrice >= livePrice) {
-    const recoverable = highWater * (1 - MAX_TRAIL_PCT / 100) < livePrice
+  const newTrailStopPrice = anchor * (1 + (dir * effectivePct) / 100)
+  const crossesLive = livePrice > 0 && (isBuy ? newTrailStopPrice <= livePrice : newTrailStopPrice >= livePrice)
+
+  if (crossesLive) {
+    const maxStop = anchor * (1 + (dir * MAX_TRAIL_PCT) / 100)
+    const recoverable = isBuy ? maxStop > livePrice : maxStop < livePrice
     let minSafeTrailPct: number | undefined
     if (recoverable) {
-      const exactDrawdownPct = ((highWater - livePrice) / highWater) * 100
-      let candidate = Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.ceil((exactDrawdownPct + 0.05) * 10) / 10))
-      while (candidate < MAX_TRAIL_PCT && highWater * (1 - candidate / 100) >= livePrice) {
+      const exactGapPct = ((dir * (livePrice - anchor)) / anchor) * 100
+      let candidate = Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.ceil((exactGapPct + 0.05) * 10) / 10))
+      while (candidate < MAX_TRAIL_PCT) {
+        const stop = anchor * (1 + (dir * candidate) / 100)
+        if (isBuy ? stop > livePrice : stop < livePrice) break
         candidate = Math.min(MAX_TRAIL_PCT, Math.round((candidate + 0.1) * 10) / 10)
       }
       minSafeTrailPct = candidate
@@ -659,8 +617,12 @@ export const computeUpdatedTrailPctRule = (
       minSafeTrailPct,
       previewStopPrice: newTrailStopPrice,
       error: recoverable
-        ? `Новый стоп уже ≥ текущей цены — укажи откат от ${minSafeTrailPct}%`
-        : `Цена уже ниже максимального отката ${MAX_TRAIL_PCT}%`,
+        ? (isBuy
+            ? `Новый стоп уже ≤ текущей цены — укажи отскок от ${minSafeTrailPct}%`
+            : `Новый стоп уже ≥ текущей цены — укажи откат от ${minSafeTrailPct}%`)
+        : (isBuy
+            ? `Цена уже выше максимального отскока ${MAX_TRAIL_PCT}%`
+            : `Цена уже ниже максимального отката ${MAX_TRAIL_PCT}%`),
     }
   }
 
@@ -670,8 +632,8 @@ export const computeUpdatedTrailPctRule = (
     rule: {
       ...rule,
       ...strategyPatch,
-      highWater,
-      trailPct: effectiveSellPct,
+      ...anchorPatch,
+      trailPct: effectivePct,
       trailStopPrice: newTrailStopPrice,
       updatedAt: now,
     },
@@ -930,141 +892,59 @@ export const evaluateTriggerRule = (
     return { rule, changed: false, shouldExecute: false }
   }
 
-  // Trailing buy mode: arms when price drops <= targetPrice, tracks lowWater downward, executes market buy when price bounces +trailPct% from lowWater
-  if (rule.mode === 'trailing_buy') {
-    const isAtr = isAtrTrailRule(rule)
-
-    if (!rule.armed) {
-      if (livePrice <= rule.targetPrice) {
-        const lowWater = Math.min(livePrice, rule.targetPrice)
-        const trailPct = getEffectiveRuleTrailPct(rule, lowWater)
-        const trailStopPrice = lowWater * (1 + trailPct / 100)
-        return {
-          rule: {
-            ...rule,
-            armed: true,
-            lowWater,
-            trailPct,
-            trailStopPrice,
-            breachStartedAt: 0,
-            updatedAt: now,
-          },
-          changed: true,
-          shouldExecute: false,
-        }
-      }
-      return { rule, changed: false, shouldExecute: false }
-    }
-
-    const currentLow = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
-    if (!(rule.trailStopPrice > 0)) {
-      const lowWater = Math.min(livePrice, currentLow > 0 ? currentLow : livePrice)
-      const trailPct = getEffectiveRuleTrailPct(rule, lowWater)
-      const trailStopPrice = lowWater * (1 + trailPct / 100)
-      return {
-        rule: {
-          ...rule,
-          lowWater,
-          trailPct,
-          trailStopPrice,
-          breachStartedAt: 0,
-          updatedAt: now,
-        },
-        changed: true,
-        shouldExecute: false,
-      }
-    }
-    if (livePrice < currentLow) {
-      const lowWater = livePrice
-      const targetPct = getEffectiveRuleTrailPct(rule, lowWater)
-      const candidateStop = lowWater * (1 + targetPct / 100)
-      const trailStopPrice = isAtr ? Math.min(rule.trailStopPrice, candidateStop) : candidateStop
-      const trailPct = isAtr && trailStopPrice !== candidateStop && lowWater > 0
-        ? Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.round(((trailStopPrice - lowWater) / lowWater) * 10_000) / 100))
-        : targetPct
-      return {
-        rule: {
-          ...rule,
-          lowWater,
-          trailPct,
-          trailStopPrice,
-          breachStartedAt: 0,
-          updatedAt: now,
-        },
-        changed: true,
-        shouldExecute: false,
-      }
-    }
-
-    return evaluateBreachConfirmation(rule.trailStopPrice > 0 && livePrice >= rule.trailStopPrice)
-  }
-
-  // Trailing sell mode: arms at targetPrice (+profitPct%), tracks highWater, executes when price drops -trailPct% from highWater
+  // Unified trailing buy (lowWater, +pct%) and trailing sell (highWater, -pct%) evaluation
+  const isBuy = rule.mode === 'trailing_buy'
+  const dir = isBuy ? 1 : -1
   const isAtr = isAtrTrailRule(rule)
+  const buildAnchorPatch = (anchor: number) => (isBuy ? { lowWater: anchor } : { highWater: anchor })
 
   if (!rule.armed) {
-    if (livePrice >= rule.targetPrice) {
-      const highWater = Math.max(livePrice, rule.targetPrice)
-      const trailPct = getEffectiveRuleTrailPct(rule, highWater)
-      const trailStopPrice = highWater * (1 - trailPct / 100)
-      return {
-        rule: {
-          ...rule,
-          armed: true,
-          highWater,
-          trailPct,
-          trailStopPrice,
-          breachStartedAt: 0,
-          updatedAt: now,
-        },
-        changed: true,
-        shouldExecute: false,
-      }
-    }
-    return { rule, changed: false, shouldExecute: false }
-  }
-
-  if (!(rule.trailStopPrice > 0)) {
-    const highWater = Math.max(livePrice, rule.highWater > 0 ? rule.highWater : rule.targetPrice)
-    const trailPct = getEffectiveRuleTrailPct(rule, highWater)
-    const trailStopPrice = highWater * (1 - trailPct / 100)
+    const reachedTarget = isBuy ? livePrice <= rule.targetPrice : livePrice >= rule.targetPrice
+    if (!reachedTarget) return { rule, changed: false, shouldExecute: false }
+    const anchor = isBuy ? Math.min(livePrice, rule.targetPrice) : Math.max(livePrice, rule.targetPrice)
+    const trailPct = getEffectiveRuleTrailPct(rule, anchor)
+    const trailStopPrice = anchor * (1 + (dir * trailPct) / 100)
     return {
-      rule: {
-        ...rule,
-        highWater,
-        trailPct,
-        trailStopPrice,
-        breachStartedAt: 0,
-        updatedAt: now,
-      },
+      rule: { ...rule, armed: true, ...buildAnchorPatch(anchor), trailPct, trailStopPrice, breachStartedAt: 0, updatedAt: now },
       changed: true,
       shouldExecute: false,
     }
   }
 
-  if (livePrice > rule.highWater) {
-    const highWater = livePrice
-    const targetPct = getEffectiveRuleTrailPct(rule, highWater)
-    const candidateStop = highWater * (1 - targetPct / 100)
-    const trailStopPrice = isAtr ? Math.max(rule.trailStopPrice, candidateStop) : candidateStop
-    const trailPct = isAtr && trailStopPrice !== candidateStop && highWater > 0
-      ? Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.round(((highWater - trailStopPrice) / highWater) * 10_000) / 100))
+  const rawAnchor = isBuy ? rule.lowWater : rule.highWater
+  const currentAnchor = rawAnchor && rawAnchor > 0 ? rawAnchor : rule.targetPrice
+  if (!(rule.trailStopPrice > 0)) {
+    const fallback = currentAnchor > 0 ? currentAnchor : livePrice
+    const anchor = isBuy ? Math.min(livePrice, fallback) : Math.max(livePrice, fallback)
+    const trailPct = getEffectiveRuleTrailPct(rule, anchor)
+    const trailStopPrice = anchor * (1 + (dir * trailPct) / 100)
+    return {
+      rule: { ...rule, ...buildAnchorPatch(anchor), trailPct, trailStopPrice, breachStartedAt: 0, updatedAt: now },
+      changed: true,
+      shouldExecute: false,
+    }
+  }
+
+  const newExtreme = isBuy ? livePrice < currentAnchor : livePrice > (rule.highWater ?? 0)
+  if (newExtreme) {
+    const anchor = livePrice
+    const targetPct = getEffectiveRuleTrailPct(rule, anchor)
+    const candidateStop = anchor * (1 + (dir * targetPct) / 100)
+    const trailStopPrice = isAtr
+      ? (isBuy ? Math.min(rule.trailStopPrice, candidateStop) : Math.max(rule.trailStopPrice, candidateStop))
+      : candidateStop
+    const trailPct = isAtr && trailStopPrice !== candidateStop && anchor > 0
+      ? Math.min(MAX_TRAIL_PCT, Math.max(MIN_TRAIL_PCT, Math.round(((dir * (trailStopPrice - anchor)) / anchor) * 10_000) / 100))
       : targetPct
     return {
-      rule: {
-        ...rule,
-        highWater,
-        trailPct,
-        trailStopPrice,
-        breachStartedAt: 0,
-        updatedAt: now,
-      },
+      rule: { ...rule, ...buildAnchorPatch(anchor), trailPct, trailStopPrice, breachStartedAt: 0, updatedAt: now },
       changed: true,
       shouldExecute: false,
     }
   }
 
-  return evaluateBreachConfirmation(rule.trailStopPrice > 0 && livePrice <= rule.trailStopPrice)
+  const breached = rule.trailStopPrice > 0 && (isBuy ? livePrice >= rule.trailStopPrice : livePrice <= rule.trailStopPrice)
+  return evaluateBreachConfirmation(breached)
 }
 
 const DUPLICATE_ORDER_LINK_RE = /110072|orderlinkedid|duplicate.*order.?link|duplicate.*client.?order/i

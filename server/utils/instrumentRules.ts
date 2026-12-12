@@ -1,4 +1,5 @@
 import type { IServerExchange } from '~/server/exchanges/types'
+import { getRecentTriggerLivePrice } from '~/server/utils/autoTriggerStore'
 import type { ValidatedOrder } from '~/server/utils/orderValidation'
 import type { InstrumentRules } from '~/types'
 import { getStepDecimals } from '~/utils/numberFormat'
@@ -18,16 +19,18 @@ interface NormalizedSpotMarketOrder {
 }
 
 type SpotInstrumentRules = Omit<InstrumentRules, 'pair'>
-export type PublicSpotInstrumentRules = InstrumentRules
+type PublicSpotInstrumentRules = InstrumentRules
 
 type InstrumentExchangePort = Pick<IServerExchange, 'id' | 'fetchSpotInstruments' | 'fetchSpotInstrument' | 'storageId'>
 
-const badRequest = (statusMessage: string) => {
+const httpError = (statusCode: number, statusMessage: string) => {
   if (typeof createError === 'function') {
-    return createError({ statusCode: 400, statusMessage })
+    return createError({ statusCode, statusMessage })
   }
-  return Object.assign(new Error(statusMessage), { statusCode: 400, statusMessage })
+  return Object.assign(new Error(statusMessage), { statusCode, statusMessage })
 }
+
+const badRequest = (statusMessage: string) => httpError(400, statusMessage)
 
 const readPositiveFilterNumber = (value: unknown, fallback = 0) => {
   const numberValue = typeof value === 'number' ? value : Number(value)
@@ -242,4 +245,38 @@ export const normalizeSpotMarketBuyQuote = (
     orderType: 'Market',
     qty: formatByStep(amount, quoteStep),
   }
+}
+
+export const getTriggerChecks = async (exchange: IServerExchange, symbol: string) => {
+  try {
+    const rules = await getSpotInstrumentRules(exchange, symbol)
+    if (!(Number(rules.tickSize) > 0 && Number(rules.qtyStep) > 0)) throw new Error('Invalid instrument')
+    const recent = () => getRecentTriggerLivePrice(symbol, exchange.storageId, 3000)
+    const price = recent() || (await exchange.fetchSpotTickers([symbol]))[symbol]?.price
+    const livePrice = recent() || price
+    if (!livePrice || !Number.isFinite(livePrice) || livePrice <= 0) throw new Error('Invalid price')
+    return { rules, livePrice }
+  } catch {
+    throw httpError(503, 'Не удалось проверить цену и ограничения инструмента')
+  }
+}
+
+export const normalizeTriggerTarget = (
+  value: number, side: 'Buy' | 'Sell', rules: PublicSpotInstrumentRules, livePrice: number, requireFuture: boolean
+) => {
+  const price = Number(normalizeSpotPrice(value, side, rules))
+  if (requireFuture && (side === 'Sell' ? price <= livePrice : price >= livePrice)) {
+    throw badRequest('Цена активации уже достигнута. Уточните цель')
+  }
+  return price
+}
+
+export const validateTriggerQty = (
+  symbol: string, side: 'Buy' | 'Sell', qty: number, rules: PublicSpotInstrumentRules, ...prices: number[]
+) => {
+  let normalized = qty
+  for (const price of prices) {
+    normalized = Number(normalizeSpotMarketOrder({ symbol, side, orderType: 'Market', qty, price }, rules).qty)
+  }
+  return normalized
 }

@@ -64,20 +64,17 @@ describe('price ladder model', () => {
     assert.ok(Math.abs(merged.entryPrice - (320 / 3)) < 1e-9)
   })
 
-  test('applies targeted partial sell attribution to the sold merged block', () => {
+  test('applies targeted partial sell sourceOrderIds to the sold merged block', () => {
     const blocks = buildPriceLadderBlocks({
       currentPrice: 115,
       trades: [
         { id: '1', orderId: 'old', type: 'BUY', price: 80, qty: 2, timestamp: 1000 },
         { id: '2', orderId: 'm-a', type: 'BUY', price: 100, qty: 2, timestamp: 2000 },
         { id: '3', orderId: 'm-b', type: 'BUY', price: 110, qty: 2, timestamp: 3000 },
-        { id: '4', orderId: 's1', type: 'SELL', price: 115, qty: 1.5, timestamp: 5000 },
+        { id: '4', orderId: 's1', sourceOrderIds: ['order-m-a', 'order-m-b'], type: 'SELL', price: 115, qty: 1.5, timestamp: 5000 },
       ],
       mergedGroups: [
         { id: 'm1', sourceOrderIds: ['order-m-a', 'order-m-b'], createdAt: 4000 },
-      ],
-      sellAttributions: [
-        { id: 'attr-1', sourceOrderIds: ['order-m-a', 'order-m-b'], qty: 1.5, createdAt: 4950 },
       ],
     })
 

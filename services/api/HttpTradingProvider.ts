@@ -1,5 +1,4 @@
-import type { SellSnapshot } from '~/utils/sellSnapshot'
-import type { BalanceMode, ExchangeId, ITradingProvider, InstrumentRules, OrderData, SpotTickerPrice, SpotVolatilitySnapshot, TradeData } from '~/types'
+import type { BalanceMode, ExchangeId, ITradingProvider, InstrumentRules, OrderData, SellBlockContext, SpotTickerPrice, SpotVolatilitySnapshot, TradeData } from '~/types'
 import type { OrderSide, TimeFilter } from '~/utils/constants'
 import { useAuthStore } from '~/stores/auth'
 import { getStatusMessage, isHttpStatusCode } from '~/utils/httpErrors'
@@ -131,7 +130,7 @@ export class HttpTradingProvider implements ITradingProvider {
     price: number,
     orderType: 'Limit' | 'Market' = 'Limit',
     orderLinkId?: string,
-    snapshot?: SellSnapshot
+    sellBlock?: SellBlockContext
   ): Promise<boolean> {
     const normalizedSymbol = symbol.replace('/', '')
     const body = {
@@ -141,7 +140,7 @@ export class HttpTradingProvider implements ITradingProvider {
       qty,
       price,
       orderLinkId,
-      snapshot,
+      sellBlock,
     }
 
     const auth = useAuthStore()

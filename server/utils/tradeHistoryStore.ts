@@ -45,9 +45,6 @@ const getCacheKey = (symbol: string, exchangeId?: ExchangeId) => {
   return `${normalizeExchangeKey(exchangeId)}:${symbol.trim().toUpperCase()}`
 }
 
-export const tradeHistoryVersion = (symbol: string, scope: string) =>
-  invalidationVersions.get(getCacheKey(symbol, scope)) ?? 0
-
 const setMemoryCache = (cacheKey: string, entry: SymbolExecutionCache) => {
   memoryCache.delete(cacheKey)
   memoryCache.set(cacheKey, entry)

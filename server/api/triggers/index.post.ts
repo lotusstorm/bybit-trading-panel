@@ -1,13 +1,23 @@
 import { useServerExchange } from '~/server/exchanges'
-import { normalizeSpotMarketBuyQuote } from '~/server/utils/instrumentRules'
-import { prepareSellCheck } from '~/server/utils/sellGuard'
-import type { SellSnapshot } from '~/utils/sellSnapshot'
+import {
+  getTriggerChecks,
+  normalizeSpotMarketBuyQuote,
+  normalizeTriggerTarget,
+  validateTriggerQty,
+} from '~/server/utils/instrumentRules'
 import { checkAuth } from '~/server/utils/jwt'
 import { getServerTriggerById, isTriggerExecuting, listServerTriggers, upsertServerTrigger } from '~/server/utils/autoTriggerStore'
-import { readValidatedPair } from '~/server/utils/orderValidation'
+import {
+  BLOCK_ID_RE,
+  readBoundedPositive,
+  readBoundedRange,
+  readValidatedPair,
+  TRIGGER_ID_RE,
+} from '~/server/utils/orderValidation'
 import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
   ATR_KNIFE_BOUNCE_MULT,
+  blocksSale,
   calculateTargetPrice,
   computeAdaptiveTrailPct,
   getBlockSellOverAllocationError,
@@ -19,10 +29,6 @@ import {
   type ServerTriggerMode,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
-import { getTriggerChecks, normalizeTriggerTarget, validateTriggerQty } from '~/server/utils/triggerValidation'
-
-const BLOCK_ID_RE = /^[A-Za-z0-9_:-]{1,80}$/
-const TRIGGER_ID_RE = /^[A-Za-z0-9_:/-]{1,160}$/
 
 const assertEditableTrigger = (triggerId: string, exchangeId: string) => {
   if (!triggerId) return
@@ -33,22 +39,6 @@ const assertEditableTrigger = (triggerId: string, exchangeId: string) => {
   if (conflict) {
     throw createError({ statusCode: 409, statusMessage: conflict })
   }
-}
-
-const readBoundedRange = (val: unknown, name: string, min: number, max: number) => {
-  const num = Number(val)
-  if (!Number.isFinite(num) || num < min || num > max) {
-    throw createError({ statusCode: 400, statusMessage: `${name} must be between ${min} and ${max}` })
-  }
-  return num
-}
-
-const readBoundedPositive = (val: unknown, name: string, max: number) => {
-  const num = Number(val)
-  if (!Number.isFinite(num) || num <= 0 || num > max) {
-    throw createError({ statusCode: 400, statusMessage: `${name} must be between 0 and ${max}` })
-  }
-  return num
 }
 
 export default defineEventHandler(async (event) => {
@@ -214,15 +204,6 @@ export default defineEventHandler(async (event) => {
           })
         : fallbackTrailPct)
     : 0
-  const snapshot = body.snapshot as SellSnapshot | undefined
-  if (snapshot && (snapshot.blockId !== rawBlockId || snapshot.blockQty !== rawBlockQty
-    || !Array.isArray(snapshot.sourceOrderIds) || snapshot.sourceOrderIds.join() !== sourceOrderIds.join())) {
-    throw createError({ statusCode: 409, statusMessage: 'Состав блока изменился' })
-  }
-  const check = original ? undefined : await prepareSellCheck(exchange, symbol, pair, snapshot ?? {
-    blockId: rawBlockId, sourceOrderIds, blockQty: rawBlockQty ?? 0, lockedQty: 0,
-    method: 'grid', orders: '[]', triggers: '[]',
-  }, { qty: normalizedQty })
   const { rules, livePrice } = await getTriggerChecks(exchange, symbol)
   const targetPrice = normalizeTriggerTarget(
     readBoundedPositive(body.targetPrice ?? calculateTargetPrice(entryPrice, profitPct), 'targetPrice', 1e9),
@@ -237,14 +218,13 @@ export default defineEventHandler(async (event) => {
 
   const existingRule = original
   const active = listServerTriggers(pair, exchange.storageId)
-  if (active.some(item => item.status === 'pending' && item.blockId === rawBlockId)) {
-    throw createError({ statusCode: 409, statusMessage: 'Дождитесь сверки заявки по блоку' })
+  if (active.some(item => item.id !== rawId && blocksSale(item, { blockId: rawBlockId, sourceOrderIds }))) {
+    throw createError({ statusCode: 409, statusMessage: 'Дождитесь сверки заявки или снимите пересекающиеся правила блока' })
   }
   if (existingRule && (existingRule.qty !== normalizedQty || existingRule.entryPrice !== entryPrice
     || existingRule.sourceOrderIds.join() !== sourceOrderIds.join())) {
     throw createError({ statusCode: 409, statusMessage: 'Объём или состав правила изменился' })
   }
-  check?.()
   const effectiveBlockQty = existingRule?.blockQty ?? rawBlockQty
   if (!existingRule) {
     const overAllocError = getBlockSellOverAllocationError(active, {

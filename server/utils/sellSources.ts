@@ -2,34 +2,105 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
-// Persist before submit so late, split and offline executions use the same source lots.
-const sourcePath = (scope: string, orderLinkId: string) =>
-  path.join(process.cwd(), '.data', 'sell-sources', scope, createHash('sha256').update(orderLinkId).digest('hex') + '.json')
+const MAX_SCOPES = 20
+const MAX_ENTRIES_PER_SCOPE = 500
+const cacheByScope = new Map<string, Map<string, string[] | null>>()
 
-export const rememberSellSources = (scope: string, orderLinkId: string, sources: string[]) => {
-  if (sources.length < 2) return
-  const file = sourcePath(scope, orderLinkId)
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  if (fs.existsSync(file)) throw new Error('Повторный идентификатор заявки')
-  const tmp = file + '.' + randomUUID() + '.tmp'
+const scopeDir = (scope: string) => path.join(process.cwd(), '.data', 'sell-sources', scope)
+const storePath = (scope: string) => path.join(scopeDir(scope), 'index.json')
+const legacyPath = (scope: string, orderLinkId: string) =>
+  path.join(scopeDir(scope), createHash('sha256').update(orderLinkId).digest('hex') + '.json')
+
+const setScopeCache = (scope: string, map: Map<string, string[] | null>) => {
+  if (cacheByScope.has(scope)) cacheByScope.delete(scope)
+  cacheByScope.set(scope, map)
+  while (cacheByScope.size > MAX_SCOPES) {
+    const oldest = cacheByScope.keys().next().value
+    if (oldest === undefined) break
+    cacheByScope.delete(oldest)
+  }
+}
+
+const loadScopeMap = (scope: string): Map<string, string[] | null> => {
+  const cached = cacheByScope.get(scope)
+  if (cached) return cached
+
+  const map = new Map<string, string[] | null>()
+  const file = storePath(scope)
   try {
-    fs.writeFileSync(tmp, JSON.stringify(sources), { mode: 0o600 })
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (Array.isArray(v) && v.every(item => typeof item === 'string')) {
+            map.set(k, v)
+          }
+        }
+      }
+    }
+  } catch (error) {
+    console.warn(`[sell-sources] Failed reading store for ${scope}:`, error)
+  }
+  setScopeCache(scope, map)
+  return map
+}
+
+const persistScopeMap = (scope: string, map: Map<string, string[] | null>) => {
+  const file = storePath(scope)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  const serializable = Object.fromEntries([...map].filter((entry): entry is [string, string[]] => entry[1] !== null))
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(serializable), { encoding: 'utf8', mode: 0o600 })
     fs.renameSync(tmp, file)
   } finally {
     fs.rmSync(tmp, { force: true })
   }
 }
 
+// Persist before submit so late, split and offline executions keep their original source lots.
+export const rememberSellSources = (scope: string, orderLinkId: string, sources: string[]) => {
+  if (sources.length < 2) return
+  const map = loadScopeMap(scope)
+  if (map.get(orderLinkId)) throw new Error('Повторный идентификатор заявки')
+  const next = new Map(map)
+  next.set(orderLinkId, [...sources])
+  while (next.size > MAX_ENTRIES_PER_SCOPE) {
+    const oldest = next.keys().next().value
+    if (oldest === undefined) break
+    next.delete(oldest)
+  }
+  persistScopeMap(scope, next)
+  setScopeCache(scope, next)
+}
+
 export const attachSellSources = <T extends { orderLinkId?: string }>(scope: string, trades: T[]): T[] => {
-  const seen = new Map<string, string[] | null>()
-  return trades.map(trade => {
+  const map = loadScopeMap(scope)
+  return trades.map((trade) => {
     const key = trade.orderLinkId
     if (!key?.startsWith('mrg_')) return trade
-    if (!seen.has(key)) {
-      const file = sourcePath(scope, key)
-      seen.set(key, fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null)
+    if (!map.has(key)) {
+      // One-time read-through fallback for legacy per-order files created prior to index.json
+      let loaded: string[] | null = null
+      const oldFile = legacyPath(scope, key)
+      if (fs.existsSync(oldFile)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(oldFile, 'utf8'))
+          if (Array.isArray(parsed) && parsed.every(item => typeof item === 'string')) {
+            loaded = parsed
+          }
+        } catch (error) {
+          console.warn(`[sell-sources] Ignoring corrupted legacy file for ${scope}:`, error)
+        }
+      }
+      map.set(key, loaded)
+      while (map.size > MAX_ENTRIES_PER_SCOPE) {
+        const oldest = map.keys().next().value
+        if (oldest === undefined) break
+        map.delete(oldest)
+      }
     }
-    const sources = seen.get(key)
+    const sources = map.get(key)
     return sources ? { ...trade, sourceOrderIds: sources } : trade
   })
 }

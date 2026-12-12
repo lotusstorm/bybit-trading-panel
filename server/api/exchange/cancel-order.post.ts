@@ -3,7 +3,7 @@ import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { waitForOrder } from '~/server/utils/marketExecution'
 import { invalidateTradeHistoryCache } from '~/server/utils/tradeHistoryStore'
 import { checkAuth } from '~/server/utils/jwt'
-import { readValidatedOrderCancel } from '~/server/utils/orderValidation'
+import { isExpectedRemainingQtyMatch, readValidatedOrderCancel } from '~/server/utils/orderValidation'
 
 export default defineEventHandler(async (event) => {
   checkAuth(event)
@@ -18,7 +18,7 @@ export default defineEventHandler(async (event) => {
     if (!state || state.status !== 'cancelled') {
       throw createError({ statusCode: 409, statusMessage: 'Отмена не подтверждена. Обновите ордера' })
     }
-    if (body.expectedRemainingQty !== undefined && !(Math.abs(state.orderedQty - state.filledQty - body.expectedRemainingQty) <= 1e-12)) {
+    if (body.expectedRemainingQty !== undefined && !isExpectedRemainingQtyMatch(state.orderedQty, state.filledQty, body.expectedRemainingQty)) {
       throw createError({ statusCode: 409, statusMessage: 'Ордер изменился при отмене. Перепроверьте остаток' })
     }
     return { success: true, filledQty: state.filledQty }

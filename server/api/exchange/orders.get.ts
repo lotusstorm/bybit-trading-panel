@@ -1,4 +1,4 @@
-import { loadSellOrders } from '~/server/utils/sellGuard'
+import { attachSellSources } from '~/server/utils/sellSources'
 import { useServerExchange } from '~/server/exchanges'
 import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { checkAuth } from '~/server/utils/jwt'
@@ -12,7 +12,7 @@ export default defineEventHandler(async (event) => {
   const symbol = readValidatedSymbolQuery(query.symbol, DEFAULT_SYMBOL, exchange.id)
 
   try {
-    return await loadSellOrders(exchange, symbol)
+    return attachSellSources(exchange.storageId, await exchange.getActiveOrders(symbol))
   } catch (error) {
     throw createError({
       statusCode: getErrorStatusCode(error),

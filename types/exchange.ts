@@ -1,6 +1,11 @@
-import type { SellSnapshot } from '../utils/sellSnapshot'
 import type { Ref } from 'vue'
 import type { OrderSide, TimeFilter } from '../utils/constants'
+
+export interface SellBlockContext {
+  blockId: string
+  sourceOrderIds: string[]
+  blockQty: number
+}
 
 export type ExchangeId = string
 export type BalanceMode = 'wallet' | 'available'
@@ -123,7 +128,7 @@ export interface ITradingProvider {
     price: number,
     orderType?: 'Limit' | 'Market',
     orderLinkId?: string,
-    snapshot?: SellSnapshot
+    sellBlock?: SellBlockContext
   ): Promise<boolean>
 }
 

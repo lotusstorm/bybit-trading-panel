@@ -1,20 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { createError } from 'h3'
-import type { ExchangeLimitOrderRequest, IServerExchange, OrderLookup } from '~/server/exchanges/types'
+import type { IServerExchange, OrderLookup } from '~/server/exchanges/types'
 import type { InstrumentRules } from '~/types'
 import {
   applySiblingTriggerReconciliation, beginPendingOrder, getRecentTriggerLivePrice, getServerTriggerById, isTriggerExecuting,
   listActiveServerTriggers, listServerTriggers, markTriggerExecuting, saveServerTrigger, unmarkTriggerExecuting,
 } from './autoTriggerStore'
-import { getSpotInstrumentRules, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from './instrumentRules'
-import { blocksSale, sharesSellSources, type SellSnapshot } from '~/utils/sellSnapshot'
-import { loadSellOrders } from './sellGuard'
-import { getTriggerChecks } from './triggerValidation'
+import { getSpotInstrumentRules, getTriggerChecks, normalizeSpotMarketBuyQuote, normalizeSpotMarketOrder } from './instrumentRules'
 import { rememberSellSources } from './sellSources'
 import { invalidateTradeHistoryCache } from './tradeHistoryStore'
 import {
-  isBuyTriggerRule, isDuplicateOrderLinkError, isQuoteBuyTrigger, isTransientExecutionError,
-  reconcileSiblingSellTriggersAfterExecution, type ServerAutoTriggerRule,
+  blocksSale, isBuyTriggerRule, isDuplicateOrderLinkError, isQuoteBuyTrigger, isTransientExecutionError,
+  reconcileSiblingSellTriggersAfterExecution, sharesSellSources, type SellBlockSource, type ServerAutoTriggerRule,
 } from '~/utils/autoTriggerMath'
 import { getErrorStatusCode, getStatusMessage } from '~/utils/httpErrors'
 import { encodeBlockOrderLinkId } from '~/utils/tradeMatchingEngine'
@@ -24,15 +21,42 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 // If an unacknowledged order is still absent on the exchange after 2 minutes of clean lookups,
 // treat it as never received so the block cannot deadlock permanently.
 const PENDING_UNCONFIRMED_TIMEOUT_MS = 120_000
+interface BlockLockEntry extends SellBlockSource {
+  symbol: string
+  pair: string
+  id?: string
+  side?: 'buy' | 'sell'
+  mode: ServerAutoTriggerRule['mode']
+}
+
 // Locks are held only across awaits. Persisted pending records survive a restart.
-const locks = new Map<ServerAutoTriggerRule, string>()
-export const blockBusy = (scope: string, rule: ServerAutoTriggerRule) => {
+const locks = new Map<BlockLockEntry, string>()
+export const blockBusy = (scope: string, rule: BlockLockEntry) => {
   if (isBuyTriggerRule(rule)) return false
   for (const [other, owner] of locks) {
     if (owner === scope && other !== rule && other.symbol === rule.symbol
       && !isBuyTriggerRule(other) && sharesSellSources(rule, other)) return true
   }
   return listServerTriggers(rule.pair, scope).some(item => item.id !== rule.id && blocksSale(item, rule))
+}
+
+export const runWithBlockSellLock = async <T>(
+  scope: string,
+  symbol: string,
+  pair: string,
+  block: SellBlockSource,
+  fn: () => Promise<T>,
+): Promise<T> => {
+  const lock: BlockLockEntry = { symbol, pair, mode: 'auto', blockId: block.blockId, sourceOrderIds: block.sourceOrderIds }
+  if (blockBusy(scope, lock)) {
+    throw createError({ statusCode: 409, statusMessage: 'Блок уже занят другой заявкой' })
+  }
+  locks.set(lock, scope)
+  try {
+    return await fn()
+  } finally {
+    locks.delete(lock)
+  }
 }
 
 export const waitForOrder = async (exchange: IServerExchange, query: OrderLookup, once = false) => {
@@ -60,40 +84,6 @@ const temporaryRejection = (message: string) =>
 const uncertain = (error: unknown, message: string) =>
   isDuplicateOrderLinkError(message) || /170146|170147|10000/.test(message)
   || getErrorStatusCode(error) >= 500 || isTransientExecutionError(message)
-
-export const executeLimitSell = async (
-  exchange: IServerExchange, pair: string, order: ExchangeLimitOrderRequest & { orderLinkId: string },
-  snapshot: SellSnapshot, check: () => void,
-) => {
-  const scope = exchange.storageId
-  const now = Date.now()
-  const rule: ServerAutoTriggerRule = {
-    id: 'limit-' + randomUUID(), manual: true, status: 'pending', mode: 'auto', pair, symbol: order.symbol,
-    blockId: snapshot.blockId, blockQty: snapshot.blockQty - snapshot.lockedQty, sourceOrderIds: snapshot.sourceOrderIds,
-    orderLinkId: order.orderLinkId, limitPrice: Number(order.price), qty: Number(order.qty),
-    entryPrice: Number(order.price), targetPrice: Number(order.price), profitPct: 0, trailPct: 0,
-    armed: false, highWater: 0, trailStopPrice: 0, submittedAt: now, createdAt: now, updatedAt: now,
-  }
-  check()
-  if (blockBusy(scope, rule)) throw createError({ statusCode: 409, statusMessage: 'Блок уже занят другой заявкой' })
-  rememberSellSources(scope, order.orderLinkId, rule.sourceOrderIds)
-  beginPendingOrder(rule, scope)
-  markTriggerExecuting(rule.id)
-  try {
-    let result
-    try {
-      result = await exchange.createLimitOrder(order)
-    } catch (error) {
-      const message = getStatusMessage(error, 'Лимитная заявка не подтверждена')
-      if (!uncertain(error, message) || temporaryRejection(message)) reject(scope, rule, message)
-      throw error
-    }
-    saveServerTrigger({ ...rule, orderId: result.orderId }, { exchangeId: scope })
-    return result
-  } finally {
-    unmarkTriggerExecuting(rule.id)
-  }
-}
 
 // Settlement is a single disk transaction with sibling trimming. An unknown outcome stays pending
 // until confirmed, or fails after PENDING_UNCONFIRMED_TIMEOUT_MS if the exchange cleanly reports
@@ -153,13 +143,6 @@ const settle = async (exchange: IServerExchange, rule: ServerAutoTriggerRule, ru
 
 export const recoverPendingOrders = async (exchange: IServerExchange) => {
   const pending = listServerTriggers(undefined, exchange.storageId).filter(item => item.status === 'pending')
-  for (const symbol of new Set(pending.filter(item => item.limitPrice).map(item => item.symbol))) {
-    try {
-      await loadSellOrders(exchange, symbol)
-    } catch {
-      // A direct order lookup can still confirm a terminal status.
-    }
-  }
   for (const item of pending) {
     if (getServerTriggerById(item.id, exchange.storageId) !== item) continue
     if (item.status !== 'pending' || isTriggerExecuting(item.id) || !item.orderLinkId) continue

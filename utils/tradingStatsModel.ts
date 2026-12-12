@@ -2,7 +2,6 @@ import { MS_PER_DAY, OrderSide } from '~/utils/constants'
 import {
   LADDER_QTY_EPSILON,
   type LadderBuyBlock,
-  type LadderSellAttribution,
   type LadderTradeLike,
 } from '~/utils/priceLadderModel'
 import {
@@ -89,7 +88,6 @@ export const buildTradingStats = ({
   trades,
   blocks,
   currentPrice,
-  sellAttributions = [],
   matchingMethod = 'grid',
   windowDays,
   walletBaseBalance = null,
@@ -99,7 +97,6 @@ export const buildTradingStats = ({
   trades: Array<LadderTradeLike & { amount?: number }>
   blocks: LadderBuyBlock[]
   currentPrice: number
-  sellAttributions?: LadderSellAttribution[]
   matchingMethod?: TradeMatchingMethod
   windowDays?: number
   walletBaseBalance?: number | null
@@ -110,7 +107,6 @@ export const buildTradingStats = ({
   const matched = prematched ?? matchTradeHistory({
     trades,
     method: matchingMethod,
-    sellAttributions,
   })
 
   // 2. Apply display window ONLY to closed deals & period volumes

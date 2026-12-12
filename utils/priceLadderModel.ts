@@ -15,7 +15,7 @@ const LADDER_DUST_USD_THRESHOLD = 0.05
  * Treats sub-qtyStep (literally 0 sellable steps on Bybit) or sub-5-cent fee/rounding
  * remainders after a full sell as closed dust so ghost "0 BTC" blocks never linger on the ladder.
  */
-export const isDustOpenLot = (qty: number, entryPrice: number, qtyStep?: string): boolean => {
+const isDustOpenLot = (qty: number, entryPrice: number, qtyStep?: string): boolean => {
   if (!Number.isFinite(qty) || qty <= LADDER_QTY_EPSILON) return true
   const parsedStep = qtyStep ? Number(qtyStep) : 0
   if (Number.isFinite(parsedStep) && parsedStep > 0 && qty < parsedStep * (1 - 1e-9)) {
@@ -59,13 +59,6 @@ interface LadderOpenLot {
 export interface LadderMergedGroup {
   id: string
   sourceOrderIds: string[]
-  createdAt: number
-}
-
-export interface LadderSellAttribution {
-  id: string
-  sourceOrderIds: string[]
-  qty: number
   createdAt: number
 }
 
@@ -576,22 +569,6 @@ interface BlockLayoutPosition {
 }
 
 /**
- * Extracts open buy lots from trade history using the unified matching engine
- * (Grid-Match by default, or LIFO / FIFO).
- */
-const getAttributedOpenBuyLots = (
-  trades: LadderTradeLike[],
-  attributions: LadderSellAttribution[] = [],
-  method: TradeMatchingMethod = 'grid'
-): LadderOpenLot[] => {
-  return matchTradeHistory({
-    trades,
-    method,
-    sellAttributions: attributions,
-  }).openLots
-}
-
-/**
  * Builds price ladder blocks from full trade history, applying persisted user merge groups
  * (moving merged blocks to their weighted average purchase price).
  */
@@ -599,7 +576,6 @@ export const buildPriceLadderBlocks = ({
   trades,
   currentPrice,
   mergedGroups = [],
-  sellAttributions = [],
   matchingMethod = 'grid',
   prematchedOpenLots,
   qtyStep,
@@ -607,12 +583,11 @@ export const buildPriceLadderBlocks = ({
   trades: LadderTradeLike[]
   currentPrice: number
   mergedGroups?: LadderMergedGroup[]
-  sellAttributions?: LadderSellAttribution[]
   matchingMethod?: TradeMatchingMethod
   prematchedOpenLots?: LadderOpenLot[]
   qtyStep?: string
 }): LadderBuyBlock[] => {
-  const rawOpenLots = prematchedOpenLots ?? getAttributedOpenBuyLots(trades, sellAttributions, matchingMethod)
+  const rawOpenLots = prematchedOpenLots ?? matchTradeHistory({ trades, method: matchingMethod }).openLots
   const openLots = rawOpenLots.filter(lot => !isDustOpenLot(lot.qty, lot.entryPrice, qtyStep))
   if (openLots.length === 0) return []
 

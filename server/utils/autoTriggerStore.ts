@@ -386,14 +386,6 @@ export const beginPendingOrder = (rule: ServerAutoTriggerRule, scope: string) =>
   return true
 }
 
-export const releaseOpenLimit = (rule: ServerAutoTriggerRule, scope: string) => {
-  const current = ensureLoaded(scope)
-  if (!rule.limitPrice || rule.status !== 'pending' || !current.includes(rule) || isTriggerExecuting(rule.id)) return false
-  persist(scope, current.filter(item => item !== rule))
-  notifyMutated()
-  return true
-}
-
 export const removeServerTriggersByIds = (ids: string[], exchangeId?: ExchangeId): boolean => {
   const key = resolveExchangeKey(exchangeId)
   const current = ensureLoaded(key)
