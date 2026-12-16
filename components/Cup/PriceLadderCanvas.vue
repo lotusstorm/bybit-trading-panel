@@ -429,6 +429,7 @@
           class="ladder-anchor-dot"
           :class="[
             block.pnlUsd >= 0 ? 'is-profit' : 'is-loss',
+            block.buyOrigin === 'bot' ? 'is-origin-bot' : block.buyOrigin === 'mixed' ? 'is-origin-mixed' : '',
             (hoveredBlockId === block.id || expandedBlockId === block.id) ? 'is-highlighted' : '',
           ]"
           :style="{ top: `${blockLayout[block.id]?.anchorY ?? 0}px` }"
@@ -3219,10 +3220,28 @@ defineExpose({
   background: var(--color-brand-red);
 }
 
+.ladder-anchor-dot.is-origin-bot {
+  z-index: 25;
+  box-shadow: 0 0 0 1px #0b0e11, 0 0 0 2.5px #22d3ee;
+}
+
+.ladder-anchor-dot.is-origin-mixed {
+  z-index: 25;
+  box-shadow: 0 0 0 1px #0b0e11, 0 0 0 2.5px #60a5fa;
+}
+
 .ladder-anchor-dot.is-highlighted {
   z-index: 42;
   transform: translateY(-50%) scale(1.45);
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.ladder-anchor-dot.is-origin-bot.is-highlighted {
+  box-shadow: 0 0 0 1px #0b0e11, 0 0 0 2.5px #22d3ee, 0 0 8px rgba(34, 211, 238, 0.65);
+}
+
+.ladder-anchor-dot.is-origin-mixed.is-highlighted {
+  box-shadow: 0 0 0 1px #0b0e11, 0 0 0 2.5px #60a5fa, 0 0 8px rgba(96, 165, 250, 0.65);
 }
 
 .ladder-block-slot {

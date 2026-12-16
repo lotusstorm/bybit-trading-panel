@@ -393,6 +393,14 @@
               <div class="deal-left">
                 <div class="deal-meta-row">
                   <span class="deal-time">{{ formatDealTime(deal.timestamp) }}</span>
+                  <span
+                    v-if="deal.buyOrigin === 'bot' || deal.buyOrigin === 'mixed'"
+                    class="deal-bot-tag"
+                    :class="{ 'is-mixed': deal.buyOrigin === 'mixed' }"
+                    :title="deal.buyOrigin === 'mixed' ? 'Смешанный вход: бот (24/7) + обычный ордер' : 'Куплено ботом (24/7 трейл-покупка)'">
+                    <LucideBot class="w-2.5 h-2.5" />
+                    <span>{{ deal.buyOrigin === 'mixed' ? 'BOT±' : 'BOT' }}</span>
+                  </span>
                   <span v-if="deal.matchSource === 'link'" class="deal-link-tag" title="Точная связка по orderLinkId биржи">LINK</span>
                 </div>
                 <span class="deal-prices">
@@ -729,6 +737,26 @@ const formatDealTime = (timestamp: number) => formatShortDateTime(timestamp)
   color: var(--color-brand-green);
   font-size: 8px;
   font-weight: 800;
+}
+
+.deal-bot-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  background: rgba(6, 182, 212, 0.16);
+  color: #67e8f9;
+  font-size: 8px;
+  font-weight: 800;
+}
+
+.deal-bot-tag.is-mixed {
+  border-style: dashed;
+  border-color: rgba(96, 165, 250, 0.52);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
 }
 
 .portfolio-refresh-btn {

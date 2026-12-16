@@ -3,6 +3,7 @@ import { describe, test } from 'bun:test'
 
 import { calculateTargetPrice } from '../utils/autoTriggerMath.ts'
 import {
+  applyLivePriceToBlocks,
   areSavedViewportsEqual,
   buildGridBuyOrders,
   buildPriceLadderBlocks,
@@ -944,4 +945,27 @@ test('regrouping keeps the lot already used by a separate limit out of the merge
     assert.deepEqual(coverage['order-B'].linkedOrderIds, ['group'])
     assert.equal(coverage[mergedGroups.length ? 'merge-ac' : 'order-C'].freeQty, 1)
   }
+})
+
+test('buildPriceLadderBlocks marks manual, bot, and mixed buyOrigin and preserves it across live price updates', () => {
+  const trades = [
+    { id: '1', orderId: 'man1', orderLinkId: '179545580001', type: 'BUY', price: 100, qty: 1, timestamp: 1000 },
+    { id: '2', orderId: 'bot1', orderLinkId: 'tb_deadbeef', type: 'BUY', price: 95, qty: 1, timestamp: 2000 },
+    { id: '3', orderId: 'bot2', orderLinkId: 'tbuy_legacy', type: 'BUY', price: 90, qty: 1, timestamp: 3000 },
+    { id: '4', orderId: 'man2', orderLinkId: '2de06b2c-1111-2222-3333-444455556666', type: 'BUY', price: 85, qty: 1, timestamp: 4000 },
+  ]
+  const blocks = buildPriceLadderBlocks({
+    currentPrice: 102,
+    trades,
+    mergedGroups: [
+      { id: 'merge-mixed', sourceOrderIds: ['order-bot2', 'order-man2'], createdAt: 5000 },
+    ],
+  })
+  assert.equal(blocks.find(b => b.id === 'order-man1')?.buyOrigin, 'manual')
+  assert.equal(blocks.find(b => b.id === 'order-bot1')?.buyOrigin, 'bot')
+  assert.equal(blocks.find(b => b.id === 'merge-mixed')?.buyOrigin, 'mixed')
+
+  const updated = applyLivePriceToBlocks(blocks, 105)
+  assert.equal(updated.find(b => b.id === 'order-bot1')?.buyOrigin, 'bot')
+  assert.equal(updated.find(b => b.id === 'merge-mixed')?.buyOrigin, 'mixed')
 })

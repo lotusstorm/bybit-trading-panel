@@ -10,6 +10,8 @@
       'is-linked-hover': isLinkedHover,
       'is-profit': isProfit,
       'is-loss': !isProfit,
+      'is-origin-bot': block.buyOrigin === 'bot',
+      'is-origin-mixed': block.buyOrigin === 'mixed',
     }"
     :data-block-id="block.id"
     @pointerdown.stop
@@ -115,6 +117,14 @@
         </div>
 
         <div class="drawer-header-actions">
+          <span
+            v-if="hasBotBuy"
+            class="drawer-origin-pill"
+            :class="{ 'is-mixed': isMixedBuyOrigin }"
+            :title="botOriginTooltip">
+            <LucideBot class="w-2.5 h-2.5" />
+            <span>{{ isMixedBuyOrigin ? 'Бот+Орд' : 'Бот' }}</span>
+          </span>
           <button
             v-if="block.isMerged"
             type="button"
@@ -809,8 +819,21 @@ const coverageTooltip = computed(() => {
   return parts.join(' · ')
 })
 
+const hasBotBuy = computed(() => props.block.buyOrigin === 'bot' || props.block.buyOrigin === 'mixed')
+const isMixedBuyOrigin = computed(() => props.block.buyOrigin === 'mixed')
+const botOriginTooltip = computed(() => {
+  return isMixedBuyOrigin.value
+    ? 'Смешанный блок: покупки бота (24/7) + обычные ордера'
+    : 'Куплено ботом (24/7 трейл-покупка)'
+})
+
 const blockTooltip = computed(() => {
-  const base = `Покупка @ ${formatPrice(props.block.entryPrice)} · ${formatQty(props.block.qty)} ${props.baseCoin}`
+  const originLabel = props.block.buyOrigin === 'bot'
+    ? 'Покупка бота (24/7)'
+    : props.block.buyOrigin === 'mixed'
+      ? 'Смешанная покупка (бот + ордер)'
+      : 'Покупка'
+  const base = `${originLabel} @ ${formatPrice(props.block.entryPrice)} · ${formatQty(props.block.qty)} ${props.baseCoin}`
   return hasCoverage.value ? `${base} · ${coverageTooltip.value}` : base
 })
 
@@ -1337,6 +1360,26 @@ const handleAutoSellApply = () => {
   border-left-color: var(--color-brand-red);
 }
 
+.buy-block-root.is-origin-bot .buy-block-bar::after,
+.buy-block-root.is-origin-mixed .buy-block-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 2.5px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.buy-block-root.is-origin-bot .buy-block-bar::after {
+  background: #22d3ee;
+}
+
+.buy-block-root.is-origin-mixed .buy-block-bar::after {
+  background: #60a5fa;
+}
+
 .buy-block-root.is-selected .buy-block-bar,
 .buy-block-root.is-drop-target .buy-block-bar {
   border-color: var(--color-brand-blue);
@@ -1431,6 +1474,28 @@ const handleAutoSellApply = () => {
   font-variant-numeric: tabular-nums;
   color: var(--color-text-primary);
   white-space: nowrap;
+}
+
+.drawer-origin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  background: rgba(6, 182, 212, 0.16);
+  color: #67e8f9;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.drawer-origin-pill.is-mixed {
+  border-style: dashed;
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
 }
 
 .buy-block-qty {

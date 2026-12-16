@@ -5,6 +5,7 @@ import {
   MATCHING_QTY_EPSILON,
   matchTradeHistory,
   sourceIdMatchesOrderLink,
+  type BuyOrigin,
   type TradeMatchingMethod,
 } from '~/utils/tradeMatchingEngine'
 
@@ -54,6 +55,7 @@ interface LadderOpenLot {
   entryPrice: number
   qty: number
   timestamp: number
+  isBotBuy?: boolean
 }
 
 export interface LadderMergedGroup {
@@ -547,6 +549,7 @@ export interface LadderBuyBlock {
   isMerged: boolean
   mergedCount: number
   constituentLots: LadderOpenLot[]
+  buyOrigin?: BuyOrigin
 }
 
 interface PriceViewport {
@@ -604,6 +607,12 @@ export const buildPriceLadderBlocks = ({
     const pnlUsd = (effectivePrice - entryPrice) * qty
     const pnlPct = entryPrice > 0 ? ((effectivePrice - entryPrice) / entryPrice) * 100 : 0
     const timestamp = constituentLots.reduce((minTs, lot) => Math.min(minTs, lot.timestamp), constituentLots[0]?.timestamp ?? 0)
+    const botLotCount = constituentLots.filter(lot => lot.isBotBuy).length
+    const buyOrigin: BuyOrigin = botLotCount === 0
+      ? 'manual'
+      : botLotCount === constituentLots.length
+        ? 'bot'
+        : 'mixed'
 
     return {
       id,
@@ -618,6 +627,7 @@ export const buildPriceLadderBlocks = ({
       isMerged,
       mergedCount: constituentLots.length,
       constituentLots,
+      buyOrigin,
     }
   }
 

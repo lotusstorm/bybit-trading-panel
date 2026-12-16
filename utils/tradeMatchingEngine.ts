@@ -4,6 +4,17 @@ export const MATCHING_QTY_EPSILON = 1e-12
 const GRID_MIN_PROFIT_RATIO = 1.003 // Prefer buys at least +0.3% below sell price
 
 export type TradeMatchingMethod = 'grid' | 'lifo' | 'fifo'
+export type BuyOrigin = 'manual' | 'bot' | 'mixed'
+
+const BOT_BUY_ORDER_LINK_RE = /^(?:tb|tbuy|tbuym)_[A-Za-z0-9_-]+$/
+
+/**
+ * Detects whether a BUY execution was placed by our 24/7 trailing-buy bot
+ * (current `tb_*` and legacy `tbuy_*` / `tbuym_*` orderLinkId prefixes).
+ */
+export const isBotBuyOrderLinkId = (orderLinkId?: string): boolean => {
+  return Boolean(orderLinkId && BOT_BUY_ORDER_LINK_RE.test(orderLinkId.trim()))
+}
 
 interface MatchableTrade {
   id: string
@@ -22,6 +33,7 @@ interface MatchedOpenLot {
   entryPrice: number
   qty: number
   timestamp: number
+  isBotBuy?: boolean
 }
 
 export interface MatchedClosedDeal {
@@ -35,6 +47,7 @@ export interface MatchedClosedDeal {
   pnlUsd: number
   pnlPct: number
   matchSource: 'link' | TradeMatchingMethod
+  buyOrigin?: BuyOrigin
 }
 
 export interface TradeMatchingResult {
@@ -175,6 +188,7 @@ export const matchTradeHistory = ({
     let remaining = qtyToConsume
     let consumedQty = 0
     let consumedCost = 0
+    let consumedBotQty = 0
 
     for (let i = 0; i < lots.length && remaining > MATCHING_QTY_EPSILON; i++) {
       const lot = lots[i]
@@ -185,10 +199,11 @@ export const matchTradeHistory = ({
       remaining -= take
       consumedQty += take
       consumedCost += take * lot.entryPrice
+      if (lot.isBotBuy) consumedBotQty += take
     }
 
     purgeEmptyLots()
-    return { remaining, consumedQty, consumedCost }
+    return { remaining, consumedQty, consumedCost, consumedBotQty }
   }
 
   for (const trade of sorted) {
@@ -203,6 +218,7 @@ export const matchTradeHistory = ({
     if (trade.type === OrderSide.BUY || trade.type === 'BUY') {
       const sourceOrderId = getTradeSourceOrderId(trade)
       const effectivePrice = tradeAmount / trade.qty
+      const tradeIsBotBuy = isBotBuyOrderLinkId(trade.orderLinkId)
       const existing = lots.find(lot => lot.sourceOrderId === sourceOrderId)
 
       if (existing) {
@@ -210,12 +226,14 @@ export const matchTradeHistory = ({
         existing.entryPrice = (existing.entryPrice * existing.qty + effectivePrice * trade.qty) / nextQty
         existing.qty = nextQty
         existing.timestamp = Math.min(existing.timestamp, trade.timestamp)
+        if (tradeIsBotBuy) existing.isBotBuy = true
       } else {
         lots.push({
           sourceOrderId,
           entryPrice: effectivePrice,
           qty: trade.qty,
           timestamp: trade.timestamp,
+          ...(tradeIsBotBuy ? { isBotBuy: true } : {}),
         })
       }
       continue
@@ -226,6 +244,7 @@ export const matchTradeHistory = ({
     let remainingSellQty = trade.qty
     let matchedQty = 0
     let matchedCost = 0
+    let botMatchedQty = 0
     let matchSource: MatchedClosedDeal['matchSource'] = method
 
     // 1. Exchange-persisted orderLinkId match (single lot)
@@ -236,6 +255,7 @@ export const matchTradeHistory = ({
       remainingSellQty -= res.consumedQty
       matchedQty += res.consumedQty
       matchedCost += res.consumedCost
+      botMatchedQty += res.consumedBotQty
       if (res.consumedQty > MATCHING_QTY_EPSILON) matchSource = 'link'
     } else if (decodedLink?.kind === 'single' && remainingSellQty > MATCHING_QTY_EPSILON) {
       const res = consumeFiltered(remainingSellQty, lot => sourceIdMatchesOrderLink(lot.sourceOrderId, decodedLink))
@@ -243,6 +263,7 @@ export const matchTradeHistory = ({
         remainingSellQty -= res.consumedQty
         matchedQty += res.consumedQty
         matchedCost += res.consumedCost
+        botMatchedQty += res.consumedBotQty
         matchSource = 'link'
       }
     }
@@ -259,6 +280,7 @@ export const matchTradeHistory = ({
       remainingSellQty -= take
       matchedQty += take
       matchedCost += take * lot.entryPrice
+      if (lot.isBotBuy) botMatchedQty += take
 
       if (lot.qty <= MATCHING_QTY_EPSILON) {
         lots.splice(idx, 1)
@@ -270,6 +292,9 @@ export const matchTradeHistory = ({
       const pnlUsd = proceeds - matchedCost
       const avgEntryPrice = matchedCost / matchedQty
       const pnlPct = matchedCost > 0 ? (pnlUsd / matchedCost) * 100 : 0
+      const buyOrigin: BuyOrigin | undefined = botMatchedQty > MATCHING_QTY_EPSILON
+        ? (botMatchedQty + Math.max(MATCHING_QTY_EPSILON, matchedQty * 1e-9) >= matchedQty ? 'bot' : 'mixed')
+        : undefined
 
       closedDeals.push({
         id: trade.id,
@@ -282,6 +307,7 @@ export const matchTradeHistory = ({
         pnlUsd,
         pnlPct,
         matchSource,
+        ...(buyOrigin ? { buyOrigin } : {}),
       })
     }
   }

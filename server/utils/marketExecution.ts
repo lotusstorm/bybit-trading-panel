@@ -193,7 +193,7 @@ export const executeMarket = async (
     if (aborted() || blockBusy(scope, rule)) return
     beforeSubmit?.()
     const orderLinkId = rule.orderLinkId || (!buy && encodeBlockOrderLinkId(rule.sourceOrderIds))
-      || (buy ? 'tb_' : 'ts_') + randomUUID().replaceAll('-', '')
+      || (buy ? (rule.manual ? 'mb_' : 'tb_') : 'ts_') + randomUUID().replaceAll('-', '')
     const pending: ServerAutoTriggerRule = {
       ...rule, status: 'pending', orderLinkId, submittedAt: Date.now(),
       requestedQty: Number(qty), qty: quote ? 0 : Number(qty),

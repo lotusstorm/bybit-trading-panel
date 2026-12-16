@@ -6,6 +6,7 @@ import { buildPriceLadderBlocks } from '../utils/priceLadderModel.ts'
 import {
   decodeBlockOrderLinkId,
   encodeBlockOrderLinkId,
+  isBotBuyOrderLinkId,
   matchTradeHistory,
 } from '../utils/tradeMatchingEngine.ts'
 import { buildTradingStats } from '../utils/tradingStatsModel.ts'
@@ -135,5 +136,32 @@ describe('trade matching engine (Grid / LIFO / FIFO + orderLinkId + window split
     })
     assert.equal(longRes.closedDeals[0].matchSource, 'link')
     assert.equal(longRes.openLots.length, 0)
+  })
+
+  test('detects bot buy orderLinkId prefixes and tracks buyOrigin across open lots and closed deals', () => {
+    assert.equal(isBotBuyOrderLinkId('tb_28e9f8a1b2c3'), true)
+    assert.equal(isBotBuyOrderLinkId('tbuy_SOLUSDT_buy_trailing_1'), true)
+    assert.equal(isBotBuyOrderLinkId('tbuym_abc123'), true)
+    assert.equal(isBotBuyOrderLinkId('17954558123456'), false)
+    assert.equal(isBotBuyOrderLinkId('2de06b2c-1234-4567-89ab-cdef01234567'), false)
+    assert.equal(isBotBuyOrderLinkId('mb_manualmarket'), false)
+    assert.equal(isBotBuyOrderLinkId('blk_12345_abc'), false)
+    assert.equal(isBotBuyOrderLinkId(''), false)
+
+    const trades = [
+      { id: 'b-man', orderId: 'm1', orderLinkId: '179545580001', type: 'BUY', price: 100, qty: 1, timestamp: 1000 },
+      { id: 'b-bot1', orderId: 'bot1', orderLinkId: 'tb_abc123', type: 'BUY', price: 90, qty: 1, timestamp: 2000 },
+      { id: 'b-bot2', orderId: 'bot2', orderLinkId: 'tbuy_legacy1', type: 'BUY', price: 80, qty: 1, timestamp: 3000 },
+      { id: 'b-open', orderId: 'm2', orderLinkId: '179545580002', type: 'BUY', price: 70, qty: 1, timestamp: 3500 },
+      // Sells bot2 cleanly -> buyOrigin: 'bot'
+      { id: 's1', orderId: 's1', type: 'SELL', price: 85, qty: 1, timestamp: 4000 },
+      // Sells across m1 (1) + bot1 (1) -> buyOrigin: 'mixed'
+      { id: 's2', orderId: 's2', type: 'SELL', price: 110, qty: 2, timestamp: 5000 },
+    ]
+    const res = matchTradeHistory({ trades, method: 'grid' })
+    assert.equal(res.closedDeals[0].buyOrigin, 'bot')
+    assert.equal(res.closedDeals[1].buyOrigin, 'mixed')
+    assert.equal(res.openLots.length, 1)
+    assert.equal(res.openLots[0].isBotBuy, undefined)
   })
 })
