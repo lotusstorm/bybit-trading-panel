@@ -11,8 +11,12 @@ export const useOrdersStore = defineStore('orders', () => {
 
     const upsertOrder = (order: OrderData) => {
         const previous = activeOrders.value.find(o => o.id === order.id)
-        if (!order.sourceOrderIds && previous?.sourceOrderIds) {
-            order = { ...order, sourceOrderIds: previous.sourceOrderIds }
+        if (previous) {
+            const sourceOrderIds = order.sourceOrderIds ?? previous.sourceOrderIds
+            const conditional = order.conditional ?? previous.conditional
+            if (sourceOrderIds !== order.sourceOrderIds || conditional !== order.conditional) {
+                order = { ...order, sourceOrderIds, conditional }
+            }
         }
         activeOrders.value = [
             ...activeOrders.value.filter(o => o.id !== order.id),

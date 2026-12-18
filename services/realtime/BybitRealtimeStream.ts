@@ -74,6 +74,7 @@ export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate 
   return {
     orderId: raw.orderId,
     orderLinkId: raw.orderLinkId || undefined,
+    conditional: Number(raw.triggerPrice) > 0,
     takeProfit: Number(raw.takeProfit) || undefined,
     symbol: raw.symbol,
     side: raw.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
@@ -105,6 +106,8 @@ export const createBybitRealtimeStream = (options: {
   let lastPrivateMessageAt = 0
   let lastPublicPingAt = 0
   let lastPrivatePingAt = 0
+  let privateAuthenticated = false
+  let privateConnectedAt = 0
 
   const heartbeatScheduler = (cb: () => void) => useIntervalFn(cb, 20_000, { immediate: false })
 
@@ -168,9 +171,12 @@ export const createBybitRealtimeStream = (options: {
 
       if (msg.op === 'auth') {
         if (msg.success === true) {
+          privateAuthenticated = true
           subscribePrivate(ws)
         } else {
+          privateAuthenticated = false
           console.error(`[WS:bybit] Private auth rejected: ${msg.ret_msg ?? 'unknown'}`)
+          ws.close()
         }
         return
       }
@@ -203,6 +209,7 @@ export const createBybitRealtimeStream = (options: {
               qty: update.qty,
               status: update.status,
               orderLinkId: update.orderLinkId,
+              conditional: update.conditional,
               takeProfit: update.takeProfit,
             })
           } else if (update.isClosed) {
@@ -252,9 +259,18 @@ export const createBybitRealtimeStream = (options: {
       scheduler: heartbeatScheduler,
     },
     onConnected: async (ws) => {
-      lastPrivateMessageAt = Date.now()
+      privateAuthenticated = false
+      privateConnectedAt = Date.now()
+      lastPrivateMessageAt = privateConnectedAt
       if (import.meta.dev) console.debug('[WS:bybit] Connected to private stream')
-      await authenticatePrivate(ws)
+      const sent = await authenticatePrivate(ws)
+      if (!sent && auth.isAuthenticated && ws.readyState === WebSocket.OPEN) {
+        ws.close()
+      }
+    },
+    onDisconnected: () => {
+      privateAuthenticated = false
+      privateConnectedAt = 0
     },
     onMessage: (ws, event) => {
       lastPrivateMessageAt = Date.now()
@@ -284,7 +300,8 @@ export const createBybitRealtimeStream = (options: {
       if (privateStatus.value === 'CLOSED') {
         privateOpen()
       } else if (privateStatus.value === 'OPEN') {
-        if (lastPrivateMessageAt > 0 && now - lastPrivateMessageAt > STALE_WS_MS) {
+        const authStuck = !privateAuthenticated && privateConnectedAt > 0 && now - privateConnectedAt > 8_000
+        if (authStuck || (lastPrivateMessageAt > 0 && now - lastPrivateMessageAt > STALE_WS_MS)) {
           privateOpen()
         } else if (lastPrivateMessageAt > 0 && now - lastPrivateMessageAt > PING_WS_MS && now - lastPrivatePingAt > PING_COOLDOWN_MS) {
           lastPrivatePingAt = now

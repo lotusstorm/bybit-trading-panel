@@ -170,22 +170,13 @@ export const useServerTriggers = ({
     }
   }
 
-  const updateServerTriggerTrailPct = async (
-    ruleId: string,
-    trailPct: number,
-    options?: { trailStrategy?: TrailStrategy; atrPreset?: AtrTrailPreset }
-  ) => {
+  const patchServerTrigger = async (body: Record<string, unknown>) => {
     const token = auth.token
     try {
       const result = await useApiFetch<{ success: boolean; rule: ServerAutoTriggerRule }>('/api/triggers', {
         method: 'PATCH',
         headers: requireAuthHeaders(),
-        body: {
-          id: ruleId,
-          trailPct,
-          trailStrategy: options?.trailStrategy,
-          atrPreset: options?.atrPreset,
-        },
+        body,
       })
       if (token !== auth.token) throw new Error('Сеанс изменился')
       return result
@@ -194,6 +185,21 @@ export const useServerTriggers = ({
       throw error
     }
   }
+
+  const updateServerTriggerTrailPct = (
+    ruleId: string,
+    trailPct: number,
+    options?: { trailStrategy?: TrailStrategy; atrPreset?: AtrTrailPreset; quoteAmount?: number; qty?: number }
+  ) => patchServerTrigger({
+    id: ruleId,
+    trailPct,
+    trailStrategy: options?.trailStrategy,
+    atrPreset: options?.atrPreset,
+    quoteAmount: options?.quoteAmount,
+    qty: options?.qty,
+  })
+
+  const updateServerTriggerQty = (ruleId: string, qty: number) => patchServerTrigger({ id: ruleId, qty })
 
   const deleteServerTriggerIds = async (ids: string[]) => {
     if (!ids.length) return
@@ -255,6 +261,7 @@ export const useServerTriggers = ({
     fetchServerTriggers,
     saveServerTriggerRule,
     updateServerTriggerTrailPct,
+    updateServerTriggerQty,
     deleteServerTriggerIds,
     deleteServerTriggerById,
     deleteServerTriggersForBlock,

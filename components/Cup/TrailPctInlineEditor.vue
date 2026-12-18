@@ -133,6 +133,36 @@
       </div>
     </div>
 
+    <div v-if="canEditBuyVolume" class="trail-volume-row">
+      <label :for="volumeInputId" class="trail-volume-label">Объём</label>
+      <div class="trail-volume-input-wrap" :class="{ 'is-invalid': Boolean(volumeValidation.error) }">
+        <input
+          :id="volumeInputId"
+          v-model="draftVolume"
+          name="buyVolume"
+          type="number"
+          inputmode="decimal"
+          enterkeyhint="done"
+          step="any"
+          min="0"
+          :disabled="busy"
+          :aria-invalid="Boolean(volumeValidation.error) || undefined"
+          :aria-describedby="volumeValidation.error ? hintId : undefined"
+          class="trail-editor-input trail-volume-input"
+          @input="hasVolumeEdited = true"
+          @wheel.prevent>
+        <span class="trail-editor-affix" aria-hidden="true">{{ volumeMode === 'usdt' ? quoteLabel : baseLabel }}</span>
+      </div>
+      <button
+        type="button"
+        class="trail-volume-switch"
+        :disabled="busy"
+        :title="`Переключить ввод в ${volumeMode === 'usdt' ? baseLabel : quoteLabel}`"
+        @click="toggleVolumeMode">
+        ⇄ {{ volumeMode === 'usdt' ? baseLabel : quoteLabel }}
+      </button>
+    </div>
+
     <p
       v-if="validation.error || validation.preview"
       :id="hintId"
@@ -158,7 +188,7 @@ import {
   type ServerAutoTriggerRule,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
-import { floorQtyToStep, formatAdaptivePrice, trimFixed } from '~/utils/numberFormat'
+import { floorQtyToStep, formatAdaptivePrice, getStepDecimals, trimFixed } from '~/utils/numberFormat'
 
 export interface EditableTrailRuleLike {
   id?: string
@@ -182,6 +212,8 @@ export interface TrailPctEditSavePayload {
   trailPct: number
   trailStrategy: TrailStrategy
   atrPreset?: AtrTrailPreset
+  quoteAmount?: number
+  qty?: number
 }
 
 const PRESETS = [1, 1.5, 2, 3] as const
@@ -191,6 +223,8 @@ const props = defineProps<{
   currentPrice: number
   instrumentRules?: InstrumentRules
   volatility?: SpotVolatilitySnapshot | null
+  baseCoin?: string
+  quoteCoin?: string
   busy?: boolean
   label?: string
 }>()
@@ -201,6 +235,7 @@ const emit = defineEmits<{
 }>()
 
 const inputId = useId()
+const volumeInputId = useId()
 const hintId = useId()
 const formRef = ref<HTMLFormElement | null>(null)
 const inputRef = ref<HTMLInputElement | null>(null)
@@ -208,8 +243,26 @@ const draftStrategy = ref<TrailStrategy>(props.rules[0]?.trailStrategy === 'atr'
 const draftAtrPreset = ref<AtrTrailPreset>(resolveAtrPreset(props.rules[0]?.atrPreset))
 const draftPct = ref<number>(props.rules[0]?.trailPct ?? 1.5)
 const hasUserEdited = ref(false)
+const hasVolumeEdited = ref(false)
 
 const isBuyMode = computed(() => props.rules[0]?.mode === 'trailing_buy')
+const canEditBuyVolume = computed(() => isBuyMode.value && props.rules.length === 1)
+const baseLabel = computed(() => props.baseCoin || props.instrumentRules?.baseCoin || 'Coin')
+const quoteLabel = computed(() => props.quoteCoin || props.instrumentRules?.quoteCoin || 'USDT')
+const qtyDecimals = computed(() => Math.max(getStepDecimals(props.instrumentRules?.qtyStep, 4), 4))
+
+const initialSingleRule = props.rules[0]
+const initialIsQuote = Boolean(
+  initialSingleRule?.mode === 'trailing_buy'
+  && Number.isFinite(initialSingleRule.quoteAmount)
+  && (initialSingleRule.quoteAmount ?? 0) > 0
+)
+const volumeMode = ref<'usdt' | 'coin'>(initialIsQuote ? 'usdt' : 'coin')
+const draftVolume = ref<string>(
+  initialIsQuote
+    ? trimFixed(initialSingleRule?.quoteAmount ?? 0, 2)
+    : (initialSingleRule?.qty && initialSingleRule.qty > 0 ? trimFixed(initialSingleRule.qty, qtyDecimals.value) : '')
+)
 const formatPrice = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
 
 const effectiveAtrPct = computed(() => {
@@ -270,16 +323,109 @@ const selectPreset = (preset: number) => {
   draftPct.value = preset
 }
 
-watch(
-  () => [props.rules[0]?.trailPct, props.rules[0]?.trailStrategy, props.rules[0]?.atrPreset] as const,
-  ([nextPct, nextStrategy, nextPreset]) => {
-    // Only sync remote values if user hasn't started editing, so group churn or live polls never clobber typing
-    if (hasUserEdited.value) return
-    if (typeof nextPct === 'number' && Number.isFinite(nextPct) && nextPct > 0) {
-      draftPct.value = nextPct
+const projectedBuyPrice = computed(() => {
+  const single = props.rules[0]
+  if (!single) return props.currentPrice
+  if (single.armed && single.trailStopPrice && single.trailStopPrice > 0) return single.trailStopPrice
+  const pct = draftStrategy.value === 'atr' ? getAtrPresetPct(draftAtrPreset.value) : Number(draftPct.value)
+  const validPct = Number.isFinite(pct) && pct > 0 ? pct : (single.trailPct ?? 1.5)
+  const base = single.targetPrice > 0 ? single.targetPrice : props.currentPrice
+  return base > 0 ? base * (1 + validPct / 100) : props.currentPrice
+})
+
+const toggleVolumeMode = () => {
+  const raw = Number(draftVolume.value)
+  const refPrice = projectedBuyPrice.value
+  hasVolumeEdited.value = true
+  if (volumeMode.value === 'usdt') {
+    volumeMode.value = 'coin'
+    if (Number.isFinite(raw) && raw > 0 && refPrice > 0) {
+      const qty = floorQtyToStep(raw / refPrice, props.instrumentRules?.qtyStep) || (raw / refPrice)
+      draftVolume.value = trimFixed(qty, qtyDecimals.value)
     }
-    draftStrategy.value = nextStrategy === 'atr' ? 'atr' : 'fixed'
-    draftAtrPreset.value = resolveAtrPreset(nextPreset)
+  } else {
+    volumeMode.value = 'usdt'
+    if (Number.isFinite(raw) && raw > 0 && refPrice > 0) {
+      draftVolume.value = trimFixed(raw * refPrice, 2)
+    }
+  }
+}
+
+const volumeValidation = computed(() => {
+  if (!canEditBuyVolume.value) {
+    return { error: '', quoteAmount: undefined as number | undefined, qty: undefined as number | undefined }
+  }
+  const raw = Number(draftVolume.value)
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return { error: 'Укажи объём больше 0', quoteAmount: undefined, qty: undefined }
+  }
+  const minOrderAmt = props.instrumentRules?.minOrderAmt ?? 0
+  const maxOrderAmt = props.instrumentRules?.maxOrderAmt ?? 0
+  const minOrderQty = props.instrumentRules?.minOrderQty ?? 0
+  const maxOrderQty = props.instrumentRules?.maxMarketOrderQty ?? props.instrumentRules?.maxOrderQty ?? 0
+  const qtyStep = props.instrumentRules?.qtyStep
+  const quoteStep = props.instrumentRules?.quotePrecision || '0.01'
+
+  if (volumeMode.value === 'usdt') {
+    const steppedQuote = floorQtyToStep(raw, quoteStep)
+    if (steppedQuote <= 0) {
+      return { error: `Сумма ниже шага ${quoteStep} ${quoteLabel.value}`, quoteAmount: undefined, qty: undefined }
+    }
+    if (minOrderAmt > 0 && steppedQuote < minOrderAmt) {
+      return { error: `Мин. сумма биржи $${trimFixed(minOrderAmt, 2)}`, quoteAmount: undefined, qty: undefined }
+    }
+    if (maxOrderAmt > 0 && steppedQuote > maxOrderAmt) {
+      return { error: `Макс. сумма биржи $${trimFixed(maxOrderAmt, 2)}`, quoteAmount: undefined, qty: undefined }
+    }
+    return { error: '', quoteAmount: steppedQuote, qty: undefined }
+  }
+
+  const steppedQty = floorQtyToStep(raw, qtyStep)
+  if (steppedQty <= 0) {
+    return { error: `Ниже шага биржи ${qtyStep} ${baseLabel.value}`, quoteAmount: undefined, qty: undefined }
+  }
+  if (minOrderQty > 0 && steppedQty < minOrderQty) {
+    return { error: `Мин. объём ${trimFixed(minOrderQty, qtyDecimals.value)} ${baseLabel.value}`, quoteAmount: undefined, qty: undefined }
+  }
+  if (maxOrderQty > 0 && steppedQty > maxOrderQty) {
+    return { error: `Макс. объём ${trimFixed(maxOrderQty, qtyDecimals.value)} ${baseLabel.value}`, quoteAmount: undefined, qty: undefined }
+  }
+  const single = props.rules[0]
+  const checkPrices = [
+    props.currentPrice,
+    projectedBuyPrice.value,
+    single && !single.armed ? single.targetPrice : 0,
+  ].filter(p => Number.isFinite(p) && p > 0)
+  for (const p of checkPrices) {
+    const notional = steppedQty * p
+    if (minOrderAmt > 0 && notional < minOrderAmt) {
+      return { error: `Ниже минимума биржи $${trimFixed(minOrderAmt, 2)}`, quoteAmount: undefined, qty: undefined }
+    }
+    if (maxOrderAmt > 0 && notional > maxOrderAmt) {
+      return { error: `Выше максимума биржи $${trimFixed(maxOrderAmt, 2)}`, quoteAmount: undefined, qty: undefined }
+    }
+  }
+  return { error: '', quoteAmount: undefined, qty: steppedQty }
+})
+
+watch(
+  () => [props.rules[0]?.trailPct, props.rules[0]?.trailStrategy, props.rules[0]?.atrPreset, props.rules[0]?.quoteAmount, props.rules[0]?.qty] as const,
+  ([nextPct, nextStrategy, nextPreset, nextQuote, nextQty]) => {
+    // Only sync remote values if user hasn't started editing, so group churn or live polls never clobber typing
+    if (!hasUserEdited.value) {
+      if (typeof nextPct === 'number' && Number.isFinite(nextPct) && nextPct > 0) {
+        draftPct.value = nextPct
+      }
+      draftStrategy.value = nextStrategy === 'atr' ? 'atr' : 'fixed'
+      draftAtrPreset.value = resolveAtrPreset(nextPreset)
+    }
+    if (!hasVolumeEdited.value && canEditBuyVolume.value) {
+      const isQuote = typeof nextQuote === 'number' && Number.isFinite(nextQuote) && nextQuote > 0
+      volumeMode.value = isQuote ? 'usdt' : 'coin'
+      draftVolume.value = isQuote
+        ? trimFixed(nextQuote, 2)
+        : (typeof nextQty === 'number' && nextQty > 0 ? trimFixed(nextQty, qtyDecimals.value) : '')
+    }
   }
 )
 
@@ -294,6 +440,12 @@ onMounted(() => {
 })
 
 const validation = computed(() => {
+  if (volumeValidation.value.error) {
+    return {
+      error: volumeValidation.value.error,
+      preview: '',
+    }
+  }
   const isAtr = draftStrategy.value === 'atr'
   const raw = isAtr ? getAtrPresetPct(draftAtrPreset.value) : Number(draftPct.value)
   if (!Number.isFinite(raw) || raw < MIN_TRAIL_PCT || raw > MAX_TRAIL_PCT) {
@@ -314,6 +466,8 @@ const validation = computed(() => {
   let anyArmed = false
 
   for (const item of props.rules) {
+    const effectiveQuoteAmount = canEditBuyVolume.value ? volumeValidation.value.quoteAmount : item.quoteAmount
+    const effectiveQty = canEditBuyVolume.value ? (volumeValidation.value.qty ?? 0) : item.qty
     const pseudoRule: ServerAutoTriggerRule = {
       id: item.id ?? 'preview',
       pair: '',
@@ -323,8 +477,8 @@ const validation = computed(() => {
       sourceOrderIds: [],
       mode: item.mode,
       entryPrice: item.targetPrice,
-      qty: item.qty,
-      quoteAmount: item.quoteAmount,
+      qty: effectiveQty,
+      quoteAmount: effectiveQuoteAmount,
       profitPct: 0,
       targetPrice: item.targetPrice,
       trailPct: item.trailPct ?? 1.5,
@@ -359,14 +513,14 @@ const validation = computed(() => {
       continue
     }
 
-    const isQuoteBuy = item.mode === 'trailing_buy' && Number.isFinite(item.quoteAmount) && (item.quoteAmount ?? 0) > 0
-    if (!isQuoteBuy && item.qty > 0 && (minOrderAmt > 0 || maxOrderAmt > 0)) {
+    const isQuoteBuy = item.mode === 'trailing_buy' && Number.isFinite(effectiveQuoteAmount) && (effectiveQuoteAmount ?? 0) > 0
+    if (!isQuoteBuy && effectiveQty > 0 && (minOrderAmt > 0 || maxOrderAmt > 0)) {
       const floorPrice = res.rule.armed
         ? res.newTrailStopPrice
         : (item.mode === 'trailing_buy'
             ? item.targetPrice * (1 + res.rule.trailPct / 100)
             : item.targetPrice * (1 - res.rule.trailPct / 100))
-      const steppedQty = floorQtyToStep(item.qty, qtyStep)
+      const steppedQty = floorQtyToStep(effectiveQty, qtyStep)
       const notional = floorPrice > 0 ? steppedQty * floorPrice : 0
       if (minOrderAmt > 0 && floorPrice > 0 && notional < minOrderAmt) {
         if (!unrecoverableError) {
@@ -431,12 +585,26 @@ const validation = computed(() => {
 
 const handleSubmit = () => {
   if (props.busy || props.rules.length === 0 || validation.value.error) return
+  const single = props.rules[0]
+  const origIsQuote = Boolean(
+    canEditBuyVolume.value && single && Number.isFinite(single.quoteAmount) && (single.quoteAmount ?? 0) > 0
+  )
+  const sizePatch = canEditBuyVolume.value
+    ? (volumeMode.value === 'usdt'
+        ? { quoteAmount: volumeValidation.value.quoteAmount }
+        : { qty: volumeValidation.value.qty })
+    : {}
+  const sizeChanged = canEditBuyVolume.value && Boolean(
+    (volumeMode.value === 'usdt' && (!origIsQuote || Math.abs((single?.quoteAmount ?? 0) - (volumeValidation.value.quoteAmount ?? 0)) > 1e-6))
+    || (volumeMode.value === 'coin' && (origIsQuote || Math.abs((single?.qty ?? 0) - (volumeValidation.value.qty ?? 0)) > 1e-9))
+  )
+
   if (draftStrategy.value === 'atr') {
     const atrPctVal = getAtrPresetPct(draftAtrPreset.value)
-    const unchanged = props.rules.every(
+    const pctUnchanged = props.rules.every(
       r => r.trailStrategy === 'atr' && resolveAtrPreset(r.atrPreset) === draftAtrPreset.value
     )
-    if (unchanged) {
+    if (pctUnchanged && !sizeChanged) {
       emit('cancel')
       return
     }
@@ -444,20 +612,22 @@ const handleSubmit = () => {
       trailPct: atrPctVal,
       trailStrategy: 'atr',
       atrPreset: draftAtrPreset.value,
+      ...(sizeChanged ? sizePatch : {}),
     })
     return
   }
   const rounded = Math.round(Number(draftPct.value) * 100) / 100
-  const unchanged = props.rules.every(
+  const pctUnchanged = props.rules.every(
     r => (r.trailStrategy ?? 'fixed') === 'fixed' && Math.abs((r.trailPct ?? 1.5) - rounded) < 1e-6
   )
-  if (unchanged) {
+  if (pctUnchanged && !sizeChanged) {
     emit('cancel')
     return
   }
   emit('save', {
     trailPct: rounded,
     trailStrategy: 'fixed',
+    ...(sizeChanged ? sizePatch : {}),
   })
 }
 </script>
@@ -565,6 +735,68 @@ const handleSubmit = () => {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.trail-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.trail-volume-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  flex-shrink: 0;
+}
+
+.trail-volume-input-wrap {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.42);
+}
+
+.trail-volume-input-wrap:focus-within {
+  border-color: rgba(20, 184, 166, 0.9);
+}
+
+.trail-volume-input-wrap.is-invalid {
+  border-color: rgba(246, 70, 93, 0.85);
+}
+
+.trail-volume-input {
+  text-align: left;
+}
+
+.trail-volume-switch {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-text-primary);
+  font-size: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.trail-volume-switch:hover:not(:disabled) {
+  border-color: rgba(20, 184, 166, 0.6);
+  color: #99f6e4;
+}
+
+.trail-volume-switch:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
 }
 
 .trail-editor-input-wrap {

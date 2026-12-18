@@ -135,12 +135,14 @@
         :busy-block-action="busyBlockAction"
         :batch-busy="batchBusy"
         :cancelling-order-id="cancellingOrderId"
+        :editing-order-id="editingOrderId"
         :updating-trail="updatingTriggerTrail"
         @open-buy="openQuickBuyAt"
         @merge="handleMergeBlocks"
         @unmerge="handleUnmergeBlock"
         @market-sell="handleMarketSell"
         @apply-auto-sell="handleApplyAutoSell"
+        @rebalance-block="handleRebalanceBlock"
         @edit-auto-rule="handleEditAutoRule"
         @update-auto-rule-trail="handleUpdateTriggerTrailPct"
         @cancel-auto-rule="handleCancelAutoRule"
@@ -260,6 +262,7 @@ import {
   type GridBuyLevel,
   type LadderAutoSellRule,
   type LadderBuyBlock,
+  type RebalanceOperation,
 } from '~/utils/priceLadderModel'
 import { encodeBlockOrderLinkId, matchTradeHistory, type TradeMatchingMethod } from '~/utils/tradeMatchingEngine'
 import { getCachedPairTradesSync, loadCachedPairTrades, saveCachedPairTrades } from '~/utils/tradeHistoryCache'
@@ -289,6 +292,7 @@ const {
   fetchServerTriggers,
   saveServerTriggerRule,
   updateServerTriggerTrailPct,
+  updateServerTriggerQty,
   deleteServerTriggerIds,
   deleteServerTriggerById,
   deleteServerTriggersForBlock,
@@ -642,9 +646,14 @@ const hydratePairFromCache = async (pair: string): Promise<boolean> => {
 
 const POST_SELL_LOCK_MAX_MS = 4_000
 const recentlySoldBlockAt = new Map<string, number>()
+const editingOrderId = ref('')
+let unmounted = false
 
 const isAnyBlockMutationBusy = () => {
-  return Boolean(busyBlockId.value || batchBusy.value || cancellingOrderId.value || updatingTriggerTrail.value)
+  return Boolean(
+    busyBlockId.value || batchBusy.value || cancellingOrderId.value
+    || editingOrderId.value || submittingBuy.value || updatingTriggerTrail.value
+  )
 }
 
 const markBlockRecentlySold = (pair: string, blockId: string) => {
@@ -1539,12 +1548,16 @@ const handleUpdateTriggerTrailPct = async ({
   trailPct,
   trailStrategy,
   atrPreset,
+  quoteAmount,
+  qty,
   onSuccess,
 }: {
   ruleIds: string[]
   trailPct: number
   trailStrategy?: TrailStrategy
   atrPreset?: AtrTrailPreset
+  quoteAmount?: number
+  qty?: number
   onSuccess?: () => void
 }) => {
   const uniqueIds = [...new Set(ruleIds.filter(Boolean))]
@@ -1562,6 +1575,8 @@ const handleUpdateTriggerTrailPct = async ({
     trailPct: number
     trailStrategy?: TrailStrategy
     atrPreset?: AtrTrailPreset
+    qty?: number
+    quoteAmount?: number
   } | null = null
   let lastErr = ''
 
@@ -1569,11 +1584,12 @@ const handleUpdateTriggerTrailPct = async ({
     for (const ruleId of uniqueIds) {
       if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) break
       try {
-        const res = await updateServerTriggerTrailPct(ruleId, trailPct, { trailStrategy, atrPreset })
+        const sizePatch = uniqueIds.length === 1 ? { quoteAmount, qty } : {}
+        const res = await updateServerTriggerTrailPct(ruleId, trailPct, { trailStrategy, atrPreset, ...sizePatch })
         updatedCount += 1
         if (res?.rule) lastUpdatedRule = res.rule
       } catch (error) {
-        lastErr = getStatusMessage(error, 'Не удалось обновить % трейлинг-стопа')
+        lastErr = getStatusMessage(error, 'Не удалось обновить трейлинг')
         if (isHttpStatusCode(error, 401)) break
       }
     }
@@ -1589,10 +1605,17 @@ const handleUpdateTriggerTrailPct = async ({
         ? `ATR (${ATR_TRAIL_PRESETS[resolveAtrPreset(effectivePreset)].label}) ${sign}${trimFixed(lastUpdatedRule?.trailPct ?? trailPct, 1)}%`
         : `${sign}${trimFixed(lastUpdatedRule?.trailPct ?? trailPct, 2)}%`
       if (uniqueIds.length === 1 && lastUpdatedRule) {
+        const sizeSuffix = (quoteAmount !== undefined || qty !== undefined)
+          ? (lastUpdatedRule.quoteAmount && lastUpdatedRule.quoteAmount > 0
+              ? ` · $${trimFixed(lastUpdatedRule.quoteAmount, 2)}`
+              : lastUpdatedRule.qty && lastUpdatedRule.qty > 0
+                ? ` · ${formatQty(lastUpdatedRule.qty)} ${pair.split('/')[0]}`
+                : '')
+          : ''
         const stopSuffix = lastUpdatedRule.armed && lastUpdatedRule.trailStopPrice > 0
           ? ` → стоп ${formatAdaptivePrice(lastUpdatedRule.trailStopPrice, pairTickSize)}`
           : ''
-        showToast('success', `Трейлинг обновлён: ${pctText}${stopSuffix}`)
+        showToast('success', `Трейлинг обновлён: ${pctText}${sizeSuffix}${stopSuffix}`)
       } else {
         showToast('success', `Обновлён трейлинг (${updatedCount} шт.): ${pctText}`)
       }
@@ -1603,6 +1626,122 @@ const handleUpdateTriggerTrailPct = async ({
     }
   } finally {
     updatingTriggerTrail.value = false
+  }
+}
+
+const handleRebalanceBlock = async ({
+  block,
+  operations,
+  summaryLabel,
+  onSuccess,
+}: {
+  block: LadderBuyBlock
+  operations: RebalanceOperation[]
+  summaryLabel: string
+  onSuccess?: () => void
+}) => {
+  if (isAnyBlockMutationBusy() || operations.length === 0) return
+
+  const pair = activePair.value
+  const token = auth.token
+  busyBlockId.value = block.id
+  busyBlockAction.value = 'auto'
+
+  let applied = 0
+  let touchedOrders = false
+  let touchedTriggers = false
+  let lastErr = ''
+
+  try {
+    const synced = await syncOrdersAndTriggersForPair(pair, 'Пара переключена — перераспределение отменено', [block])
+    if (!synced) return
+
+    // Re-verify every target leg still exists with unchanged qty and no pending trigger on this block before mutating
+    const hasPendingOnBlock = serverTriggers.value.some(
+      r => r.pair === pair && r.blockId === block.id && r.status === 'pending'
+    )
+    if (hasPendingOnBlock) {
+      showToast('error', 'По блоку уже исполняется заявка — дождись завершения')
+      return
+    }
+    const liveOrdersById = new Map(ordersStore.activeOrders.map(o => [o.id, o]))
+    const liveTriggersById = new Map(
+      serverTriggers.value
+        .filter(r => r.pair === pair && r.status === 'active')
+        .map(r => [r.id, r])
+    )
+    for (const op of operations) {
+      const qtyTol = Math.max(1e-8, Math.abs(op.oldQty) * 1e-6)
+      if (op.kind === 'limit') {
+        const liveOrd = liveOrdersById.get(op.id)
+        if (!liveOrd || liveOrd.type !== OrderSide.SELL || liveOrd.conditional || liveOrd.takeProfit || liveOrd.status === 'PartiallyFilled') {
+          showToast('error', 'Один из Limit-ордеров изменился или частично исполнен — обнови данные')
+          return
+        }
+        if (Math.abs(liveOrd.qty - op.oldQty) > qtyTol) {
+          showToast('error', 'Объём Limit-ордера уже изменился — повтори перераспределение')
+          return
+        }
+      } else {
+        const liveTrg = liveTriggersById.get(op.id)
+        if (!liveTrg) {
+          showToast('error', 'Один из триггеров уже сработал или удалён — обнови данные')
+          return
+        }
+        if (Math.abs(liveTrg.qty - op.oldQty) > qtyTol) {
+          showToast('error', 'Объём триггера уже изменился — повтори перераспределение')
+          return
+        }
+      }
+    }
+
+    for (const op of operations) {
+      if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) {
+        lastErr = 'пара или сеанс изменились'
+        break
+      }
+      if (op.kind === 'limit') {
+        const existing = liveOrdersById.get(op.id)
+        const price = existing?.price ?? op.price
+        const ok = await provider.editOrder(pair, op.id, price, op.newQty, OrderSide.SELL)
+        if (!ok) {
+          lastErr = provider.lastError || `Не удалось изменить Limit-ордер на ${exchangeName}`
+          break
+        }
+        touchedOrders = true
+        applied += 1
+        if (pair === activePair.value && existing) {
+          const nextOrderId = provider.lastEditedOrderId || op.id
+          if (nextOrderId !== op.id) ordersStore.removeOrder(op.id)
+          ordersStore.upsertOrder({ ...existing, id: nextOrderId, price, qty: op.newQty })
+        }
+      } else {
+        try {
+          await updateServerTriggerQty(op.id, op.newQty)
+          touchedTriggers = true
+          applied += 1
+        } catch (error) {
+          lastErr = getStatusMessage(error, 'Не удалось изменить объём триггера')
+          break
+        }
+      }
+    }
+
+    if (touchedTriggers) await fetchServerTriggers()
+    if (touchedOrders && pair === activePair.value) scheduleOrdersRefresh()
+
+    if (applied === operations.length) {
+      if (pair === activePair.value) onSuccess?.()
+      showToast('success', summaryLabel ? `Распределение обновлено: ${summaryLabel}` : 'Объёмы категорий обновлены')
+    } else if (applied > 0) {
+      showToast('error', `Обновлено ${applied}/${operations.length}: ${lastErr}`)
+      void refreshData({ blocking: false, force: true })
+    } else {
+      showToast('error', lastErr || 'Не удалось обновить распределение')
+    }
+  } finally {
+    busyBlockId.value = ''
+    busyBlockAction.value = ''
   }
 }
 
@@ -1678,7 +1817,7 @@ const handleCreateTrailingBuy = async ({
   const pair = activePair.value
   const hasQuote = Boolean(quoteAmount && quoteAmount > 0)
   const hasQty = Boolean(qty && qty > 0)
-  if (submittingBuy.value || activationPrice <= 0 || trailPct <= 0 || (!hasQuote && !hasQty)) return
+  if (isAnyBlockMutationBusy() || activationPrice <= 0 || trailPct <= 0 || (!hasQuote && !hasQty)) return
 
   submittingBuy.value = true
   try {
@@ -1717,7 +1856,7 @@ const handleCreateTrailingBuy = async ({
 
 const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number }) => {
   const pair = activePair.value
-  if (submittingBuy.value || price <= 0 || qty <= 0) return
+  if (isAnyBlockMutationBusy() || price <= 0 || qty <= 0) return
 
   submittingBuy.value = true
   try {
@@ -1739,7 +1878,7 @@ const handlePlaceBuyOrder = async ({ price, qty }: { price: number; qty: number 
 
 const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
   const pair = activePair.value
-  if (submittingBuy.value || levels.length === 0) return
+  if (isAnyBlockMutationBusy() || levels.length === 0) return
 
   submittingBuy.value = true
   let placed = 0
@@ -1777,34 +1916,58 @@ const handlePlaceGridBuyOrders = async (levels: GridBuyLevel[]) => {
 const handleEditOrder = async ({
   orderId,
   newPrice,
+  qty,
+  amendQty,
   side,
+  onSuccess,
 }: {
   orderId: string
   newPrice: number
   qty: number
+  amendQty?: boolean
   side: OrderSide
+  onSuccess?: () => void
 }) => {
   if (isAnyBlockMutationBusy()) return
   const pair = activePair.value
-  // Omit qty on price-only drag amend so partially filled orders keep their exchange total qty intact
-  const ok = await provider.editOrder(pair, orderId, newPrice, undefined, side)
-  if (!ok) {
-    showToast('error', provider.lastError || `Не удалось перенести ордер на ${exchangeName}`)
-    return
-  }
-
-  if (pair === activePair.value) {
-    const nextOrderId = provider.lastEditedOrderId || orderId
-    const existing = ordersStore.activeOrders.find(o => o.id === orderId)
-    if (existing) {
-      if (nextOrderId !== orderId) {
-        ordersStore.removeOrder(orderId)
-      }
-      ordersStore.upsertOrder({ ...existing, id: nextOrderId, price: newPrice })
+  editingOrderId.value = orderId
+  try {
+    // Omit qty on price-only drag amend so partially filled orders keep their exchange total qty intact;
+    // pass explicit qty only when the user intentionally edits order volume.
+    const nextQtyArg = amendQty && qty > 0 ? qty : undefined
+    const ok = await provider.editOrder(pair, orderId, newPrice, nextQtyArg, side)
+    if (!ok) {
+      showToast('error', provider.lastError || `Не удалось изменить ордер на ${exchangeName}`)
+      return
     }
+
+    if (pair === activePair.value) {
+      onSuccess?.()
+      const nextOrderId = provider.lastEditedOrderId || orderId
+      const existing = ordersStore.activeOrders.find(o => o.id === orderId)
+      if (existing) {
+        if (nextOrderId !== orderId) {
+          ordersStore.removeOrder(orderId)
+        }
+        ordersStore.upsertOrder({
+          ...existing,
+          id: nextOrderId,
+          price: newPrice,
+          ...(nextQtyArg !== undefined ? { qty: nextQtyArg } : {}),
+        })
+      }
+    }
+    const sideText = side === OrderSide.BUY ? 'Buy' : 'Sell'
+    showToast(
+      'success',
+      nextQtyArg !== undefined
+        ? `Объём ${sideText} ордера изменён: ${formatQty(nextQtyArg)} ${pair.split('/')[0]}`
+        : `${sideText} ордер перенесён на ${formatPrice(newPrice)}`
+    )
+    scheduleOrdersRefresh()
+  } finally {
+    editingOrderId.value = ''
   }
-  showToast('success', `${side === OrderSide.BUY ? 'Buy' : 'Sell'} ордер перенесён на ${formatPrice(newPrice)}`)
-  scheduleOrdersRefresh()
 }
 
 const handleCancelOrder = async (orderId: string) => {
@@ -1990,6 +2153,7 @@ watch(
     closeQuickBuy()
     if (scope) {
       const hadCache = await hydratePairFromCache(activePair.value)
+      if (unmounted || !auth.isAuthenticated || auth.storageId !== scope) return
       void refreshData({ blocking: !hadCache })
       startTriggerPolling()
     } else {
@@ -2045,13 +2209,16 @@ onMounted(async () => {
   market.fetchAvailablePairs()
   void fetchPairVolatility(activePair.value)
   if (auth.isAuthenticated) {
+    const mountScope = auth.storageId
     const hadCache = await hydratePairFromCache(activePair.value)
+    if (unmounted || !auth.isAuthenticated || auth.storageId !== mountScope) return
     void refreshData({ blocking: !hadCache })
     startTriggerPolling()
   }
 })
 
 onUnmounted(() => {
+  unmounted = true
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   document.removeEventListener('freeze', handleAppSuspend)
   document.removeEventListener('resume', handlePageResume)

@@ -124,6 +124,7 @@ test('conditional and takeProfit orders map triggerPrice fallback in REST and WS
     price: '0', triggerPrice: '91.5', takeProfit: '105', qty: '2', leavesQty: '2', orderStatus: 'Untriggered',
   }])
   assert.equal(wsUpdate.price, 91.5)
+  assert.equal(wsUpdate.conditional, true)
   assert.equal(wsUpdate.takeProfit, 105)
 })
 

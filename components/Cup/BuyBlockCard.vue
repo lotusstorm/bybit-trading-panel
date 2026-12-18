@@ -15,15 +15,20 @@
     }"
     :data-block-id="block.id"
     @pointerdown.stop
-    @wheel="expanded && $event.stopPropagation()">
+    @wheel.passive="expanded && $event.stopPropagation()">
     <!-- Collapsed compact rectangular block -->
     <div
       class="buy-block-bar"
       :class="{ 'is-fully-ordered': isFullyOrdered }"
+      role="button"
+      tabindex="0"
+      :aria-expanded="expanded"
       :title="blockTooltip"
       @mouseenter="emit('hover-block', block.id)"
       @mouseleave="emit('hover-block', null)"
-      @click="emit('toggle-expand', block.id)">
+      @click="emit('toggle-expand', block.id)"
+      @keydown.enter.self.prevent="emit('toggle-expand', block.id)"
+      @keydown.space.self.prevent="emit('toggle-expand', block.id)">
       <!-- Visual in-bar fill showing volume already placed in orders / triggers -->
       <div v-if="hasCoverage" class="coverage-bg-track" aria-hidden="true">
         <div
@@ -107,12 +112,12 @@
             Вход: <strong>{{ formatPrice(block.entryPrice) }}</strong>
           </span>
           <span class="drawer-sep">·</span>
-          <span class="drawer-metric">
-            Сумма: <strong>${{ trimFixed(block.cost, 2) }}</strong>
+          <span class="drawer-metric" title="Сумма покупки">
+            <strong>${{ trimFixed(block.cost, 2) }}</strong>
           </span>
           <span class="drawer-sep">·</span>
-          <span class="drawer-metric" :class="isProfit ? 'text-brand-green' : 'text-brand-red'">
-            <strong>{{ formatSignedCurrency(block.pnlUsd) }}$</strong>
+          <span class="drawer-metric drawer-metric-pnl" :class="isProfit ? 'text-brand-green' : 'text-brand-red'">
+            <strong>{{ drawerPnlText }}</strong>
           </span>
         </div>
 
@@ -131,9 +136,9 @@
             class="drawer-unmerge-btn"
             :disabled="busy"
             title="Разъединить обратно на исходные покупки"
+            aria-label="Разъединить обратно на исходные покупки"
             @click.stop="emit('unmerge', block.id)">
             <LucideUngroup class="w-3 h-3" />
-            <span>Разъединить</span>
           </button>
           <button
             type="button"
@@ -153,7 +158,7 @@
         <div class="coverage-drawer-row">
           <span class="coverage-drawer-text">
             {{ isOverAllocated ? 'Перебор:' : 'Распределено:' }}
-            <strong>{{ formatQty(isOverAllocated ? (coverage?.rawTotalCoveredQty ?? 0) : (coverage?.totalCoveredQty ?? 0)) }} {{ baseCoin }}</strong>
+            <strong>{{ formatQty(isOverAllocated ? (coverage?.rawTotalCoveredQty ?? 0) : (coverage?.totalCoveredQty ?? 0)) }}</strong>
             ({{ Math.round(isOverAllocated ? (coverage?.rawCoveredPct ?? 0) : (coverage?.coveredPct ?? 0)) }}%)
           </span>
           <button
@@ -174,9 +179,94 @@
               : 'Сумма триггеров превышает объём блока — при срабатывании одного остальные лишние автоматически отменятся сервером, но лучше снять их вручную.'
           }}
         </p>
-        <div class="coverage-drawer-bar" aria-hidden="true">
+        <div
+          v-if="canRebalance"
+          ref="rebalanceTrackRef"
+          class="coverage-slider"
+          :class="{ 'is-dragging': activeRebalanceHandle !== null, 'is-dirty': isRebalanceDirty }"
+          @pointerdown.stop
+          @click.stop>
+          <div class="coverage-slider-track">
+            <div
+              v-for="seg in rebalanceSegments"
+              :key="`seg-${seg.key}`"
+              class="coverage-slider-seg"
+              :class="`is-${seg.key}`"
+              :style="{ left: `${seg.startPct}%`, width: `${seg.widthPct}%` }"
+              :title="`${seg.label}: ${Math.round(seg.widthPct)}% (${formatQty(seg.qty)} ${baseCoin})`" />
+          </div>
+          <button
+            v-for="handle in rebalanceHandles"
+            :key="`handle-${handle.index}`"
+            type="button"
+            role="slider"
+            class="coverage-slider-handle"
+            :class="{ 'is-active': activeRebalanceHandle === handle.index }"
+            :style="{ left: `${handle.pct}%` }"
+            :disabled="busy || updatingTrail"
+            :aria-label="handle.ariaLabel"
+            :aria-valuemin="Math.round(handle.minPct)"
+            :aria-valuemax="Math.round(handle.maxPct)"
+            :aria-valuenow="Math.round(handle.pct)"
+            :title="handle.title"
+            @pointerdown.stop="startRebalanceDrag(handle.index, $event)"
+            @pointermove.stop="onRebalanceDragMove($event)"
+            @pointerup.stop="endRebalanceDrag($event)"
+            @pointercancel.stop="endRebalanceDrag($event)"
+            @keydown.stop="onRebalanceHandleKeydown(handle.index, $event)">
+            <span class="coverage-slider-grip" aria-hidden="true" />
+          </button>
+        </div>
+        <div v-else class="coverage-drawer-bar" aria-hidden="true">
           <div v-if="limitCoveragePct > 0" class="coverage-strip-limit" :style="{ width: `${limitCoveragePct}%` }" />
-          <div v-if="triggerCoveragePct > 0" class="coverage-strip-trigger" :style="{ width: `${triggerCoveragePct}%` }" />
+          <div v-if="autoCoveragePct > 0" class="coverage-strip-auto" :style="{ width: `${autoCoveragePct}%` }" />
+          <div v-if="trailingCoveragePct > 0" class="coverage-strip-trigger" :style="{ width: `${trailingCoveragePct}%` }" />
+        </div>
+
+        <div v-if="canRebalance" class="rebalance-bar" @pointerdown.stop @click.stop>
+          <div class="rebalance-summary">
+            <span
+              v-if="isRebalanceDirty && rebalancePlan.error"
+              class="rebalance-error-inline"
+              :title="rebalancePlan.error">
+              {{ rebalancePlan.error }}
+            </span>
+            <template v-else>
+              <span
+                v-for="seg in rebalanceSegments"
+                :key="`sum-${seg.key}`"
+                class="rebalance-chip"
+                :class="`is-${seg.key}`">
+                {{ seg.label }} {{ Math.round(seg.widthPct) }}%
+              </span>
+              <span v-if="rebalanceFreePct >= 0.5" class="rebalance-chip is-free">
+                Своб. {{ Math.round(rebalanceFreePct) }}%
+              </span>
+            </template>
+          </div>
+          <div class="rebalance-actions" :class="{ 'is-hidden': !isRebalanceDirty }" :aria-hidden="!isRebalanceDirty">
+            <button
+              type="button"
+              class="rebalance-apply-btn"
+              :tabindex="isRebalanceDirty ? 0 : -1"
+              :disabled="!isRebalanceDirty || busy || updatingTrail || !rebalancePlan.valid || rebalancePlan.operations.length === 0"
+              title="Применить новое распределение объёмов"
+              @click.stop="submitRebalance">
+              <LucideLoader2 v-if="busyAction === 'auto'" class="w-2.5 h-2.5 animate-spin" />
+              <LucideCheck v-else class="w-2.5 h-2.5" />
+              <span>Применить</span>
+            </button>
+            <button
+              type="button"
+              class="rebalance-reset-btn"
+              :tabindex="isRebalanceDirty ? 0 : -1"
+              :disabled="!isRebalanceDirty || busy"
+              title="Отменить изменение распределения"
+              aria-label="Отменить изменение распределения"
+              @click.stop="resetRebalanceDraft">
+              <LucideX class="w-2.5 h-2.5" />
+            </button>
+          </div>
         </div>
 
         <!-- Per-leg breakdown: Limit orders + Auto triggers + Trailing triggers -->
@@ -189,7 +279,21 @@
             :key="`leg-ord-${order.id}`"
             class="active-leg-row">
             <span class="leg-tag is-limit">LIM</span>
-            <span class="leg-detail">{{ formatQty(order.qty) }} @ <strong>{{ formatPrice(order.price) }}</strong></span>
+            <span class="leg-detail">
+              <template v-if="isRebalanceDirty && rebalancePlan.legsById[order.id]?.changed">
+                <span class="leg-qty-old">{{ formatQty(order.qty) }}</span>
+                <span class="leg-qty-arrow">→</span>
+                <strong class="leg-qty-new">{{ formatQty(rebalancePlan.legsById[order.id]!.newQty) }}</strong>
+              </template>
+              <template v-else>{{ formatQty(order.qty) }}</template>
+              @ <strong>{{ formatPrice(order.price) }}</strong>
+            </span>
+            <span
+              v-if="getLegProfitPct(order.price) !== null"
+              class="leg-profit"
+              :class="(getLegProfitPct(order.price) ?? 0) >= 0 ? 'text-brand-green' : 'text-brand-red'">
+              {{ formatSignedPercent(getLegProfitPct(order.price)!, 1) }}
+            </span>
             <button
               type="button"
               class="leg-cancel-btn"
@@ -211,10 +315,21 @@
                 {{ rule.mode === 'trailing' ? (rule.armed ? 'TRL ★' : 'TRL') : 'AUTO' }}
               </span>
               <span class="leg-detail" :title="getServerRuleTooltip(rule)">
-                {{ formatQty(rule.qty) }} @ <strong>{{ formatPrice(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) }}</strong>
+                <template v-if="isRebalanceDirty && rule.id && rebalancePlan.legsById[rule.id]?.changed">
+                  <span class="leg-qty-old">{{ formatQty(rule.qty) }}</span>
+                  <span class="leg-qty-arrow">→</span>
+                  <strong class="leg-qty-new">{{ formatQty(rebalancePlan.legsById[rule.id]!.newQty) }}</strong>
+                </template>
+                <template v-else>{{ formatQty(rule.qty) }}</template>
+                @ <strong>{{ formatPrice(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) }}</strong>
                 <template v-if="rule.mode === 'trailing' && rule.armed"> (хай {{ formatPrice(rule.highWater ?? 0) }})</template>
-                <template v-else-if="rule.mode !== 'trailing'"> (+{{ trimFixed(rule.profitPct, 1) }}%)</template>
-                <template v-else-if="!rule.id"> (−{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%)</template>
+                <template v-else-if="rule.mode === 'trailing' && !rule.id"> (−{{ trimFixed(rule.trailPct ?? 1.5, 2) }}%)</template>
+              </span>
+              <span
+                v-if="getLegProfitPct(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) !== null"
+                class="leg-profit"
+                :class="(getLegProfitPct(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) ?? 0) >= 0 ? 'text-brand-green' : 'text-brand-red'">
+                {{ formatSignedPercent(getLegProfitPct(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice)!, 1) }}
               </span>
               <button
                 v-if="rule.mode === 'trailing' && rule.id"
@@ -598,17 +713,21 @@ import {
   floorQtyToStep,
   formatAdaptivePrice,
   formatAdaptiveQty,
-  formatSignedCurrency,
   formatSignedPercent,
   getStepDecimals,
   trimFixed,
 } from '~/utils/numberFormat'
 import {
+  computeCategoryRebalancePlan,
+  computeRebalanceLegMinQty,
   planEmergencySellCancellations,
   type AutoSellMode,
   type BlockOrderCoverage,
   type LadderAutoSellRule,
   type LadderBuyBlock,
+  type RebalanceCategoryInput,
+  type RebalanceLegInput,
+  type RebalanceOperation,
 } from '~/utils/priceLadderModel'
 
 const props = defineProps<{
@@ -649,6 +768,12 @@ const emit = defineEmits<{
     atrPreset?: AtrTrailPreset
     qty: number
     targetPrice: number
+  }]
+  'rebalance-block': [payload: {
+    block: LadderBuyBlock
+    operations: RebalanceOperation[]
+    summaryLabel: string
+    onSuccess?: () => void
   }]
   'update-auto-rule-trail': [payload: {
     ruleIds: string[]
@@ -728,10 +853,19 @@ const hasArmedTrailing = computed(() => armedTrailingRules.value.length > 0)
 
 const busy = computed(() => Boolean(props.busyAction))
 const isProfit = computed(() => props.block.pnlUsd >= 0)
+const drawerPnlText = computed(() => {
+  const val = Number.isFinite(props.block.pnlUsd) ? props.block.pnlUsd : 0
+  const normalized = Math.abs(val) < 0.005 ? 0 : val
+  return `${normalized >= 0 ? '+' : '-'}${Math.abs(normalized).toFixed(2)}$`
+})
 const qtyDecimals = computed(() => getStepDecimals(props.instrumentRules?.qtyStep, 4))
 
 const formatPrice = (value: number) => formatAdaptivePrice(value, props.instrumentRules?.tickSize)
 const formatQty = (value: number) => formatAdaptiveQty(value, props.instrumentRules?.qtyStep)
+const getLegProfitPct = (targetPrice: number): number | null => {
+  if (!(props.block.entryPrice > 0) || !(targetPrice > 0)) return null
+  return ((targetPrice - props.block.entryPrice) / props.block.entryPrice) * 100
+}
 
 const floorToStep = (value: number) => floorQtyToStep(value, props.instrumentRules?.qtyStep)
 
@@ -802,8 +936,340 @@ const applyMarketSellPercent = (pct: number) => {
 const hasCoverage = computed(() => (props.coverage?.totalCoveredQty ?? 0) > 1e-9)
 const limitCoveragePct = computed(() => props.coverage?.limitPct ?? 0)
 const triggerCoveragePct = computed(() => props.coverage?.triggerPct ?? 0)
+const autoCoveragePct = computed(() => {
+  if (!(props.block.qty > 0)) return 0
+  const qty = autoOnlyRules.value.reduce((sum, r) => sum + Math.max(0, r.qty), 0)
+  return Math.min(100, (qty / props.block.qty) * 100)
+})
+const trailingCoveragePct = computed(() => {
+  if (!(props.block.qty > 0)) return 0
+  const qty = trailingOnlyRules.value.reduce((sum, r) => sum + Math.max(0, r.qty), 0)
+  return Math.min(100, (qty / props.block.qty) * 100)
+})
 const isFullyOrdered = computed(() => (props.coverage?.coveredPct ?? 0) >= 99.5)
 const isOverAllocated = computed(() => Boolean(props.coverage?.isOverAllocated))
+
+const CATEGORY_LABELS: Record<AutoSellMode, string> = {
+  limit: 'LIM',
+  auto: 'AUTO',
+  trailing: 'TRL',
+}
+
+interface RebalanceCategoryMeta {
+  key: AutoSellMode
+  label: string
+  currentQty: number
+  currentPct: number
+  minQty: number
+  minPct: number
+  legs: RebalanceLegInput[]
+}
+
+const rebalanceTrackRef = ref<HTMLElement | null>(null)
+const rebalanceDraftBoundaries = ref<number[] | null>(null)
+const activeRebalanceHandle = ref<number | null>(null)
+let rebalanceTrackRect: { left: number; width: number } | null = null
+
+const rebalanceCategories = computed<RebalanceCategoryMeta[]>(() => {
+  const blockQty = props.block.qty
+  if (!(blockQty > 1e-8)) return []
+  const list: RebalanceCategoryMeta[] = []
+  const buildEntry = (key: AutoSellMode, legs: RebalanceLegInput[]) => {
+    if (legs.length === 0) return
+    const currentQty = legs.reduce((sum, leg) => sum + Math.max(0, leg.qty), 0)
+    const minQty = legs.reduce((sum, leg) => sum + computeRebalanceLegMinQty(leg, props.instrumentRules, props.currentPrice), 0)
+    list.push({
+      key,
+      label: CATEGORY_LABELS[key],
+      currentQty,
+      currentPct: Math.min(100, Math.max(0, (currentQty / blockQty) * 100)),
+      minQty,
+      minPct: Math.min(100, Math.max(0, (minQty / blockQty) * 100)),
+      legs,
+    })
+  }
+
+  buildEntry(
+    'limit',
+    linkedOrders.value.map(o => ({
+      id: o.id,
+      kind: 'limit' as const,
+      qty: o.qty,
+      price: o.price,
+      floorPrice: o.price,
+    }))
+  )
+  buildEntry(
+    'auto',
+    autoOnlyRules.value
+      .filter((r): r is LadderAutoSellRule & { id: string } => Boolean(r.id))
+      .map(r => ({
+        id: r.id,
+        kind: 'trigger' as const,
+        qty: r.qty,
+        price: r.targetPrice,
+        floorPrice: r.targetPrice,
+      }))
+  )
+  buildEntry(
+    'trailing',
+    trailingOnlyRules.value
+      .filter((r): r is LadderAutoSellRule & { id: string } => Boolean(r.id))
+      .map(r => {
+        const activeStop = r.armed && r.trailStopPrice && r.trailStopPrice > 0 ? r.trailStopPrice : 0
+        const floorPrice = activeStop > 0
+          ? activeStop
+          : r.targetPrice * (1 - Math.max(0.2, Math.min(30, r.trailPct ?? 1.5)) / 100)
+        return {
+          id: r.id,
+          kind: 'trigger' as const,
+          qty: r.qty,
+          price: activeStop > 0 ? activeStop : r.targetPrice,
+          floorPrice,
+        }
+      })
+  )
+  return list
+})
+
+const canRebalance = computed(() => {
+  if (isOverAllocated.value || !(props.block.qty > 1e-8)) return false
+  if (rebalanceCategories.value.length === 0) return false
+  // Refuse auto-rebalance if any limit order is partially filled, conditional/TP, or shared across blocks
+  const allocs = props.coverage?.linkedOrderAllocations
+  for (const ord of linkedOrders.value) {
+    if (ord.conditional || ord.takeProfit || ord.status === 'PartiallyFilled') return false
+    const alloc = allocs?.[ord.id]
+    if (alloc !== undefined && alloc < ord.qty - 1e-8) return false
+  }
+  // Refuse if any active rule lacks a server ID (not yet synced)
+  if (activeServerRules.value.some(r => !r.id)) return false
+  // Refuse if combined category minimums exceed block volume or leave zero room to move any handle
+  const totalMinQty = rebalanceCategories.value.reduce((sum, c) => sum + c.minQty, 0)
+  if (totalMinQty > props.block.qty + 1e-8) return false
+  const totalMinPct = (totalMinQty / props.block.qty) * 100
+  if (totalMinPct >= 99.5) return false
+  return true
+})
+
+const baseRebalanceBoundaries = computed<number[]>(() => {
+  let acc = 0
+  return rebalanceCategories.value.map((cat) => {
+    acc = Math.min(100, acc + cat.currentPct)
+    return acc
+  })
+})
+
+const activeRebalanceBoundaries = computed<number[]>(() => {
+  if (rebalanceDraftBoundaries.value && rebalanceDraftBoundaries.value.length === rebalanceCategories.value.length) {
+    return rebalanceDraftBoundaries.value
+  }
+  return baseRebalanceBoundaries.value
+})
+
+const rebalanceSegments = computed(() => {
+  const cats = rebalanceCategories.value
+  const bounds = activeRebalanceBoundaries.value
+  const blockQty = props.block.qty
+  const isDraft = rebalanceDraftBoundaries.value !== null
+  const isFullAlloc = bounds.length > 0 && bounds[bounds.length - 1]! >= 99.95
+  const effectiveBlockQty = floorToStep(blockQty) || blockQty
+
+  const rawTargets = cats.map((cat, i) => {
+    const startPct = i === 0 ? 0 : bounds[i - 1]!
+    const endPct = bounds[i]!
+    const widthPct = Math.max(0, endPct - startPct)
+    if (!isDraft || Math.abs(widthPct - cat.currentPct) < 0.05) {
+      return { cat, startPct, widthPct, qty: cat.currentQty, unchanged: true }
+    }
+    let qty = floorToStep((effectiveBlockQty * widthPct) / 100)
+    // Prevent IEEE-754 floor-below-min when handle is snapped right onto the legal minimum boundary
+    if (cat.minQty > 0 && qty < cat.minQty && widthPct >= cat.minPct - 1e-5) {
+      qty = Math.min(effectiveBlockQty, cat.minQty)
+    }
+    return { cat, startPct, widthPct, qty, unchanged: false }
+  })
+
+  // Reconcile any 1-step rounding dust (or min-snap overshoot) so sum(qty) never exceeds effectiveBlockQty
+  if (isDraft && rawTargets.length > 0) {
+    const sumQty = rawTargets.reduce((sum, item) => sum + item.qty, 0)
+    const precision = Math.max(8, qtyDecimals.value)
+    if (isFullAlloc && effectiveBlockQty > sumQty) {
+      const dust = floorToStep(effectiveBlockQty - sumQty)
+      if (dust > 0) {
+        const targetIdx = rawTargets.findLastIndex(item => !item.unchanged)
+        const idx = targetIdx >= 0 ? targetIdx : rawTargets.length - 1
+        rawTargets[idx]!.qty = Number((rawTargets[idx]!.qty + dust).toFixed(precision))
+      }
+    } else if (sumQty > effectiveBlockQty + 1e-12) {
+      let excess = Number((sumQty - effectiveBlockQty).toFixed(precision))
+      for (let i = rawTargets.length - 1; i >= 0 && excess > 1e-12; i--) {
+        const item = rawTargets[i]!
+        if (item.unchanged) continue
+        const spare = Math.max(0, Number((item.qty - item.cat.minQty).toFixed(precision)))
+        const take = Math.min(spare, excess)
+        if (take > 0) {
+          item.qty = floorToStep(Math.max(item.cat.minQty, item.qty - take))
+          excess = Number((excess - take).toFixed(precision))
+        }
+      }
+    }
+  }
+
+  return rawTargets.map(item => ({
+    key: item.cat.key,
+    label: item.cat.label,
+    startPct: item.startPct,
+    widthPct: item.widthPct,
+    qty: item.qty,
+  }))
+})
+
+const rebalanceFreePct = computed(() => {
+  const bounds = activeRebalanceBoundaries.value
+  if (bounds.length === 0) return 100
+  return Math.max(0, 100 - bounds[bounds.length - 1]!)
+})
+
+const rebalancePlan = computed(() => {
+  const cats = rebalanceCategories.value
+  const segs = rebalanceSegments.value
+  const inputs: RebalanceCategoryInput[] = cats.map((cat, i) => ({
+    key: cat.key,
+    targetQty: segs[i]?.qty ?? cat.currentQty,
+    legs: cat.legs,
+  }))
+  return computeCategoryRebalancePlan({
+    blockQty: props.block.qty,
+    categories: inputs,
+    rules: props.instrumentRules,
+    livePrice: props.currentPrice,
+  })
+})
+
+const isRebalanceDirty = computed(() => {
+  if (!rebalanceDraftBoundaries.value) return false
+  const base = baseRebalanceBoundaries.value
+  if (rebalanceDraftBoundaries.value.length !== base.length) return false
+  return rebalanceDraftBoundaries.value.some((val, i) => Math.abs(val - base[i]!) >= 0.2)
+})
+
+const getRebalanceHandleBounds = (index: number, bounds: number[]) => {
+  const cats = rebalanceCategories.value
+  const leftStart = index === 0 ? 0 : bounds[index - 1]!
+  const leftMin = cats[index]?.minPct ?? 0
+  const minPct = Math.min(100, leftStart + leftMin)
+
+  if (index === cats.length - 1) {
+    return { minPct, maxPct: 100 }
+  }
+  const rightEnd = bounds[index + 1]!
+  const rightMin = cats[index + 1]?.minPct ?? 0
+  const maxPct = Math.max(minPct, rightEnd - rightMin)
+  return { minPct, maxPct }
+}
+
+const rebalanceHandles = computed(() => {
+  const cats = rebalanceCategories.value
+  const bounds = activeRebalanceBoundaries.value
+  return bounds.map((pct, index) => {
+    const { minPct, maxPct } = getRebalanceHandleBounds(index, bounds)
+    const leftLabel = cats[index]?.label ?? ''
+    const rightLabel = index === cats.length - 1 ? 'Свободно' : (cats[index + 1]?.label ?? '')
+    return {
+      index,
+      pct,
+      minPct,
+      maxPct,
+      ariaLabel: `Граница ${leftLabel} / ${rightLabel}`,
+      title: `Потяни, чтобы перераспределить объём между ${leftLabel} и ${rightLabel}`,
+    }
+  })
+})
+
+const setRebalanceHandlePct = (index: number, nextRawPct: number) => {
+  const base = activeRebalanceBoundaries.value
+  if (index < 0 || index >= base.length) return
+  const next = [...base]
+  const { minPct, maxPct } = getRebalanceHandleBounds(index, next)
+  let clamped = Math.min(maxPct, Math.max(minPct, nextRawPct))
+  if (clamped >= maxPct - 0.6) clamped = maxPct
+  else if (clamped <= minPct + 0.6) clamped = minPct
+  else clamped = Math.round(clamped)
+  next[index] = clamped
+  rebalanceDraftBoundaries.value = next
+}
+
+const resetRebalanceDraft = () => {
+  rebalanceDraftBoundaries.value = null
+  activeRebalanceHandle.value = null
+  rebalanceTrackRect = null
+}
+
+const startRebalanceDrag = (index: number, event: PointerEvent) => {
+  if (event.button !== 0 || busy.value || props.updatingTrail || !canRebalance.value) return
+  const track = rebalanceTrackRef.value
+  if (!track) return
+  const rect = track.getBoundingClientRect()
+  if (rect.width <= 0) return
+  rebalanceTrackRect = { left: rect.left, width: rect.width }
+  activeRebalanceHandle.value = index
+  if (!rebalanceDraftBoundaries.value) {
+    rebalanceDraftBoundaries.value = [...baseRebalanceBoundaries.value]
+  }
+  try {
+    ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
+  } catch {
+    // Ignore synthetic pointers
+  }
+}
+
+const onRebalanceDragMove = (event: PointerEvent) => {
+  if (activeRebalanceHandle.value === null || !rebalanceTrackRect || rebalanceTrackRect.width <= 0) return
+  const ratio = (event.clientX - rebalanceTrackRect.left) / rebalanceTrackRect.width
+  setRebalanceHandlePct(activeRebalanceHandle.value, ratio * 100)
+}
+
+const endRebalanceDrag = (event: PointerEvent) => {
+  if (activeRebalanceHandle.value === null) return
+  activeRebalanceHandle.value = null
+  rebalanceTrackRect = null
+  try {
+    ;(event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId)
+  } catch {
+    // Ignore if already released
+  }
+  if (!isRebalanceDirty.value) {
+    rebalanceDraftBoundaries.value = null
+  }
+}
+
+const onRebalanceHandleKeydown = (index: number, event: KeyboardEvent) => {
+  if (busy.value || props.updatingTrail) return
+  const step = event.shiftKey ? 5 : 1
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+    event.preventDefault()
+    setRebalanceHandlePct(index, (activeRebalanceBoundaries.value[index] ?? 0) - step)
+  } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    setRebalanceHandlePct(index, (activeRebalanceBoundaries.value[index] ?? 0) + step)
+  } else if (event.key === 'Escape' && isRebalanceDirty.value) {
+    event.preventDefault()
+    resetRebalanceDraft()
+  }
+}
+
+const submitRebalance = () => {
+  if (busy.value || props.updatingTrail || !rebalancePlan.value.valid || rebalancePlan.value.operations.length === 0) return
+  const parts = rebalanceSegments.value.map(s => `${s.label} ${Math.round(s.widthPct)}%`)
+  if (rebalanceFreePct.value >= 0.5) parts.push(`Своб. ${Math.round(rebalanceFreePct.value)}%`)
+  emit('rebalance-block', {
+    block: props.block,
+    operations: rebalancePlan.value.operations,
+    summaryLabel: parts.join(' · '),
+    onSuccess: resetRebalanceDraft,
+  })
+}
 
 const coverageTooltip = computed(() => {
   const cov = props.coverage
@@ -1138,6 +1604,7 @@ watch(
   (isOpen) => {
     if (!isOpen) {
       editingTrailRuleId.value = null
+      resetRebalanceDraft()
       return
     }
     applyAutoSellPercent(100)
@@ -1154,6 +1621,18 @@ watch(
 watch(activeServerRules, (rules) => {
   if (editingTrailRuleId.value && !rules.some(r => r.id === editingTrailRuleId.value && r.mode === 'trailing')) {
     editingTrailRuleId.value = null
+  }
+})
+
+const rebalanceLegSignature = computed(() => {
+  const ordSig = linkedOrders.value.map(o => `${o.id}:${o.qty}`).join(',')
+  const trgSig = activeServerRules.value.map(r => `${r.id}:${r.qty}:${r.mode}`).join(',')
+  return `${props.block.id}|${props.block.qty}|${ordSig}|${trgSig}`
+})
+
+watch(rebalanceLegSignature, () => {
+  if (activeRebalanceHandle.value === null) {
+    resetRebalanceDraft()
   }
 })
 
@@ -1309,12 +1788,17 @@ const handleAutoSellApply = () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 6px;
   font-size: 9px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .coverage-drawer-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--color-text-dim);
 }
 
@@ -1323,6 +1807,7 @@ const handleAutoSellApply = () => {
 }
 
 .coverage-free-btn {
+  flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 4px;
   border: 1px solid rgba(32, 178, 108, 0.45);
@@ -1338,6 +1823,7 @@ const handleAutoSellApply = () => {
 }
 
 .coverage-done-label {
+  flex-shrink: 0;
   font-size: 9px;
   font-weight: 700;
   color: #fbbf24;
@@ -1350,6 +1836,234 @@ const handleAutoSellApply = () => {
   border-radius: 9999px;
   overflow: hidden;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.coverage-strip-auto {
+  height: 100%;
+  background: #3b82f6;
+}
+
+.coverage-slider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 18px;
+  margin: 0 5px;
+  width: calc(100% - 10px);
+  touch-action: none;
+  user-select: none;
+}
+
+.coverage-slider-track {
+  position: relative;
+  height: 8px;
+  width: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.coverage-slider-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  transition: left 60ms linear, width 60ms linear;
+}
+
+.coverage-slider.is-dragging .coverage-slider-seg {
+  transition: none;
+}
+
+.coverage-slider-seg.is-limit {
+  background: linear-gradient(90deg, #d97706, #f59e0b);
+}
+
+.coverage-slider-seg.is-auto {
+  background: linear-gradient(90deg, #2563eb, #3b82f6);
+}
+
+.coverage-slider-seg.is-trailing {
+  background: linear-gradient(90deg, #9333ea, #a855f7);
+}
+
+.coverage-slider-handle {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 16px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(15, 18, 24, 0.9);
+  background: #e2e8f0;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  cursor: ew-resize;
+  touch-action: none;
+  transition: transform 100ms ease, background-color 100ms ease, box-shadow 100ms ease;
+}
+
+.coverage-slider-handle:hover,
+.coverage-slider-handle.is-active {
+  background: #ffffff;
+  transform: translate(-50%, -50%) scale(1.08);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.24), 0 2px 6px rgba(0, 0, 0, 0.7);
+}
+
+.coverage-slider-handle:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.coverage-slider-handle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.coverage-slider-grip {
+  width: 2px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #334155;
+}
+
+.rebalance-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
+  height: 20px;
+}
+
+.rebalance-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.rebalance-chip {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 8.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.rebalance-chip.is-limit {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.rebalance-chip.is-auto {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.rebalance-chip.is-trailing {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+}
+
+.rebalance-chip.is-free {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text-dim);
+}
+
+.rebalance-error-inline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 8.5px;
+  font-weight: 600;
+  color: #fda4af;
+}
+
+.rebalance-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  transition: opacity 100ms ease;
+}
+
+.rebalance-actions.is-hidden {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rebalance-apply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(32, 178, 108, 0.65);
+  background: rgba(32, 178, 108, 0.24);
+  color: #6ee7b7;
+  font-size: 8.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.rebalance-apply-btn:hover:not(:disabled) {
+  background: rgba(32, 178, 108, 0.38);
+  color: #ffffff;
+}
+
+.rebalance-apply-btn:focus-visible,
+.rebalance-reset-btn:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 1px;
+}
+
+.rebalance-apply-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rebalance-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-text-dim);
+  cursor: pointer;
+}
+
+.rebalance-reset-btn:hover:not(:disabled) {
+  border-color: rgba(246, 70, 93, 0.6);
+  background: rgba(246, 70, 93, 0.2);
+  color: #fda4af;
+}
+
+.leg-qty-old {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.leg-qty-arrow {
+  margin: 0 2px;
+  opacity: 0.65;
+}
+
+.leg-qty-new {
+  color: #6ee7b7;
 }
 
 .buy-block-root.is-profit .buy-block-bar {
@@ -1581,11 +2295,26 @@ const handleAutoSellApply = () => {
 .drawer-metrics {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
   gap: 4px;
   font-size: 10px;
   color: var(--color-text-dim);
   font-variant-numeric: tabular-nums;
+}
+
+.drawer-metric {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drawer-metric-pnl {
+  flex-shrink: 0;
+  overflow: visible;
 }
 
 .drawer-metrics strong {
@@ -1601,27 +2330,33 @@ const handleAutoSellApply = () => {
 }
 
 .drawer-sep {
+  flex-shrink: 0;
   opacity: 0.4;
 }
 
 .drawer-header-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 4px;
 }
 
 .drawer-unmerge-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   border-radius: 4px;
   border: 1px solid rgba(59, 130, 246, 0.35);
   background: rgba(59, 130, 246, 0.14);
   color: #93c5fd;
-  font-size: 9px;
-  font-weight: 700;
   cursor: pointer;
+}
+
+.drawer-unmerge-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
 }
 
 .drawer-unmerge-btn:hover:not(:disabled) {
@@ -1963,6 +2698,15 @@ const handleAutoSellApply = () => {
   background: var(--color-bg-base);
 }
 
+.profit-input-wrap:focus-within {
+  border-color: var(--color-brand-green);
+}
+
+.buy-block-bar:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
 .profit-prefix,
 .profit-suffix {
   font-size: 10px;
@@ -2069,20 +2813,6 @@ const handleAutoSellApply = () => {
 .auto-apply-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-}
-
-.auto-cancel-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  flex-shrink: 0;
-  border-radius: 6px;
-  border: 1px solid rgba(246, 70, 93, 0.35);
-  background: rgba(246, 70, 93, 0.12);
-  color: var(--color-brand-red);
-  cursor: pointer;
 }
 
 .auto-note {
@@ -2210,6 +2940,13 @@ const handleAutoSellApply = () => {
 
 .leg-detail strong {
   color: var(--color-text-primary);
+}
+
+.leg-profit {
+  flex-shrink: 0;
+  font-size: 9px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .leg-cancel-btn {

@@ -4,28 +4,39 @@ import { createHash, randomUUID } from 'node:crypto'
 
 const MAX_SCOPES = 20
 const MAX_ENTRIES_PER_SCOPE = 500
-const cacheByScope = new Map<string, Map<string, string[] | null>>()
+const cacheByScope = new Map<string, Map<string, string[]>>()
+const missingLegacyByScope = new Map<string, Set<string>>()
 
 const scopeDir = (scope: string) => path.join(process.cwd(), '.data', 'sell-sources', scope)
 const storePath = (scope: string) => path.join(scopeDir(scope), 'index.json')
 const legacyPath = (scope: string, orderLinkId: string) =>
   path.join(scopeDir(scope), createHash('sha256').update(orderLinkId).digest('hex') + '.json')
 
-const setScopeCache = (scope: string, map: Map<string, string[] | null>) => {
+const setScopeCache = (scope: string, map: Map<string, string[]>) => {
   if (cacheByScope.has(scope)) cacheByScope.delete(scope)
   cacheByScope.set(scope, map)
   while (cacheByScope.size > MAX_SCOPES) {
     const oldest = cacheByScope.keys().next().value
     if (oldest === undefined) break
     cacheByScope.delete(oldest)
+    missingLegacyByScope.delete(oldest)
   }
 }
 
-const loadScopeMap = (scope: string): Map<string, string[] | null> => {
+const getMissingSet = (scope: string): Set<string> => {
+  let set = missingLegacyByScope.get(scope)
+  if (!set) {
+    set = new Set<string>()
+    missingLegacyByScope.set(scope, set)
+  }
+  return set
+}
+
+const loadScopeMap = (scope: string): Map<string, string[]> => {
   const cached = cacheByScope.get(scope)
   if (cached) return cached
 
-  const map = new Map<string, string[] | null>()
+  const map = new Map<string, string[]>()
   const file = storePath(scope)
   try {
     if (fs.existsSync(file)) {
@@ -45,13 +56,12 @@ const loadScopeMap = (scope: string): Map<string, string[] | null> => {
   return map
 }
 
-const persistScopeMap = (scope: string, map: Map<string, string[] | null>) => {
+const persistScopeMap = (scope: string, map: Map<string, string[]>) => {
   const file = storePath(scope)
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + '.' + randomUUID() + '.tmp'
-  const serializable = Object.fromEntries([...map].filter((entry): entry is [string, string[]] => entry[1] !== null))
   try {
-    fs.writeFileSync(tmp, JSON.stringify(serializable), { encoding: 'utf8', mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(map)), { encoding: 'utf8', mode: 0o600 })
     fs.renameSync(tmp, file)
   } finally {
     fs.rmSync(tmp, { force: true })
@@ -72,14 +82,16 @@ export const rememberSellSources = (scope: string, orderLinkId: string, sources:
   }
   persistScopeMap(scope, next)
   setScopeCache(scope, next)
+  missingLegacyByScope.get(scope)?.delete(orderLinkId)
 }
 
 export const attachSellSources = <T extends { orderLinkId?: string }>(scope: string, trades: T[]): T[] => {
   const map = loadScopeMap(scope)
+  const missing = getMissingSet(scope)
   return trades.map((trade) => {
     const key = trade.orderLinkId
     if (!key?.startsWith('mrg_')) return trade
-    if (!map.has(key)) {
+    if (!map.has(key) && !missing.has(key)) {
       // One-time read-through fallback for legacy per-order files created prior to index.json
       let loaded: string[] | null = null
       const oldFile = legacyPath(scope, key)
@@ -93,11 +105,20 @@ export const attachSellSources = <T extends { orderLinkId?: string }>(scope: str
           console.warn(`[sell-sources] Ignoring corrupted legacy file for ${scope}:`, error)
         }
       }
-      map.set(key, loaded)
-      while (map.size > MAX_ENTRIES_PER_SCOPE) {
-        const oldest = map.keys().next().value
-        if (oldest === undefined) break
-        map.delete(oldest)
+      if (loaded) {
+        map.set(key, loaded)
+        while (map.size > MAX_ENTRIES_PER_SCOPE) {
+          const oldest = map.keys().next().value
+          if (oldest === undefined) break
+          map.delete(oldest)
+        }
+      } else {
+        missing.add(key)
+        while (missing.size > MAX_ENTRIES_PER_SCOPE) {
+          const oldest = missing.values().next().value
+          if (oldest === undefined) break
+          missing.delete(oldest)
+        }
       }
     }
     const sources = map.get(key)

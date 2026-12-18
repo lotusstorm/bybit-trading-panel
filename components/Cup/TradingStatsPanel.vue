@@ -488,8 +488,13 @@ const dealFilter = ref<'all' | 'win' | 'loss'>('all')
 const showAllDeals = ref(false)
 const gradientId = `pnl-curve-grad-${Math.random().toString(36).slice(2, 7)}`
 
+// Intermediate ref-preserving selectors so live-price ticks don't re-run SVG geometry or deal filtering
+const allClosedDeals = computed(() => props.stats.allClosedDeals ?? props.stats.recentClosedDeals)
+const equityCurve = computed(() => props.stats.equityCurve)
+const dailyPnlBars = computed(() => props.stats.dailyPnlBars)
+
 const filteredClosedDeals = computed(() => {
-  const all = props.stats.allClosedDeals ?? props.stats.recentClosedDeals
+  const all = allClosedDeals.value
   if (dealFilter.value === 'win') return all.filter(d => d.pnlUsd > 0)
   if (dealFilter.value === 'loss') return all.filter(d => d.pnlUsd < 0)
   return all
@@ -559,7 +564,7 @@ const avgClosedDealPnl = computed(() => {
 const curveColor = computed(() => (props.stats.realizedPnl >= 0 ? '#20b26c' : '#f6465d'))
 
 const curveGeometry = computed(() => {
-  const pts = props.stats.equityCurve
+  const pts = equityCurve.value
   const width = 340
   const height = 84
   const padY = 8
@@ -592,7 +597,7 @@ const curveGeometry = computed(() => {
 })
 
 const dailyGeometry = computed(() => {
-  const list = props.stats.dailyPnlBars
+  const list = dailyPnlBars.value
   const width = 340
   const height = 72
   const padY = 6

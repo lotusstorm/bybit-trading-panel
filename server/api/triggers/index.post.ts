@@ -68,10 +68,10 @@ export default defineEventHandler(async (event) => {
   }
 
   const original = rawId ? getServerTriggerById(rawId, exchange.storageId) : null
-  const verifyEdit = () => {
+  const verifyEdit = (expectedBlockId: string) => {
     assertEditableTrigger(rawId, exchange.storageId)
     if (original && (original !== getServerTriggerById(rawId, exchange.storageId)
-      || original.pair !== pair || original.mode !== mode || original.blockId !== rawBlockId)) {
+      || original.pair !== pair || original.mode !== mode || original.blockId !== expectedBlockId)) {
       throw createError({ statusCode: 409, statusMessage: 'Параметры правила изменились' })
     }
   }
@@ -133,7 +133,7 @@ export default defineEventHandler(async (event) => {
     } else {
       normalizedQuoteAmount = Number(normalizeSpotMarketBuyQuote({ symbol, quoteAmount: normalizedQuoteAmount! }, rules).qty)
     }
-    verifyEdit()
+    verifyEdit(blockId)
 
     let autoCover: AutoCoverConfig | null | undefined
     if (body.autoCover === null || body.autoCover === false) {
@@ -228,7 +228,7 @@ export default defineEventHandler(async (event) => {
   }
   const stop = mode === 'trailing' ? targetPrice * (1 - trailPct / 100) : targetPrice
   normalizedQty = validateTriggerQty(symbol, 'Sell', normalizedQty, rules, livePrice, targetPrice, stop)
-  verifyEdit()
+  verifyEdit(rawBlockId)
 
   const existingRule = original
   const active = listServerTriggers(pair, exchange.storageId)

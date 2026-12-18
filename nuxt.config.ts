@@ -31,6 +31,9 @@ export default defineNuxtConfig({
 
   app: {
     head: {
+      htmlAttrs: {
+        lang: 'ru'
+      },
       title: 'Bybit Trading Panel',
       meta: [
         { name: 'color-scheme', content: 'dark' }

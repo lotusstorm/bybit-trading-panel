@@ -86,6 +86,7 @@ export interface BalanceUpdate {
 }
 
 export interface OrderStreamUpdate {
+  conditional?: boolean
   takeProfit?: number
   orderId: string
   orderLinkId?: string

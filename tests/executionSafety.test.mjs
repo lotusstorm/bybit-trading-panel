@@ -657,3 +657,139 @@ test('BybitServerExchange.getOrderState deducts base-coin buy fee into netFilled
   assert.ok(mntState)
   assert.equal(mntState.netFilledQty, 2.0)
 })
+
+test('HTTP 4xx exchange rejection fails fast without 120s pending deadlock while 5xx stays uncertain', async () => {
+  const { exchange, save, read } = fixture()
+  const rule403 = save({ id: 'err-403' })
+  exchange.createMarketOrder = async () => {
+    throw Object.assign(new Error('Bybit HTTP 403 Forbidden'), { statusCode: 403 })
+  }
+  const res403 = await executeMarket(exchange, rule403, 110)
+  assert.equal(res403.status, 'failed')
+  assert.equal(read('err-403').status, 'failed')
+
+  const rule503 = save({ id: 'err-503' })
+  exchange.createMarketOrder = async () => {
+    throw Object.assign(new Error('Bybit HTTP 503 Service Unavailable'), { statusCode: 503 })
+  }
+  exchange.getOrderState = async () => null
+  const res503 = await executeMarket(exchange, rule503, 110)
+  assert.equal(res503.status, 'pending')
+})
+
+test('sellSources negative-cache misses never evict persisted merged-sell attributions from index.json', () => {
+  const scope = 'zztest_' + crypto.randomUUID()
+  scopes.push(scope)
+  const dir = path.join('.data', 'sell-sources', scope)
+  try {
+    rememberSellSources(scope, 'mrg_real_1', ['order-1', 'order-2'])
+    const misses = Array.from({ length: 520 }, (_, i) => ({ orderLinkId: `mrg_miss_${i}` }))
+    attachSellSources(scope, misses)
+    rememberSellSources(scope, 'mrg_real_2', ['order-3', 'order-4'])
+    const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8'))
+    assert.deepEqual(persisted.mrg_real_1, ['order-1', 'order-2'])
+    assert.deepEqual(persisted.mrg_real_2, ['order-3', 'order-4'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PATCH /api/triggers edits trailing_buy quoteAmount/qty safely while rejecting sell or ambiguous size patches', async () => {
+  const { exchange, save, read, scope } = fixture()
+  exchange.fetchSpotTickers = async () => ({ [symbol]: { price: 96 } })
+  const buyRule = save({
+    id: 'buy-size-1',
+    mode: 'trailing_buy',
+    blockId: 'buy_trailing',
+    sourceOrderIds: [],
+    entryPrice: 98,
+    targetPrice: 98,
+    qty: 0,
+    quoteAmount: 30,
+    profitPct: 0,
+    trailPct: 2,
+    autoCover: { limitSharePct: 60, limitPct: 2, trlPct: 4 },
+  })
+  saveServerTrigger({ ...buyRule, armed: true, lowWater: 95, trailStopPrice: 96.9 }, { exchangeId: scope })
+  save({ id: 'sell-trl-1', mode: 'trailing', targetPrice: 110, qty: 0.4, blockQty: 1, trailPct: 2 })
+  save({ id: 'sell-auto-1', mode: 'auto', targetPrice: 108, qty: 0.3, blockQty: 1, trailPct: 0 })
+
+  const prev = [
+    globalThis.defineEventHandler,
+    globalThis.readBody,
+    globalThis.getHeader,
+    globalThis.createError,
+    globalThis.useRuntimeConfig,
+  ]
+  try {
+    let currentBody = {}
+    globalThis.defineEventHandler = fn => fn
+    globalThis.readBody = async () => currentBody
+    globalThis.createError = e => Object.assign(new Error(e.statusMessage || 'error'), e)
+    globalThis.useRuntimeConfig = () => ({ exchangeProvider: scope, jwtSecret: 'unit-test-secret-key-for-patch-123' })
+    registerServerExchange(scope, () => exchange)
+    const { signToken } = await import('../server/utils/jwt.ts')
+    const bearer = `Bearer ${signToken({ user: 'admin', scope })}`
+    globalThis.getHeader = () => bearer
+    const { default: patchHandler } = await import('../server/api/triggers/index.patch.ts')
+
+    // 1. Edit quoteAmount on armed trailing_buy preserves armed/lowWater/autoCover
+    currentBody = { id: 'buy-size-1', trailPct: 2, trailStrategy: 'fixed', quoteAmount: 55.5 }
+    const res1 = await patchHandler({})
+    assert.equal(res1.rule.quoteAmount, 55.5)
+    assert.equal(res1.rule.qty, 0)
+    assert.equal(res1.rule.armed, true)
+    assert.equal(res1.rule.lowWater, 95)
+    assert.deepEqual(res1.rule.autoCover, { limitSharePct: 60, limitPct: 2, trlPct: 4 })
+    assert.equal(read('buy-size-1').quoteAmount, 55.5)
+
+    // 2. Switch trailing_buy from quoteAmount to base coin qty
+    currentBody = { id: 'buy-size-1', trailPct: 2, trailStrategy: 'fixed', qty: 0.5 }
+    const res2 = await patchHandler({})
+    assert.equal(res2.rule.qty, 0.5)
+    assert.equal(res2.rule.quoteAmount, undefined)
+    assert.equal(read('buy-size-1').qty, 0.5)
+
+    // 3. Reject both quoteAmount and qty together
+    currentBody = { id: 'buy-size-1', trailPct: 2, trailStrategy: 'fixed', quoteAmount: 50, qty: 0.5 }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+
+    // 4. Reject quoteAmount on sell trailing trigger, allow qty-only rebalance on sell trailing & auto
+    currentBody = { id: 'sell-trl-1', trailPct: 2, trailStrategy: 'fixed', quoteAmount: 50 }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+
+    currentBody = { id: 'sell-trl-1', qty: 0.65 }
+    const resSellTrl = await patchHandler({})
+    assert.equal(resSellTrl.rule.qty, 0.65)
+    assert.equal(resSellTrl.rule.trailPct, 2)
+
+    currentBody = { id: 'sell-auto-1', qty: 0.35 }
+    const resSellAuto = await patchHandler({})
+    assert.equal(resSellAuto.rule.qty, 0.35)
+
+    // 5. Reject sell trigger qty patch that would exceed blockQty (0.65 + 0.5 > 1.0)
+    currentBody = { id: 'sell-auto-1', qty: 0.5 }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 409)
+
+    // 5b. Armed trailing sell validates qty against livePrice & trailStopPrice (not stale lower targetPrice)
+    const armedSell = save({ id: 'sell-armed-1', mode: 'trailing', blockId: 'b-armed', targetPrice: 20, qty: 0.2, blockQty: 1, trailPct: 2 })
+    saveServerTrigger({ ...armedSell, armed: true, highWater: 100, trailStopPrice: 98 }, { exchangeId: scope })
+    currentBody = { id: 'sell-armed-1', qty: 0.08 } // 0.08 * 96 = $7.68 >= $5, while stale 0.08 * 20 = $1.60 < $5
+    const resArmedSell = await patchHandler({})
+    assert.equal(resArmedSell.rule.qty, 0.08)
+    assert.equal(resArmedSell.rule.armed, true)
+    assert.equal(resArmedSell.rule.highWater, 100)
+
+    // 6. Reject quoteAmount below exchange minimum ($5)
+    currentBody = { id: 'buy-size-1', trailPct: 2, trailStrategy: 'fixed', quoteAmount: 2 }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+  } finally {
+    ;[
+      globalThis.defineEventHandler,
+      globalThis.readBody,
+      globalThis.getHeader,
+      globalThis.createError,
+      globalThis.useRuntimeConfig,
+    ] = prev
+  }
+})

@@ -214,7 +214,9 @@ export class BybitRestClient {
       } catch {
         // Ignore body read failures on HTTP error
       }
-      throw new Error(`Bybit HTTP ${response.status} ${response.statusText}${detail}`)
+      throw Object.assign(new Error(`Bybit HTTP ${response.status} ${response.statusText}${detail}`), {
+        statusCode: response.status,
+      })
     }
 
     const data = await response.json() as BybitApiResponse<T>

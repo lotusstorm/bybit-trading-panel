@@ -1,5 +1,5 @@
 <template>
-  <div class="ladder-merge-bar" @pointerdown.stop @wheel.stop>
+  <div class="ladder-merge-bar" @pointerdown.stop @wheel.passive.stop>
     <div class="merge-top-row">
       <div class="merge-info">
         <strong>{{ selectedCount }} бл.</strong>
@@ -343,6 +343,12 @@ onBeforeUnmount(() => {
   background: rgba(168, 85, 247, 0.14);
 }
 
+.batch-fixed-trail:focus-within,
+.batch-tp-group:focus-within {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
 .batch-fixed-trail .batch-tp-prefix,
 .batch-fixed-trail .batch-tp-suffix {
   color: #d8b4fe;
@@ -441,16 +447,10 @@ onBeforeUnmount(() => {
 }
 
 .batch-tp-prefix,
-.batch-tp-suffix,
-.batch-tp-sep {
+.batch-tp-suffix {
   font-size: 9px;
   font-weight: 700;
   color: #fcd34d;
-}
-
-.batch-tp-sep {
-  margin: 0 2px;
-  opacity: 0.65;
 }
 
 .batch-tp-group.is-auto .batch-tp-prefix,
@@ -459,8 +459,7 @@ onBeforeUnmount(() => {
 }
 
 .batch-tp-group.is-trailing .batch-tp-prefix,
-.batch-tp-group.is-trailing .batch-tp-suffix,
-.batch-tp-group.is-trailing .batch-tp-sep {
+.batch-tp-group.is-trailing .batch-tp-suffix {
   color: #d8b4fe;
 }
 

@@ -64,8 +64,8 @@ export const runWithBlockSellLock = async <T>(
   }
 }
 
-export const waitForOrder = async (exchange: IServerExchange, query: OrderLookup, once = false) => {
-  for (const delay of once ? [0] : [0, 150, 350, 750]) {
+export const waitForOrder = async (exchange: IServerExchange, query: OrderLookup) => {
+  for (const delay of [0, 150, 350, 750]) {
     if (delay) await sleep(delay)
     const state = await exchange.getOrderState(query)
     if (state && state.status !== 'open') return state
@@ -197,7 +197,7 @@ const settle = async (exchange: IServerExchange, rule: ServerAutoTriggerRule, ru
     symbol: rule.symbol, orderId: rule.orderId, orderLinkId: rule.orderLinkId, submittedAt: rule.submittedAt,
   }
   const state = rules
-    ? await waitForOrder(exchange, query, false)
+    ? await waitForOrder(exchange, query)
     : await exchange.getOrderState(query)
   if (!state) {
     if (!rules && !rule.orderId && rule.submittedAt && Date.now() - rule.submittedAt >= PENDING_UNCONFIRMED_TIMEOUT_MS) {
@@ -275,7 +275,6 @@ export const recoverPendingOrders = async (exchange: IServerExchange) => {
 export const executeMarket = async (
   exchange: IServerExchange, rule: ServerAutoTriggerRule, price: number,
   aborted: () => boolean = () => false,
-  beforeSubmit?: () => void,
 ) => {
   const scope = exchange.storageId
   if (blockBusy(scope, rule) || isTriggerExecuting(rule.id)) return
@@ -302,7 +301,6 @@ export const executeMarket = async (
       return reject(scope, rule, getStatusMessage(error, 'Недопустимый объём'))
     }
     if (aborted() || blockBusy(scope, rule)) return
-    beforeSubmit?.()
     const orderLinkId = rule.orderLinkId || (!buy && encodeBlockOrderLinkId(rule.sourceOrderIds))
       || (buy ? (rule.manual ? 'mb_' : 'tb_') : 'ts_') + randomUUID().replaceAll('-', '')
     const pending: ServerAutoTriggerRule = {

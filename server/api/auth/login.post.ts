@@ -90,6 +90,7 @@ export default defineEventHandler(async (event) => {
     assertNotRateLimited(clientKey)
 
     const body = await readBody(event)
+    assertNotRateLimited(clientKey)
     const password = body?.password
     const masterPassword = getMasterPassword()
 

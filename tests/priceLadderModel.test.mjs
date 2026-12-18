@@ -9,6 +9,7 @@ import {
   buildPriceLadderBlocks,
   computeBlockLayoutPositions,
   computeBlockOrderCoverage,
+  computeCategoryRebalancePlan,
   computeMergedPreview,
   computeOrderDisplayMeta,
   computeOrderLinkEstimates,
@@ -968,4 +969,72 @@ test('buildPriceLadderBlocks marks manual, bot, and mixed buyOrigin and preserve
   const updated = applyLivePriceToBlocks(blocks, 105)
   assert.equal(updated.find(b => b.id === 'order-bot1')?.buyOrigin, 'bot')
   assert.equal(updated.find(b => b.id === 'merge-mixed')?.buyOrigin, 'mixed')
+})
+
+test('computeCategoryRebalancePlan distributes proportionally with shrink-first ordering and $5 minimum water-filling', () => {
+  const rules = { qtyStep: '0.001', minOrderQty: 0.001, minOrderAmt: 5, maxOrderQty: 100, maxOrderAmt: 100000 }
+
+  // 1. Shift LIM 60% -> 30% and TRL 40% -> 70% on a 1.0 ETH @ $1000 block -> LIM decrease runs BEFORE TRL increase
+  const shiftToTrl = computeCategoryRebalancePlan({
+    blockQty: 1,
+    livePrice: 1000,
+    rules,
+    categories: [
+      { key: 'limit', targetQty: 0.3, legs: [{ id: 'lim-1', kind: 'limit', qty: 0.6, price: 1050, floorPrice: 1050 }] },
+      { key: 'trailing', targetQty: 0.7, legs: [{ id: 'trl-1', kind: 'trigger', qty: 0.4, price: 1080, floorPrice: 1060 }] },
+    ],
+  })
+  assert.equal(shiftToTrl.valid, true)
+  assert.equal(shiftToTrl.operations.length, 2)
+  assert.equal(shiftToTrl.operations[0].id, 'lim-1')
+  assert.equal(shiftToTrl.operations[0].direction, 'decrease')
+  assert.equal(shiftToTrl.operations[0].newQty, 0.3)
+  assert.equal(shiftToTrl.operations[1].id, 'trl-1')
+  assert.equal(shiftToTrl.operations[1].direction, 'increase')
+  assert.equal(shiftToTrl.operations[1].newQty, 0.7)
+
+  // 2. Multi-leg category water-filling keeps small leg >= $5 when total category qty >= sum of leg minimums
+  const multiLeg = computeCategoryRebalancePlan({
+    blockQty: 0.1,
+    livePrice: 1000,
+    rules,
+    categories: [
+      {
+        key: 'limit',
+        targetQty: 0.012, // $12 total across 2 legs: each needs >= 0.005 ($5)
+        legs: [
+          { id: 'lim-big', kind: 'limit', qty: 0.04, price: 1000, floorPrice: 1000 },
+          { id: 'lim-small', kind: 'limit', qty: 0.01, price: 1000, floorPrice: 1000 },
+        ],
+      },
+    ],
+  })
+  assert.equal(multiLeg.valid, true)
+  assert.ok(multiLeg.legsById['lim-small'].newQty >= 0.005)
+  assert.ok(multiLeg.legsById['lim-big'].newQty >= 0.005)
+  assert.ok(Math.abs(multiLeg.legsById['lim-big'].newQty + multiLeg.legsById['lim-small'].newQty - 0.012) < 1e-9)
+
+  // 3. Rejects target below $5 leg minimum or total > blockQty
+  const belowMin = computeCategoryRebalancePlan({
+    blockQty: 1,
+    livePrice: 1000,
+    rules,
+    categories: [
+      { key: 'limit', targetQty: 0.002, legs: [{ id: 'lim-1', kind: 'limit', qty: 0.5, price: 1000, floorPrice: 1000 }] },
+    ],
+  })
+  assert.equal(belowMin.valid, false)
+  assert.match(belowMin.error, /минимум/)
+
+  const overBlock = computeCategoryRebalancePlan({
+    blockQty: 0.5,
+    livePrice: 1000,
+    rules,
+    categories: [
+      { key: 'limit', targetQty: 0.3, legs: [{ id: 'lim-1', kind: 'limit', qty: 0.2, price: 1000, floorPrice: 1000 }] },
+      { key: 'trailing', targetQty: 0.3, legs: [{ id: 'trl-1', kind: 'trigger', qty: 0.2, price: 1050, floorPrice: 1030 }] },
+    ],
+  })
+  assert.equal(overBlock.valid, false)
+  assert.match(overBlock.error, /превышает объём блока/)
 })

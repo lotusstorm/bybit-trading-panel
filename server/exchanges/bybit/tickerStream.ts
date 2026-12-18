@@ -28,6 +28,7 @@ export class BybitPublicTickerStream implements IExchangeTickerStream {
       if (this.ws !== sock || this.closed) return
       this.subscribedSymbols.clear()
       this.syncSubscriptions()
+      if (this.ws !== sock || this.closed) return
       this.startHeartbeat(sock)
       this.handlers.onOpen()
     }
@@ -70,7 +71,10 @@ export class BybitPublicTickerStream implements IExchangeTickerStream {
   private startHeartbeat(sock: WebSocket) {
     this.stopHeartbeat()
     this.heartbeatTimer = setInterval(() => {
-      if (this.closed || this.ws !== sock) return
+      if (this.closed || this.ws !== sock) {
+        this.stopHeartbeat()
+        return
+      }
       if (!this.sendJson({ op: 'ping' })) {
         this.closeAndNotify()
       }

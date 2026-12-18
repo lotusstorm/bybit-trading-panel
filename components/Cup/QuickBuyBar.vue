@@ -1,5 +1,5 @@
 <template>
-  <div class="quick-buy-bar" @pointerdown.stop @wheel.stop>
+  <div class="quick-buy-bar" @pointerdown.stop @wheel.passive.stop>
     <div class="quick-buy-header">
       <div class="quick-buy-title">
         <div class="buy-mode-toggle">

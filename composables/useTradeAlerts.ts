@@ -14,14 +14,15 @@ const getAudioContext = (): AudioContext | null => {
 export const useTradeAlerts = () => {
   const soundEnabled = useLocalStorage<boolean>('trading_alerts_sound_enabled', true)
 
-  const playTone = (tone: 'success' | 'error' = 'success') => {
+  const playTone = async (tone: 'success' | 'error' = 'success') => {
     if (!import.meta.client || !soundEnabled.value) return
     try {
       const ctx = getAudioContext()
       if (!ctx) return
       if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => undefined)
+        await ctx.resume().catch(() => undefined)
       }
+      if (ctx.state !== 'running') return
       const now = ctx.currentTime
 
       const freqs = tone === 'success' ? [587.33, 880] : [330, 220]
@@ -35,6 +36,10 @@ export const useTradeAlerts = () => {
         gain.gain.exponentialRampToValueAtTime(0.0001, now + index * 0.09 + 0.16)
         osc.connect(gain)
         gain.connect(ctx.destination)
+        osc.onended = () => {
+          osc.disconnect()
+          gain.disconnect()
+        }
         osc.start(now + index * 0.09)
         osc.stop(now + index * 0.09 + 0.18)
       })
@@ -80,13 +85,13 @@ export const useTradeAlerts = () => {
   }
 
   const notifyTradeEvent = (title: string, body: string, tone: 'success' | 'error' = 'success') => {
-    playTone(tone)
+    void playTone(tone)
     void sendSystemNotification(title, body)
   }
 
   const toggleSound = () => {
     soundEnabled.value = !soundEnabled.value
-    if (soundEnabled.value) playTone('success')
+    if (soundEnabled.value) void playTone('success')
   }
 
   return {

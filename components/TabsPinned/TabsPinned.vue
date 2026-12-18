@@ -1,20 +1,21 @@
 <template>
-  <div ref="rowRef" class="ui-chip-row scrollbar-hide no-scrollbar">
+  <div ref="rowRef" class="ui-chip-row scrollbar-hide">
     <div
       v-for="pair in pinned"
       :key="pair"
       :data-pinned-pair="pair"
       class="ui-pair-chip group"
       :class="pair === activePair ? 'bg-bg-base' : 'bg-bg-surface'">
-      <span
-        class="cursor-pointer mr-1.5 transition-colors"
+      <button
+        type="button"
+        class="cursor-pointer mr-1.5 rounded transition-colors focus-visible:outline-2 focus-visible:outline-brand-green"
         :class="pair === activePair ? 'text-text-primary' : 'text-text-dim group-hover:text-text-primary'"
         @click="emit('update:activePair', pair)">
         {{ pair }}
-      </span>
+      </button>
       <button
         type="button"
-        class="outline-none opacity-0 group-hover:opacity-100 transition-opacity"
+        class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-brand-red rounded transition-opacity cursor-pointer"
         :title="`Открепить ${pair}`"
         :aria-label="`Открепить ${pair}`"
         @click.stop="unpin(pair)">
@@ -60,13 +61,13 @@ const unpin = (pair: string) => {
 </script>
 
 <style scoped>
-/* Убираем видимый скроллбар для аккуратного вида */
-.scrollbar-hide::-webkit-scrollbar {
-  display: none;
+.scrollbar-hide {
+  scrollbar-width: none;
 }
 
-.scrollbar-hide {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+@supports not (scrollbar-width: none) {
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
 }
 </style>

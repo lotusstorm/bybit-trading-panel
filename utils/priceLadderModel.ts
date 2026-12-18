@@ -1,5 +1,6 @@
 import type { AtrTrailPreset, TrailStrategy } from '~/utils/autoTriggerMath'
 import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
+import { floorQtyToStep, getStepDecimals } from '~/utils/numberFormat'
 import {
   decodeBlockOrderLinkId,
   MATCHING_QTY_EPSILON,
@@ -1174,4 +1175,221 @@ export const computeOrderDisplayMeta = ({
   }
 
   return result
+}
+
+export interface RebalanceLegInput {
+  id: string
+  kind: 'limit' | 'trigger'
+  qty: number
+  price: number
+  floorPrice: number
+}
+
+export interface RebalanceCategoryInput {
+  key: AutoSellMode
+  targetQty: number
+  legs: RebalanceLegInput[]
+}
+
+export interface RebalanceOperation {
+  kind: 'limit' | 'trigger'
+  category: AutoSellMode
+  id: string
+  direction: 'decrease' | 'increase'
+  oldQty: number
+  newQty: number
+  price: number
+}
+
+export interface RebalancePlan {
+  valid: boolean
+  error: string
+  legsById: Record<string, { oldQty: number; newQty: number; changed: boolean }>
+  operations: RebalanceOperation[]
+}
+
+interface RebalanceRulesLike {
+  qtyStep?: string
+  minOrderQty?: number
+  maxOrderQty?: number
+  maxMarketOrderQty?: number
+  minOrderAmt?: number
+  maxOrderAmt?: number
+}
+
+const ceilQtyToStep = (value: number, step?: string): number => {
+  if (!Number.isFinite(value) || value <= 0) return 0
+  const parsedStep = step ? Number(step) : 0
+  if (!Number.isFinite(parsedStep) || parsedStep <= 0) return value
+  const quotient = value / parsedStep
+  const epsilon = Number.EPSILON * Math.max(1, Math.abs(quotient)) * 8
+  const units = Math.ceil(quotient - epsilon)
+  if (units <= 0) return parsedStep
+  const decimals = Math.min(10, getStepDecimals(step, 8))
+  return Number((units * parsedStep).toFixed(decimals))
+}
+
+export const computeRebalanceLegMinQty = (
+  leg: Pick<RebalanceLegInput, 'kind' | 'price' | 'floorPrice'>,
+  rules?: RebalanceRulesLike,
+  livePrice = 0
+): number => {
+  const minQty = rules?.minOrderQty && rules.minOrderQty > 0 ? rules.minOrderQty : 0
+  const minAmt = rules?.minOrderAmt && rules.minOrderAmt > 0 ? rules.minOrderAmt : 0
+  const checkPrices = leg.kind === 'limit'
+    ? [leg.price]
+    : [leg.floorPrice, leg.price, livePrice]
+  const validPrices = checkPrices.filter(p => Number.isFinite(p) && p > 0)
+  const lowestPrice = validPrices.length > 0 ? Math.min(...validPrices) : 0
+  const minFromAmt = minAmt > 0 && lowestPrice > 0 ? minAmt / lowestPrice : 0
+  const rawMin = Math.max(minQty, minFromAmt)
+  return rawMin > 0 ? ceilQtyToStep(rawMin, rules?.qtyStep) : 0
+}
+
+/**
+ * Distributes target category volumes across each category's legs proportionally
+ * (preserving exchange minimums via water-filling) and orders resulting mutations
+ * shrink-first so neither spot balance nor block allocation ever exceeds 100%.
+ */
+export const computeCategoryRebalancePlan = ({
+  blockQty,
+  categories,
+  rules,
+  livePrice = 0,
+}: {
+  blockQty: number
+  categories: RebalanceCategoryInput[]
+  rules?: RebalanceRulesLike
+  livePrice?: number
+}): RebalancePlan => {
+  const qtyStep = rules?.qtyStep
+  const parsedStep = qtyStep ? Number(qtyStep) : 0
+  const hasStep = Number.isFinite(parsedStep) && parsedStep > 0
+  const stepDecimals = hasStep ? Math.min(10, getStepDecimals(qtyStep, 8)) : 8
+  const legsById: Record<string, { oldQty: number; newQty: number; changed: boolean }> = {}
+  const operations: RebalanceOperation[] = []
+  let totalTargetQty = 0
+  let error = ''
+
+  const minAmt = rules?.minOrderAmt && rules.minOrderAmt > 0 ? rules.minOrderAmt : 0
+  const maxAmt = rules?.maxOrderAmt && rules.maxOrderAmt > 0 ? rules.maxOrderAmt : 0
+  const minOrderQty = rules?.minOrderQty && rules.minOrderQty > 0 ? rules.minOrderQty : 0
+
+  for (const cat of categories) {
+    if (cat.legs.length === 0) continue
+
+    const legMins = cat.legs.map(leg => computeRebalanceLegMinQty(leg, rules, livePrice))
+    const catMin = Number(legMins.reduce((sum, v) => sum + v, 0).toFixed(stepDecimals))
+
+    const steppedTarget = floorQtyToStep(Math.max(0, cat.targetQty), qtyStep)
+    totalTargetQty += steppedTarget
+
+    const currentSum = cat.legs.reduce((sum, leg) => sum + Math.max(0, leg.qty), 0)
+    let allocations: number[]
+
+    if (cat.legs.length === 1) {
+      allocations = [steppedTarget]
+    } else if (steppedTarget >= catMin - 1e-12) {
+      // Water-fill from each leg's legal minimum so multi-leg categories never dip a small leg below $5 when feasible
+      const surplus = Math.max(0, Number((steppedTarget - catMin).toFixed(stepDecimals)))
+      const surplusWeights = cat.legs.map((leg, i) => Math.max(0, leg.qty - legMins[i]!))
+      const surplusWeightSum = surplusWeights.reduce((sum, w) => sum + w, 0)
+      const weights = surplusWeightSum > 1e-12
+        ? surplusWeights
+        : (currentSum > 1e-12 ? cat.legs.map(leg => Math.max(0, leg.qty)) : cat.legs.map(() => 1))
+      const weightSum = weights.reduce((sum, w) => sum + w, 0)
+
+      const rawExtras = weights.map(w => (weightSum > 0 ? surplus * (w / weightSum) : 0))
+      const flooredExtras = rawExtras.map(v => floorQtyToStep(v, qtyStep))
+      const usedExtra = flooredExtras.reduce((sum, v) => sum + v, 0)
+      const remainder = floorQtyToStep(Math.max(0, surplus - usedExtra), qtyStep)
+      if (remainder > 0) {
+        let bestIdx = 0
+        let bestFrac = -1
+        for (let i = 0; i < rawExtras.length; i++) {
+          const frac = rawExtras[i]! - flooredExtras[i]!
+          if (frac > bestFrac + 1e-12 || (Math.abs(frac - bestFrac) <= 1e-12 && cat.legs[i]!.qty > cat.legs[bestIdx]!.qty)) {
+            bestFrac = frac
+            bestIdx = i
+          }
+        }
+        flooredExtras[bestIdx] = Number((flooredExtras[bestIdx]! + remainder).toFixed(stepDecimals))
+      }
+      allocations = legMins.map((minQ, i) => Number((minQ + flooredExtras[i]!).toFixed(stepDecimals)))
+    } else {
+      const weights = currentSum > 1e-12 ? cat.legs.map(leg => Math.max(0, leg.qty)) : cat.legs.map(() => 1)
+      const weightSum = weights.reduce((sum, w) => sum + w, 0)
+      const rawAllocs = weights.map(w => (weightSum > 0 ? steppedTarget * (w / weightSum) : 0))
+      allocations = rawAllocs.map(v => floorQtyToStep(v, qtyStep))
+    }
+
+    for (let i = 0; i < cat.legs.length; i++) {
+      const leg = cat.legs[i]!
+      const newQty = allocations[i]!
+      const tolerance = Math.max(1e-12, Math.abs(leg.qty) * 1e-9)
+      const changed = Math.abs(newQty - leg.qty) > tolerance
+      legsById[leg.id] = { oldQty: leg.qty, newQty, changed }
+
+      if (!error) {
+        const maxQty = leg.kind === 'limit'
+          ? (rules?.maxOrderQty ?? 0)
+          : (rules?.maxMarketOrderQty ?? rules?.maxOrderQty ?? 0)
+        if (newQty <= 0 || (minOrderQty > 0 && newQty < minOrderQty)) {
+          error = minAmt > 0
+            ? `Одна из ног меньше минимума биржи ($${Number(minAmt.toFixed(2))})`
+            : 'Объём одной из ног меньше минимума биржи'
+        } else if (maxQty > 0 && newQty > maxQty) {
+          error = 'Объём превышает максимум биржи'
+        } else if (minAmt > 0 || maxAmt > 0) {
+          const prices = leg.kind === 'limit'
+            ? [leg.price]
+            : [leg.floorPrice, leg.price, livePrice]
+          for (const p of prices) {
+            if (!(p > 0)) continue
+            const notional = newQty * p
+            if (minAmt > 0 && notional < minAmt) {
+              error = `Одна из ног ниже минимума биржи $${Number(minAmt.toFixed(2))}`
+              break
+            }
+            if (maxAmt > 0 && notional > maxAmt) {
+              error = `Одна из ног выше максимума биржи $${Number(maxAmt.toFixed(2))}`
+              break
+            }
+          }
+        }
+      }
+
+      if (changed) {
+        operations.push({
+          kind: leg.kind,
+          category: cat.key,
+          id: leg.id,
+          direction: newQty < leg.qty ? 'decrease' : 'increase',
+          oldQty: leg.qty,
+          newQty,
+          price: leg.price,
+        })
+      }
+    }
+  }
+
+  const blockCap = Math.max(0, blockQty)
+  const capTolerance = Math.max(1e-8, blockCap * 1e-9, hasStep ? parsedStep * 1e-6 : 0)
+  if (!error && totalTargetQty > blockCap + capTolerance) {
+    error = 'Сумма категорий превышает объём блока'
+  }
+
+  // Always shrink first (limit decreases before trigger decreases to unlock spot balance earliest), then increase
+  const orderedOps = operations.toSorted((a, b) => {
+    if (a.direction !== b.direction) return a.direction === 'decrease' ? -1 : 1
+    if (a.direction === 'decrease' && a.kind !== b.kind) return a.kind === 'limit' ? -1 : 1
+    return 0
+  })
+
+  return {
+    valid: !error,
+    error,
+    legsById,
+    operations: orderedOps,
+  }
 }

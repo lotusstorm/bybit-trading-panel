@@ -21,13 +21,15 @@
         </div>
 
         <input
+          id="master-password"
           v-model="loginPassword"
+          name="password"
           type="password"
           autocomplete="current-password"
           aria-label="Master Password"
           placeholder="Master Password"
           :disabled="loggingIn"
-          class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green outline-none transition-all placeholder:text-text-dim/50">
+          class="w-full bg-bg-base border border-border-subtle px-4 py-2.5 rounded-[8px] mb-4 text-sm focus:border-brand-green focus-visible:outline-2 focus-visible:outline-brand-green transition-all placeholder:text-text-dim/50">
 
         <button
           type="submit"

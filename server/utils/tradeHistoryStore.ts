@@ -249,7 +249,9 @@ export async function getCachedTradeHistory(
       const invalidatedMidFlight = (invalidationVersions.get(cacheKey) ?? 0) !== startInvalidationVersion
       const nextLastFetchedAt = invalidatedMidFlight
         ? Math.max(1, now - CACHE_FRESH_TTL_MS - 1_000)
-        : plan.ranges.some(range => range.end === now) ? now : cached!.lastFetchedAt
+        : plan.ranges.some(range => range.end === now)
+          ? now
+          : Math.max(cached?.lastFetchedAt ?? 0, latestCached?.lastFetchedAt ?? 0)
 
       const nextEntry: SymbolExecutionCache = {
         symbol: normalizedSymbol,

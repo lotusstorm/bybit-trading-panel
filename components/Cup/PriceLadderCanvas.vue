@@ -1,7 +1,7 @@
 <template>
   <div class="ladder-shell">
     <!-- Dedicated non-overlapping top toolbar strip above the price ladder canvas -->
-    <div class="ladder-topbar" @pointerdown.stop @wheel.stop>
+    <div class="ladder-topbar" @pointerdown.stop @wheel.passive.stop>
       <div class="ladder-toolbar">
         <button type="button" class="tool-btn tool-btn-buy" title="Поставить Buy ордер или сетку (B)" @click="openBuyFromToolbar">
           <LucidePlus class="w-3 h-3" />
@@ -37,7 +37,7 @@
         v-if="showLayersMenu"
         class="ladder-layers-popover"
         @pointerdown.stop
-        @wheel.stop>
+        @wheel.passive.stop>
         <div class="layers-header">
           <span>Отображение на стакане</span>
           <button
@@ -156,7 +156,7 @@
 
     <!-- Hover crosshair + quick Buy-at-price hint -->
     <div
-      v-if="hoverPrice !== null && !isHoveringAxis && !hoveredBlockId && !hoveredOrderId && !hoveredTriggerId && !expandedBlockId && !expandedTriggerGroupKey && !showLayersMenu && !isDragging && !draggingAxisZoom && !draggingOrder && !draggingTrigger && !draggingMergeBlockId"
+      v-if="hoverPrice !== null && canShowCrosshair"
       class="ladder-crosshair"
       :style="{ top: `${hoverYPct}%` }">
       <div class="ladder-crosshair-line" />
@@ -226,7 +226,7 @@
             :class="{ 'is-active': expandedTriggerGroupKey === group.key }"
             :disabled="updatingTrail"
             :aria-expanded="expandedTriggerGroupKey === group.key"
-            title="Изменить режим или % трейлинг-стопа"
+            :title="group.mode === 'trailing_buy' ? 'Изменить объём, режим или % трейл-покупки' : 'Изменить режим или % трейлинг-стопа'"
             @pointerdown.stop
             @click.stop="toggleSingleTrailEdit(group)">
             {{ group.rules[0]!.trailStrategy === 'atr' ? 'ATR ' : '' }}{{ group.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(group.rules[0]!.trailPct ?? 1.5, group.rules[0]!.trailStrategy === 'atr' ? 1 : 2) }}%
@@ -253,7 +253,7 @@
           class="ladder-trigger-group-popover is-single-trail-popover"
           :class="{ 'is-up': isPriceInLowerHalf(getGroupDisplayPrice(group)) }"
           @pointerdown.stop
-          @wheel.stop>
+          @wheel.passive.stop>
           <div class="trigger-group-header">
             <span>{{ group.mode === 'trailing_buy' ? 'Трейл-покупка' : 'Трейлинг-стоп' }}</span>
             <span v-if="getSingleTrailMetaLabel(group.rules[0]!)" class="trigger-group-extreme">{{ getSingleTrailMetaLabel(group.rules[0]!) }}</span>
@@ -263,6 +263,8 @@
             :current-price="currentPrice"
             :instrument-rules="instrumentRules"
             :volatility="volatility"
+            :base-coin="baseCoin"
+            :quote-coin="quoteCoin"
             :busy="updatingTrail"
             @save="submitTrailPctUpdate(group.rules, $event, true)"
             @cancel="closeTriggerPopover" />
@@ -274,7 +276,7 @@
           class="ladder-trigger-group-popover"
           :class="{ 'is-up': isPriceInLowerHalf(getGroupDisplayPrice(group)) }"
           @pointerdown.stop
-          @wheel.stop>
+          @wheel.passive.stop>
           <div class="trigger-group-header">
             <span>{{ group.mode === 'trailing_buy' ? 'Активные Buy-стопы' : 'Активные стопы' }} ({{ group.rules.length }})</span>
             <div class="trigger-group-header-right">
@@ -299,6 +301,8 @@
             :current-price="currentPrice"
             :instrument-rules="instrumentRules"
             :volatility="volatility"
+            :base-coin="baseCoin"
+            :quote-coin="quoteCoin"
             :busy="updatingTrail"
             :label="`Для всех ${group.rules.length} стопов`"
             @save="submitTrailPctUpdate(group.rules, $event, true)"
@@ -317,7 +321,7 @@
                   :class="{ 'is-active': editingGroupRuleId === rule.id }"
                   :disabled="updatingTrail"
                   :aria-expanded="editingGroupRuleId === rule.id"
-                  title="Изменить режим или % этого стопа"
+                  :title="rule.mode === 'trailing_buy' ? 'Изменить объём, режим или % этой покупки' : 'Изменить режим или % этого стопа'"
                   @pointerdown.stop
                   @click.stop="toggleGroupRowTrailEdit(rule.id)">
                   {{ rule.trailStrategy === 'atr' ? 'ATR ' : '' }}{{ rule.mode === 'trailing_buy' ? '+' : '−' }}{{ trimFixed(rule.trailPct ?? 1.5, rule.trailStrategy === 'atr' ? 1 : 2) }}%
@@ -339,6 +343,8 @@
               :current-price="currentPrice"
               :instrument-rules="instrumentRules"
               :volatility="volatility"
+              :base-coin="baseCoin"
+              :quote-coin="quoteCoin"
               :busy="updatingTrail"
               @save="submitTrailPctUpdate([rule], $event, false)"
               @cancel="editingGroupRuleId = null" />
@@ -376,6 +382,7 @@
         draggingOrder?.order.id === order.id ? 'is-order-dragging' : '',
         highlightedOrderIdSet.has(order.id) ? 'is-order-highlighted' : '',
         hoveredOrderId === order.id ? 'is-order-hovered' : '',
+        editingOrderQtyId === order.id ? 'is-order-editing' : '',
       ]"
       :style="{ top: `${getOrderDisplayYPct(order)}%` }"
       @pointerdown.stop>
@@ -391,7 +398,19 @@
         @pointerdown.stop="startDragOrder(order, $event)">
         <LucideGripVertical class="w-2.5 h-2.5 opacity-60 shrink-0" />
         <span class="order-tag">{{ order.type === OrderSide.BUY ? 'BUY' : 'SELL' }} LIMIT</span>
-        <span class="order-qty">{{ formatQty(order.qty) }} {{ baseCoin }}</span>
+        <button
+          v-if="canEditOrderQty(order)"
+          type="button"
+          class="order-qty-btn"
+          :class="{ 'is-active': editingOrderQtyId === order.id }"
+          :disabled="editingOrderId === order.id || cancellingOrderId === order.id"
+          :aria-expanded="editingOrderQtyId === order.id"
+          title="Изменить объём Buy-ордера"
+          @pointerdown.stop
+          @click.stop="toggleOrderQtyEdit(order)">
+          {{ formatQty(order.qty) }} {{ baseCoin }}
+        </button>
+        <span v-else class="order-qty">{{ formatQty(order.qty) }} {{ baseCoin }}</span>
         <span
           v-if="orderLivePnlById[order.id]"
           class="order-pnl"
@@ -401,7 +420,7 @@
         <button
           type="button"
           class="ladder-mini-cancel"
-          :disabled="cancellingOrderId === order.id"
+          :disabled="cancellingOrderId === order.id || editingOrderId === order.id"
           title="Отменить ордер на бирже"
           @pointerdown.stop
           @click.stop="cancelOrderFromLine(order.id)">
@@ -409,6 +428,74 @@
           <LucideX v-else class="w-2.5 h-2.5" />
         </button>
       </div>
+      <form
+        v-if="editingOrderQtyId === order.id && canEditOrderQty(order)"
+        novalidate
+        class="ladder-trigger-group-popover is-order-qty-popover"
+        :class="{ 'is-up': isPriceInLowerHalf(getOrderDisplayPrice(order)) }"
+        @submit.prevent="submitOrderQtyEdit(order)"
+        @pointerdown.stop
+        @click.stop
+        @wheel.passive.stop
+        @keydown.escape.stop="closeOrderQtyEdit">
+        <div class="trigger-group-header">
+          <span>Объём Buy Limit</span>
+          <span class="trigger-group-extreme">@ {{ formatAxisPrice(order.price) }}</span>
+        </div>
+        <div class="order-qty-editor-row">
+          <label :for="orderQtyInputId" class="sr-only">Объём Buy-ордера</label>
+          <div class="order-qty-input-wrap" :class="{ 'is-invalid': Boolean(activeOrderQtyValidation.error) }">
+            <input
+              :id="orderQtyInputId"
+              v-model="draftOrderQty"
+              name="orderQty"
+              type="number"
+              inputmode="decimal"
+              enterkeyhint="done"
+              step="any"
+              min="0"
+              :disabled="editingOrderId === order.id"
+              :aria-invalid="Boolean(activeOrderQtyValidation.error) || undefined"
+              :aria-describedby="(activeOrderQtyValidation.error || activeOrderQtyValidation.preview) ? orderQtyHintId : undefined"
+              class="order-qty-input"
+              @wheel.prevent>
+            <span class="order-qty-affix" aria-hidden="true">{{ orderQtyMode === 'usdt' ? quoteCoin : baseCoin }}</span>
+          </div>
+          <button
+            type="button"
+            class="order-qty-switch"
+            :disabled="editingOrderId === order.id"
+            :title="`Переключить ввод в ${orderQtyMode === 'usdt' ? baseCoin : quoteCoin}`"
+            @click="toggleOrderQtyMode(order)">
+            ⇄ {{ orderQtyMode === 'usdt' ? baseCoin : quoteCoin }}
+          </button>
+          <button
+            type="submit"
+            class="order-qty-action is-save"
+            :disabled="editingOrderId === order.id || Boolean(activeOrderQtyValidation.error)"
+            title="Сохранить объём ордера"
+            aria-label="Сохранить объём ордера">
+            <LucideLoader2 v-if="editingOrderId === order.id" class="w-3 h-3 animate-spin" />
+            <LucideCheck v-else class="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            class="order-qty-action is-cancel"
+            :disabled="editingOrderId === order.id"
+            title="Отмена (Esc)"
+            aria-label="Отменить редактирование объёма"
+            @click="closeOrderQtyEdit">
+            <LucideX class="w-3 h-3" />
+          </button>
+        </div>
+        <p
+          v-if="activeOrderQtyValidation.error || activeOrderQtyValidation.preview"
+          :id="orderQtyHintId"
+          class="order-qty-hint"
+          :class="activeOrderQtyValidation.error ? 'is-error' : 'is-preview'">
+          {{ activeOrderQtyValidation.error || activeOrderQtyValidation.preview }}
+        </p>
+      </form>
       <div
         v-if="orderDisplayMeta[order.id]?.showAxis !== false"
         class="ladder-order-axis"
@@ -457,8 +544,8 @@
             :is-drag-source="draggingMergeBlockId === block.id"
             :is-drop-target="dropTargetBlockId === block.id"
             :is-linked-hover="highlightedBlockIdSet.has(block.id)"
-            :auto-rules="autoSellRules[block.id] ?? []"
-            :linked-orders="linkedOrdersByBlockId[block.id] ?? []"
+            :auto-rules="autoSellRules[block.id]"
+            :linked-orders="linkedOrdersByBlockId[block.id]"
             :cancelling-order-id="cancellingOrderId"
             :updating-trail="updatingTrail"
             :busy-action="busyBlockId === block.id ? busyBlockAction : ''"
@@ -469,6 +556,7 @@
             @unmerge="emit('unmerge', $event)"
             @market-sell="emit('market-sell', $event)"
             @apply-auto-sell="emit('apply-auto-sell', $event)"
+            @rebalance-block="emit('rebalance-block', $event)"
             @update-auto-rule-trail="emit('update-auto-rule-trail', $event)"
             @cancel-auto-rule="cancelAutoRuleFromLine"
             @cancel-order="cancelOrderFromLine" />
@@ -503,7 +591,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import BuyBlockCard from '~/components/Cup/BuyBlockCard.vue'
 import LadderBatchBar from '~/components/Cup/LadderBatchBar.vue'
@@ -524,6 +612,7 @@ import {
 import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
 import {
   adaptivePriceDecimals,
+  floorQtyToStep,
   formatAdaptiveQty,
   formatFixedNumber,
   formatSignedCurrency,
@@ -558,6 +647,7 @@ import {
   type LadderTriggerGroup,
   type OrderLinkEstimate,
   type PriceViewportAnchor,
+  type RebalanceOperation,
   type SavedPriceViewport,
 } from '~/utils/priceLadderModel'
 
@@ -584,6 +674,7 @@ const props = defineProps<{
   busyBlockAction?: '' | 'market' | 'auto'
   batchBusy?: boolean
   cancellingOrderId?: string
+  editingOrderId?: string
   updatingTrail?: boolean
 }>()
 
@@ -602,17 +693,25 @@ const emit = defineEmits<{
     qty: number
     targetPrice: number
   }]
+  'rebalance-block': [payload: {
+    block: LadderBuyBlock
+    operations: RebalanceOperation[]
+    summaryLabel: string
+    onSuccess?: () => void
+  }]
   'edit-auto-rule': [payload: { ruleId?: string; blockId: string; newTargetPrice: number }]
   'update-auto-rule-trail': [payload: {
     ruleIds: string[]
     trailPct: number
     trailStrategy?: TrailStrategy
     atrPreset?: AtrTrailPreset
+    quoteAmount?: number
+    qty?: number
     onSuccess?: () => void
   }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
-  'edit-order': [payload: { orderId: string; newPrice: number; qty: number; side: OrderSide }]
+  'edit-order': [payload: { orderId: string; newPrice: number; qty: number; amendQty?: boolean; side: OrderSide; onSuccess?: () => void }]
   'batch-take-profit': [payload: {
     blocks: LadderBuyBlock[]
     mode: AutoSellMode
@@ -743,6 +842,120 @@ let expandedGroupIsSingle = false
 const editingGroupAll = ref(false)
 const editingGroupRuleId = ref<string | null>(null)
 
+const quoteCoin = computed(() => props.pair.split('/')[1] || props.instrumentRules?.quoteCoin || 'USDT')
+const editingOrderQtyId = ref<string | null>(null)
+const draftOrderQty = ref('')
+const orderQtyMode = ref<'coin' | 'usdt'>('coin')
+const orderQtyInputId = useId()
+const orderQtyHintId = useId()
+
+const canEditOrderQty = (order: OrderData) => (
+  order.type === OrderSide.BUY
+  && !order.conditional
+  && !order.takeProfit
+  && order.status !== 'PartiallyFilled'
+)
+
+const closeOrderQtyEdit = () => {
+  editingOrderQtyId.value = null
+}
+
+const toggleOrderQtyEdit = (order: OrderData) => {
+  if (!canEditOrderQty(order) || props.editingOrderId === order.id || props.cancellingOrderId === order.id) return
+  showLayersMenu.value = false
+  expandedBlockId.value = null
+  closeTriggerPopover()
+  if (editingOrderQtyId.value === order.id) {
+    closeOrderQtyEdit()
+    return
+  }
+  editingOrderQtyId.value = order.id
+  orderQtyMode.value = 'coin'
+  const decimals = Math.max(getStepDecimals(props.instrumentRules?.qtyStep, 4), 4)
+  draftOrderQty.value = trimFixed(order.qty, decimals)
+  void nextTick(() => {
+    const input = document.getElementById(orderQtyInputId) as HTMLInputElement | null
+    input?.focus()
+    input?.select()
+  })
+}
+
+const toggleOrderQtyMode = (order: OrderData) => {
+  const raw = Number(draftOrderQty.value)
+  const decimals = Math.max(getStepDecimals(props.instrumentRules?.qtyStep, 4), 4)
+  if (orderQtyMode.value === 'coin') {
+    orderQtyMode.value = 'usdt'
+    if (Number.isFinite(raw) && raw > 0 && order.price > 0) {
+      draftOrderQty.value = trimFixed(raw * order.price, 2)
+    }
+  } else {
+    orderQtyMode.value = 'coin'
+    if (Number.isFinite(raw) && raw > 0 && order.price > 0) {
+      const qty = floorQtyToStep(raw / order.price, props.instrumentRules?.qtyStep) || (raw / order.price)
+      draftOrderQty.value = trimFixed(qty, decimals)
+    }
+  }
+}
+
+const activeOrderQtyValidation = computed(() => {
+  const id = editingOrderQtyId.value
+  if (!id) return { error: '', preview: '', steppedQty: 0 }
+  const order = props.orders.find(o => o.id === id)
+  if (!order || order.price <= 0) return { error: '', preview: '', steppedQty: 0 }
+
+  const raw = Number(draftOrderQty.value)
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return { error: 'Укажи объём больше 0', preview: '', steppedQty: 0 }
+  }
+  const rawCoinQty = orderQtyMode.value === 'usdt' ? raw / order.price : raw
+  const qtyStep = props.instrumentRules?.qtyStep
+  const steppedQty = floorQtyToStep(rawCoinQty, qtyStep)
+  const decimals = Math.max(getStepDecimals(qtyStep, 4), 4)
+  if (steppedQty <= 0) {
+    return { error: `Ниже шага биржи ${qtyStep ?? ''} ${props.baseCoin}`.trim(), preview: '', steppedQty: 0 }
+  }
+  const minOrderQty = props.instrumentRules?.minOrderQty ?? 0
+  const maxOrderQty = props.instrumentRules?.maxOrderQty ?? 0
+  const minOrderAmt = props.instrumentRules?.minOrderAmt ?? 0
+  const maxOrderAmt = props.instrumentRules?.maxOrderAmt ?? 0
+  if (minOrderQty > 0 && steppedQty < minOrderQty) {
+    return { error: `Мин. объём ${trimFixed(minOrderQty, decimals)} ${props.baseCoin}`, preview: '', steppedQty: 0 }
+  }
+  if (maxOrderQty > 0 && steppedQty > maxOrderQty) {
+    return { error: `Макс. объём ${trimFixed(maxOrderQty, decimals)} ${props.baseCoin}`, preview: '', steppedQty: 0 }
+  }
+  const notional = steppedQty * order.price
+  if (minOrderAmt > 0 && notional < minOrderAmt) {
+    return { error: `Мин. сумма биржи $${trimFixed(minOrderAmt, 2)}`, preview: '', steppedQty: 0 }
+  }
+  if (maxOrderAmt > 0 && notional > maxOrderAmt) {
+    return { error: `Макс. сумма биржи $${trimFixed(maxOrderAmt, 2)}`, preview: '', steppedQty: 0 }
+  }
+  const preview = orderQtyMode.value === 'usdt'
+    ? `≈ ${formatQty(steppedQty)} ${props.baseCoin} ($${trimFixed(notional, 2)})`
+    : `≈ $${trimFixed(notional, 2)}`
+  return { error: '', preview, steppedQty }
+})
+
+const submitOrderQtyEdit = (order: OrderData) => {
+  if (props.editingOrderId === order.id) return
+  const check = activeOrderQtyValidation.value
+  if (check.error || check.steppedQty <= 0) return
+  const tolerance = Math.max(1e-12, Math.abs(order.qty) * 1e-9)
+  if (Math.abs(check.steppedQty - order.qty) <= tolerance) {
+    closeOrderQtyEdit()
+    return
+  }
+  emit('edit-order', {
+    orderId: order.id,
+    newPrice: order.price,
+    qty: check.steppedQty,
+    amendQty: true,
+    side: OrderSide.BUY,
+    onSuccess: closeOrderQtyEdit,
+  })
+}
+
 const closeTriggerPopover = () => {
   expandedTriggerGroupKey.value = null
   expandedTriggerRuleKeys = []
@@ -798,6 +1011,9 @@ const toggleLayer = (key: LayerKey) => {
   }
   if ((key === 'buyOrders' && !layers.value.buyOrders) || (key === 'sellOrders' && !layers.value.sellOrders)) {
     hoveredOrderId.value = null
+    if (key === 'buyOrders' && !layers.value.buyOrders) {
+      closeOrderQtyEdit()
+    }
   }
 }
 
@@ -875,6 +1091,7 @@ const toggleSingleTrailEdit = (group: LadderTriggerGroup<LadderDisplayTrigger>) 
   if (props.updatingTrail) return
   showLayersMenu.value = false
   expandedBlockId.value = null
+  closeOrderQtyEdit()
   if (expandedTriggerGroupKey.value === group.key) {
     closeTriggerPopover()
     return
@@ -910,6 +1127,8 @@ const submitTrailPctUpdate = (
     trailPct: payload.trailPct,
     trailStrategy: payload.trailStrategy,
     atrPreset: payload.atrPreset,
+    quoteAmount: payload.quoteAmount,
+    qty: payload.qty,
     onSuccess: () => {
       if (closeWholePopover) {
         closeTriggerPopover()
@@ -932,6 +1151,7 @@ const cancelAutoRuleFromLine = (payload: { blockId: string; ruleId?: string }) =
 
 const cancelOrderFromLine = (orderId: string) => {
   if (hoveredOrderId.value === orderId) hoveredOrderId.value = null
+  if (editingOrderQtyId.value === orderId) closeOrderQtyEdit()
   emit('cancel-order', orderId)
 }
 
@@ -941,12 +1161,14 @@ const toggleLayersMenu = () => {
   if (next) {
     expandedBlockId.value = null
     closeTriggerPopover()
+    closeOrderQtyEdit()
   }
 }
 
 const openBuyFromToolbar = () => {
   showLayersMenu.value = false
   closeTriggerPopover()
+  closeOrderQtyEdit()
   emit('open-buy', props.currentPrice)
 }
 
@@ -1583,6 +1805,7 @@ const isPriceInLowerHalf = (price: number) => {
 const toggleTriggerGroupExpand = (groupKey: string) => {
   showLayersMenu.value = false
   expandedBlockId.value = null
+  closeOrderQtyEdit()
   if (expandedTriggerGroupKey.value === groupKey) {
     closeTriggerPopover()
     return
@@ -1634,6 +1857,7 @@ const expandedDrawerLayout = computed(() => {
 const toggleExpand = (blockId: string) => {
   showLayersMenu.value = false
   closeTriggerPopover()
+  closeOrderQtyEdit()
   expandedBlockId.value = expandedBlockId.value === blockId ? null : blockId
 }
 
@@ -1695,6 +1919,10 @@ const handleEscape = (): boolean => {
   }
   if (expandedTriggerGroupKey.value) {
     closeTriggerPopover()
+    return true
+  }
+  if (editingOrderQtyId.value) {
+    closeOrderQtyEdit()
     return true
   }
   if (expandedBlockId.value) {
@@ -1839,6 +2067,7 @@ const startAxisZoom = (event: PointerEvent) => {
   lastAxisDownY = event.clientY
   syncCanvasRect()
   closeTriggerPopover()
+  closeOrderQtyEdit()
   clearHoverStates()
   draggingAxisZoom.value = {
     startY: event.clientY,
@@ -1852,6 +2081,7 @@ const startDragOrder = (order: OrderData, event: PointerEvent) => {
   if (event.button !== 0 || order.conditional || order.takeProfit) return
   cancelHoverTimers()
   closeTriggerPopover()
+  closeOrderQtyEdit()
   syncCanvasRect()
   draggingOrder.value = {
     order,
@@ -1867,6 +2097,7 @@ const startDragTrigger = (rule: LadderDisplayTrigger, event: PointerEvent) => {
   if (!isTriggerDraggable(rule)) return
   cancelHoverTimers()
   closeTriggerPopover()
+  closeOrderQtyEdit()
   syncCanvasRect()
   draggingTrigger.value = {
     rule,
@@ -1882,18 +2113,33 @@ const startDragMerge = ({ blockId, event }: { blockId: string; event: PointerEve
   syncCanvasRect()
   expandedBlockId.value = null
   closeTriggerPopover()
+  closeOrderQtyEdit()
   draggingMergeBlockId.value = blockId
   dropTargetBlockId.value = null
   safeSetPointerCapture(canvasRef.value, event.pointerId)
 }
 
-const updateHoverFromEvent = (event: PointerEvent) => {
+const canShowCrosshair = computed(() => (
+  !isHoveringAxis.value
+  && !hoveredBlockId.value
+  && !hoveredOrderId.value
+  && !hoveredTriggerId.value
+  && !expandedBlockId.value
+  && !expandedTriggerGroupKey.value
+  && !editingOrderQtyId.value
+  && !showLayersMenu.value
+  && !isDragging.value
+  && !draggingAxisZoom.value
+  && !draggingOrder.value
+  && !draggingTrigger.value
+  && !draggingMergeBlockId.value
+))
+
+const computeCanvasPointerPos = (event: PointerEvent) => {
   if (cachedCanvasHeight <= 0) syncCanvasRect()
   if (cachedCanvasHeight <= 0) return null
   const localY = event.clientY - cachedCanvasTop
   const ratio = Math.min(1, Math.max(0, localY / cachedCanvasHeight))
-  hoverYPct.value = ratio * 100
-  hoverPrice.value = yRatioToPrice(ratio, viewport.value.minPrice, viewport.value.maxPrice)
   return { ratio, localY }
 }
 
@@ -1909,7 +2155,11 @@ const onPointerDown = (event: PointerEvent) => {
 }
 
 const onPointerMove = (event: PointerEvent) => {
-  const pos = updateHoverFromEvent(event)
+  const pos = computeCanvasPointerPos(event)
+  if (pos && canShowCrosshair.value) {
+    hoverYPct.value = pos.ratio * 100
+    hoverPrice.value = yRatioToPrice(pos.ratio, viewport.value.minPrice, viewport.value.maxPrice)
+  }
 
   // If cursor moved onto empty canvas or empty right-axis background far from the hovered row, clear hover immediately
   const targetEl = event.target as HTMLElement | null
@@ -2077,12 +2327,15 @@ const onPointerUp = (event: PointerEvent) => {
       showLayersMenu.value = false
     } else if (expandedTriggerGroupKey.value) {
       closeTriggerPopover()
+    } else if (editingOrderQtyId.value) {
+      closeOrderQtyEdit()
     } else if (expandedBlockId.value) {
       expandedBlockId.value = null
     } else {
-      const pos = updateHoverFromEvent(event)
-      if (pos && hoverPrice.value && hoverPrice.value > 0) {
-        emit('open-buy', hoverPrice.value)
+      const pos = computeCanvasPointerPos(event)
+      if (pos) {
+        const clickedPrice = yRatioToPrice(pos.ratio, viewport.value.minPrice, viewport.value.maxPrice)
+        if (clickedPrice > 0) emit('open-buy', clickedPrice)
       }
     }
   } else {
@@ -2195,6 +2448,7 @@ watch(
     showLayersMenu.value = false
     expandedBlockId.value = null
     closeTriggerPopover()
+    closeOrderQtyEdit()
     clearHoverStates()
     selectedBlockIds.value = []
     if (nextPair !== prevPair) {
@@ -2227,8 +2481,21 @@ watch(
 watch(
   () => props.blocks,
   (nextBlocks) => {
+    if (
+      selectedBlockIds.value.length === 0
+      && !expandedBlockId.value
+      && !hoveredBlockId.value
+      && !draggingMergeBlockId.value
+    ) {
+      return
+    }
     const validIds = new Set(nextBlocks.map(block => block.id))
-    selectedBlockIds.value = selectedBlockIds.value.filter(id => validIds.has(id))
+    if (selectedBlockIds.value.length > 0) {
+      const nextSelected = selectedBlockIds.value.filter(id => validIds.has(id))
+      if (nextSelected.length !== selectedBlockIds.value.length) {
+        selectedBlockIds.value = nextSelected
+      }
+    }
     if (expandedBlockId.value && !validIds.has(expandedBlockId.value)) {
       expandedBlockId.value = null
     }
@@ -2247,6 +2514,12 @@ watch(
   (nextOrders) => {
     if (draggingOrder.value && !nextOrders.some(order => order.id === draggingOrder.value!.order.id)) {
       draggingOrder.value = null
+    }
+    if (editingOrderQtyId.value) {
+      const live = nextOrders.find(order => order.id === editingOrderQtyId.value)
+      if (!live || !canEditOrderQty(live)) {
+        closeOrderQtyEdit()
+      }
     }
   }
 )
@@ -2270,6 +2543,9 @@ watch(visibleOrders, (nextOrders) => {
 watch(orderDisplayMeta, (meta) => {
   if (hoveredOrderId.value && meta[hoveredOrderId.value]?.showChip === false && meta[hoveredOrderId.value]?.showAxis === false) {
     hoveredOrderId.value = null
+  }
+  if (editingOrderQtyId.value && meta[editingOrderQtyId.value]?.showChip === false) {
+    closeOrderQtyEdit()
   }
 })
 
@@ -2431,7 +2707,8 @@ defineExpose({
   pointer-events: none;
 }
 
-.ladder-canvas.is-block-hovering .ladder-auto-target.is-group-expanded .ladder-auto-badge {
+.ladder-canvas.is-block-hovering .ladder-auto-target.is-group-expanded .ladder-auto-badge,
+.ladder-canvas.is-block-hovering .ladder-order-row.is-order-editing .ladder-order-chip {
   pointer-events: auto;
 }
 
@@ -2803,7 +3080,12 @@ defineExpose({
 }
 
 .ladder-auto-badge.is-draggable {
-  cursor: ns-resize;
+  cursor: grab;
+}
+
+.ladder-auto-badge.is-draggable:active,
+.ladder-auto-target.is-trigger-dragging .ladder-auto-badge.is-draggable {
+  cursor: grabbing;
 }
 
 .ladder-auto-badge.is-expandable {
@@ -3080,6 +3362,10 @@ defineExpose({
   z-index: 48;
 }
 
+.ladder-order-row.is-order-editing {
+  z-index: 52;
+}
+
 .ladder-order-row.is-order-highlighted .ladder-order-line {
   border-top-width: 1.5px;
   border-color: #fbbf24;
@@ -3117,7 +3403,12 @@ defineExpose({
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
-  cursor: ns-resize;
+  cursor: grab;
+}
+
+.ladder-order-chip:not(.cursor-default):active,
+.ladder-order-row.is-order-dragging .ladder-order-chip {
+  cursor: grabbing;
 }
 
 .ladder-order-row.is-buy-order .ladder-order-chip {
@@ -3167,6 +3458,179 @@ defineExpose({
 
 .order-qty {
   color: var(--color-text-primary);
+}
+
+.order-qty-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text-primary);
+  font-size: 8.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.order-qty-btn:hover,
+.order-qty-btn.is-active {
+  border-color: rgba(110, 231, 183, 0.72);
+  background: rgba(32, 178, 108, 0.24);
+  color: #ffffff;
+}
+
+.order-qty-btn:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 1px;
+}
+
+.order-qty-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.is-order-qty-popover {
+  min-width: 232px;
+  max-width: 274px;
+}
+
+.order-qty-editor-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.order-qty-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(9, 13, 18, 0.92);
+}
+
+.order-qty-input-wrap:focus-within {
+  border-color: rgba(52, 211, 153, 0.72);
+}
+
+.order-qty-input-wrap.is-invalid {
+  border-color: rgba(246, 70, 93, 0.8);
+}
+
+.order-qty-input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  appearance: textfield;
+}
+
+.order-qty-input::-webkit-inner-spin-button,
+.order-qty-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.order-qty-affix {
+  margin-left: 4px;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: var(--color-text-dim);
+  white-space: nowrap;
+}
+
+.order-qty-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #a7f3d0;
+  font-size: 8.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.order-qty-switch:hover {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(32, 178, 108, 0.18);
+  color: #fff;
+}
+
+.order-qty-switch:focus-visible,
+.order-qty-action:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 1px;
+}
+
+.order-qty-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.order-qty-action.is-save {
+  border-color: rgba(32, 178, 108, 0.65);
+  background: rgba(32, 178, 108, 0.25);
+  color: #6ee7b7;
+}
+
+.order-qty-action.is-save:hover:not(:disabled) {
+  background: rgba(32, 178, 108, 0.42);
+  color: #fff;
+}
+
+.order-qty-action.is-cancel:hover:not(:disabled) {
+  border-color: rgba(246, 70, 93, 0.65);
+  background: rgba(246, 70, 93, 0.24);
+  color: #fda4af;
+}
+
+.order-qty-action:disabled,
+.order-qty-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.order-qty-hint {
+  margin: 0;
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.order-qty-hint.is-error {
+  color: #fda4af;
+}
+
+.order-qty-hint.is-preview {
+  color: #a7f3d0;
 }
 
 .order-pnl {

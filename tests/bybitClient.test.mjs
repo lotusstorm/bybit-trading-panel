@@ -299,4 +299,51 @@ describe('native Bybit V5 REST client helpers', () => {
       globalThis.WebSocket = origWS
     }
   })
+
+  test('BybitRestClient preserves HTTP statusCode on non-2xx responses and BybitPublicTickerStream does not leak heartbeat if onopen send fails', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async () => new Response(JSON.stringify({ retCode: 10005, retMsg: 'Permission denied' }), { status: 403, statusText: 'Forbidden' })
+    try {
+      const client = new BybitRestClient({ apiKey: 'k', apiSecret: 's', testnet: true })
+      let caught = null
+      try {
+        await client.getTickers({ category: 'spot', symbol: 'BTCUSDT' })
+      } catch (err) {
+        caught = err
+      }
+      assert.ok(caught)
+      assert.equal(caught.statusCode, 403)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
+    const { BybitPublicTickerStream } = await import('../server/exchanges/bybit/tickerStream.ts')
+    const origWS = globalThis.WebSocket
+    let openCalls = 0
+    let closeCalls = 0
+    class DropOnSendWS {
+      static OPEN = 1
+      readyState = 0
+      send() { throw new Error('socket closed mid-open') }
+      close() { this.readyState = 3 }
+    }
+    globalThis.WebSocket = DropOnSendWS
+    try {
+      const stream = new BybitPublicTickerStream(false, {
+        onOpen() { openCalls++ },
+        onTick() {},
+        onClose() { closeCalls++ },
+      })
+      stream.setSymbols(['BTCUSDT'])
+      // Transition from CONNECTING -> OPEN and fire onopen while ws.send throws inside syncSubscriptions()
+      stream.ws.readyState = 1
+      stream.ws.onopen()
+      assert.equal(closeCalls, 1)
+      assert.equal(openCalls, 0)
+      assert.equal(stream.isOpen(), false)
+      assert.equal(stream.heartbeatTimer, undefined)
+    } finally {
+      globalThis.WebSocket = origWS
+    }
+  })
 })
