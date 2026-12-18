@@ -516,3 +516,144 @@ test('notifyTelegram is a no-op when unconfigured, sends alerts when configured,
     }
   }
 })
+
+test('trailing_buy with autoCover places 60% limit sell + 40% ATR trailing sell using netFilledQty and survives limit failure', async () => {
+  const { exchange, scope } = fixture()
+  const limitCalls = []
+  exchange.createLimitOrder = async order => {
+    limitCalls.push(order)
+    return { orderId: 'lim-1' }
+  }
+  exchange.getOrderState = async () => ({
+    status: 'filled',
+    orderId: 'buy-777',
+    orderedQty: 100,
+    filledQty: 2.0,
+    netFilledQty: 1.99, // e.g. after 0.5% base-coin fee
+    filledValue: 100,
+    avgPrice: 50,
+    updatedAt: Date.now(),
+  })
+
+  const buyRule = upsertServerTrigger({
+    id: 'buy-autocover-1',
+    exchangeId: scope,
+    pair,
+    blockId: 'buy_trailing',
+    sourceOrderIds: [],
+    mode: 'trailing_buy',
+    entryPrice: 50,
+    targetPrice: 50,
+    qty: 0,
+    quoteAmount: 100,
+    profitPct: 0,
+    trailPct: 1.5,
+    trailStrategy: 'atr',
+    atrPreset: 'balanced',
+    autoCover: { limitPct: 5.5, limitSharePct: 60, trlPct: 10.5, atrPreset: 'balanced' },
+  })
+
+  const settled = await executeMarket(exchange, buyRule, 50)
+  assert.equal(settled.status, 'triggered')
+  assert.equal(limitCalls.length, 1)
+  assert.equal(limitCalls[0].side, 'Sell')
+  assert.equal(limitCalls[0].qty, '1.19') // floor(1.99 * 0.6, 0.01)
+  assert.equal(limitCalls[0].price, '52.75') // 50 * 1.055
+  assert.ok(limitCalls[0].orderLinkId?.startsWith('blk_buy777_'))
+
+  const allAfter = listServerTriggers(pair, scope)
+  const trlCover = allAfter.find(r => r.status === 'active' && r.mode === 'trailing' && r.blockId === 'order-buy-777')
+  assert.ok(trlCover, 'expected 40% ATR trailing sell rule to be created')
+  assert.equal(trlCover.qty, 0.8) // 1.99 - 1.19 = 0.80
+  assert.equal(trlCover.blockQty, 1.99)
+  assert.equal(trlCover.targetPrice, 55.25) // 50 * 1.105
+  assert.equal(trlCover.trailStrategy, 'atr')
+  assert.equal(trlCover.atrPreset, 'balanced')
+  assert.deepEqual(trlCover.sourceOrderIds, ['order-buy-777'])
+
+  // Limit order failure must not undo buy fill or prevent TRL leg creation
+  exchange.createLimitOrder = async () => { throw new Error('simulated limit fail') }
+  exchange.getOrderState = async () => ({
+    status: 'filled',
+    orderId: 'buy-888',
+    orderedQty: 100,
+    filledQty: 2.0,
+    netFilledQty: 1.98,
+    filledValue: 100,
+    avgPrice: 50,
+    updatedAt: Date.now(),
+  })
+  const buyRule2 = upsertServerTrigger({
+    id: 'buy-autocover-2',
+    exchangeId: scope,
+    pair,
+    blockId: 'buy_trailing',
+    sourceOrderIds: [],
+    mode: 'trailing_buy',
+    entryPrice: 50,
+    targetPrice: 50,
+    qty: 0,
+    quoteAmount: 100,
+    profitPct: 0,
+    trailPct: 1.5,
+    autoCover: { limitPct: 5.5, limitSharePct: 60, trlPct: 10.5, atrPreset: 'balanced' },
+  })
+  const settled2 = await executeMarket(exchange, buyRule2, 50)
+  assert.equal(settled2.status, 'triggered')
+  const trlCover2 = listServerTriggers(pair, scope).find(r => r.status === 'active' && r.blockId === 'order-buy-888')
+  assert.ok(trlCover2, 'TRL leg should still be created even if Limit leg fails')
+})
+
+test('BybitServerExchange.getOrderState deducts base-coin buy fee into netFilledQty', async () => {
+  const adapter = new BybitServerExchange({ apiKey: 'k', apiSecret: 's', testnet: true })
+  adapter.client.lookupOrder = async () => ({
+    retCode: 0,
+    retMsg: 'OK',
+    result: {
+      list: [{
+        orderId: '999',
+        orderLinkId: 'tb_1',
+        symbol: 'BTCUSDT',
+        side: 'Buy',
+        price: '0',
+        qty: '100',
+        orderStatus: 'Filled',
+        cumExecQty: '0.002000',
+        cumExecValue: '90',
+        avgPrice: '45000',
+        cumFeeDetail: { BTC: '0.000002' },
+        updatedTime: '1700000000000',
+      }],
+    },
+  })
+  const state = await adapter.getOrderState({ symbol: 'BTCUSDT', orderId: '999' })
+  assert.ok(state)
+  assert.equal(state.filledQty, 0.002)
+  assert.ok(Math.abs(state.netFilledQty - 0.001998) < 1e-12)
+
+  // Non-base fee token in cumFeeDetail (e.g. MNT) must NOT fall back to subtracting cumExecFee from base qty
+  adapter.client.lookupOrder = async () => ({
+    retCode: 0,
+    retMsg: 'OK',
+    result: {
+      list: [{
+        orderId: '1000',
+        orderLinkId: 'tb_2',
+        symbol: 'SOLUSDT',
+        side: 'Buy',
+        price: '0',
+        qty: '100',
+        orderStatus: 'Filled',
+        cumExecQty: '2.0',
+        cumExecValue: '100',
+        cumExecFee: '0.15',
+        cumFeeDetail: { MNT: '0.15' },
+        avgPrice: '50',
+        updatedTime: '1700000000000',
+      }],
+    },
+  })
+  const mntState = await adapter.getOrderState({ symbol: 'SOLUSDT', orderId: '1000' })
+  assert.ok(mntState)
+  assert.equal(mntState.netFilledQty, 2.0)
+})

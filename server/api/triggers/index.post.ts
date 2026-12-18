@@ -24,8 +24,10 @@ import {
   getTriggerEditConflict,
   MAX_TRAIL_PCT,
   MIN_TRAIL_PCT,
+  normalizeAutoCoverConfig,
   resolveAtrPreset,
   type AtrTrailPreset,
+  type AutoCoverConfig,
   type ServerTriggerMode,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
@@ -133,6 +135,17 @@ export default defineEventHandler(async (event) => {
     }
     verifyEdit()
 
+    let autoCover: AutoCoverConfig | null | undefined
+    if (body.autoCover === null || body.autoCover === false) {
+      autoCover = null
+    } else if (body.autoCover !== undefined) {
+      const normalizedCover = normalizeAutoCoverConfig(body.autoCover)
+      if (!normalizedCover) {
+        throw createError({ statusCode: 400, statusMessage: 'Некорректные параметры авто-тейка' })
+      }
+      autoCover = normalizedCover
+    }
+
     const rule = upsertServerTrigger({
       id: rawId || undefined,
       exchangeId: exchange.storageId,
@@ -151,6 +164,7 @@ export default defineEventHandler(async (event) => {
       atrValue: volatility?.atr,
       atrPct: volatility?.atrPct,
       antiKnifeActive: trailStrategy === 'atr' ? (volatility ? Boolean(volatility.fallingKnife) : existingBuyRule?.antiKnifeActive) : undefined,
+      autoCover,
     })
 
     return { success: true, rule }

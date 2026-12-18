@@ -9,6 +9,7 @@ import {
   MIN_TRAIL_PCT,
   resolveAtrPreset,
   type AtrTrailPreset,
+  type AutoCoverConfig,
   type ServerAutoTriggerRule,
   type ServerTriggerMode,
   type TrailStrategy,
@@ -249,6 +250,7 @@ export const upsertServerTrigger = (input: {
   atrValue?: number
   atrPct?: number
   antiKnifeActive?: boolean
+  autoCover?: AutoCoverConfig | null
 }): ServerAutoTriggerRule => {
   const key = resolveExchangeKey(input.exchangeId)
   const pair = input.pair.trim().toUpperCase()
@@ -282,6 +284,9 @@ export const upsertServerTrigger = (input: {
   const resolvedAntiKnife = isAtr && isBuy
     ? (input.antiKnifeActive !== undefined ? Boolean(input.antiKnifeActive) : Boolean(existingItem?.antiKnifeActive))
     : undefined
+  const resolvedAutoCover: AutoCoverConfig | undefined = isBuy
+    ? (input.autoCover === null ? undefined : (input.autoCover ?? existingItem?.autoCover))
+    : undefined
 
   const isQuoteBuy = isQuoteBuyTrigger({ mode: input.mode, quoteAmount: input.quoteAmount })
   const normalizedBlockQty = !isBuy && input.blockQty && Number.isFinite(input.blockQty) && input.blockQty > 0
@@ -307,6 +312,7 @@ export const upsertServerTrigger = (input: {
     atrValue: resolvedAtrValue,
     atrPct: resolvedAtrPct,
     antiKnifeActive: resolvedAntiKnife,
+    autoCover: resolvedAutoCover,
     breachStartedAt: 0,
     armed: false,
     highWater: 0,

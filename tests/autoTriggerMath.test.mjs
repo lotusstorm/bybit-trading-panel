@@ -21,6 +21,8 @@ import {
   isDuplicateOrderLinkError,
   isQuoteBuyTrigger,
   isTransientExecutionError,
+  normalizeAutoCoverConfig,
+  planAutoCoverLegs,
   reconcileSiblingSellTriggersAfterExecution,
 } from '../utils/autoTriggerMath.ts'
 
@@ -1095,5 +1097,87 @@ describe('server auto-trigger and trailing math', () => {
       assert.equal(evaluateTriggerRule(b0.rule, rule.trailStopPrice * 1.0001, 24_000).shouldExecute, false)
       assert.equal(evaluateTriggerRule(b0.rule, rule.trailStopPrice * 1.0001, 30_000).shouldExecute, true)
     }
+  })
+
+  test('normalizeAutoCoverConfig validates profit bounds and share ratios', () => {
+    assert.deepEqual(
+      normalizeAutoCoverConfig({ limitPct: 5.5, trlPct: 10.5 }),
+      { limitPct: 5.5, limitSharePct: 60, trlPct: 10.5, atrPreset: 'balanced' }
+    )
+    assert.deepEqual(
+      normalizeAutoCoverConfig({ limitPct: 4, limitSharePct: 50, trlPct: 12, atrPreset: 'tight' }),
+      { limitPct: 4, limitSharePct: 50, trlPct: 12, atrPreset: 'tight' }
+    )
+    assert.equal(normalizeAutoCoverConfig(null), undefined)
+    assert.equal(normalizeAutoCoverConfig({ limitPct: 0.1, trlPct: 10 }), undefined)
+    assert.equal(normalizeAutoCoverConfig({ limitPct: 5, trlPct: 600 }), undefined)
+    assert.equal(normalizeAutoCoverConfig({ limitPct: 5, limitSharePct: 120, trlPct: 10 }), undefined)
+    assert.equal(normalizeAutoCoverConfig({ limitPct: 5, limitSharePct: null, trlPct: 10 }), undefined)
+    assert.equal(normalizeAutoCoverConfig({ limitPct: 5, limitSharePct: '', trlPct: 10 }), undefined)
+  })
+
+  test('planAutoCoverLegs splits 60/40 cleanly and falls back to single leg or empty below exchange minimums', () => {
+    const config = { limitPct: 5.5, limitSharePct: 60, trlPct: 10.5, atrPreset: 'balanced' }
+    const split = planAutoCoverLegs({
+      entryPrice: 56.0,
+      qty: 1.0,
+      livePrice: 56.1,
+      config,
+      tickSize: '0.01',
+      qtyStep: '0.001',
+      minOrderQty: 0.01,
+      minOrderAmt: 5,
+      estimatedTrailPct: 1.5,
+    })
+    assert.equal(split.limitQty, 0.6)
+    assert.equal(split.trlQty, 0.4)
+    assert.equal(split.limitPrice, 59.08)
+    assert.equal(split.trlPrice, 61.88)
+    assert.equal(split.atrPreset, 'balanced')
+
+    // Small block ($9): 40% leg ($3.60) is below $5 minOrderAmt -> single full TRL leg
+    const small = planAutoCoverLegs({
+      entryPrice: 56.0,
+      qty: 0.16,
+      livePrice: 56.0,
+      config,
+      tickSize: '0.01',
+      qtyStep: '0.001',
+      minOrderQty: 0.01,
+      minOrderAmt: 5,
+      estimatedTrailPct: 1.5,
+    })
+    assert.equal(small.limitQty, 0)
+    assert.equal(small.trlQty, 0.16)
+
+    // Dust block ($3): below $5 minOrderAmt -> no legs
+    const dust = planAutoCoverLegs({
+      entryPrice: 56.0,
+      qty: 0.05,
+      livePrice: 56.0,
+      config,
+      tickSize: '0.01',
+      qtyStep: '0.001',
+      minOrderQty: 0.01,
+      minOrderAmt: 5,
+    })
+    assert.equal(dust.limitQty, 0)
+    assert.equal(dust.trlQty, 0)
+
+    // Scientific notation tickSize (meme coins, e.g. '1e-7') must preserve precision instead of rounding to 0
+    const meme = planAutoCoverLegs({
+      entryPrice: 0.00001,
+      qty: 2_000_000,
+      livePrice: 0.00001,
+      config,
+      tickSize: '1e-7',
+      qtyStep: '100',
+      minOrderQty: 1000,
+      minOrderAmt: 5,
+    })
+    assert.equal(meme.limitQty, 1_200_000)
+    assert.equal(meme.trlQty, 800_000)
+    assert.ok(Math.abs(meme.limitPrice - 0.0000106) < 1e-12)
+    assert.ok(Math.abs(meme.trlPrice - 0.0000111) < 1e-12)
   })
 })

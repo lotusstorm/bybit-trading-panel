@@ -31,6 +31,9 @@ export interface BybitActiveOrderItem {
   symbol?: string
   cumExecQty?: string
   cumExecValue?: string
+  cumExecFee?: string
+  feeCurrency?: string
+  cumFeeDetail?: Record<string, string>
   avgPrice?: string
   updatedTime?: string
 }

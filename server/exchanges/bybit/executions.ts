@@ -13,7 +13,7 @@ type BybitExecution = BybitExecutionItem
 
 const QUOTE_SUFFIXES = ['USDT', 'USDC', 'USDE', 'USD', 'EUR', 'DAI', 'BTC', 'ETH'] as const
 
-const extractBaseCoin = (symbol: string): string => {
+export const extractBaseCoin = (symbol: string): string => {
   const upper = symbol.trim().toUpperCase()
   for (const quote of QUOTE_SUFFIXES) {
     if (upper.endsWith(quote) && upper.length > quote.length) {

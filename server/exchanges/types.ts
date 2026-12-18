@@ -25,6 +25,8 @@ export interface OrderState {
   status: 'open' | 'filled' | 'cancelled' | 'rejected'
   orderedQty: number
   filledQty: number
+  /** Base quantity actually received after base-coin buy fees (when reported by the exchange). */
+  netFilledQty?: number
   filledValue: number
   avgPrice: number
   updatedAt: number

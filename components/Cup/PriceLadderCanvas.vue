@@ -517,6 +517,7 @@ import {
   isQuoteBuyTrigger,
   resolveAtrPreset,
   type AtrTrailPreset,
+  type AutoCoverConfig,
   type ServerAutoTriggerRule,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
@@ -811,6 +812,7 @@ interface LadderDisplayTrigger {
   atrPreset?: AtrTrailPreset
   atrPct?: number
   antiKnifeActive?: boolean
+  autoCover?: AutoCoverConfig
   breachStartedAt?: number
   qty: number
   quoteAmount?: number
@@ -1017,6 +1019,7 @@ const activeServerTriggerRules = computed<LadderDisplayTrigger[]>(() => {
         atrPreset: srv.atrPreset,
         atrPct: srv.atrPct,
         antiKnifeActive: srv.antiKnifeActive,
+        autoCover: srv.autoCover,
         breachStartedAt: srv.breachStartedAt,
         qty: srv.qty,
         quoteAmount: srv.quoteAmount,
@@ -1453,17 +1456,20 @@ const getRuleTooltip = (rule: LadderDisplayTrigger) => {
     ? ` · ATR (${ATR_TRAIL_PRESETS[resolveAtrPreset(rule.atrPreset)].label}, 15m${rule.atrPct ? ` ${trimFixed(rule.atrPct, 2)}%` : ''}) · ${wickText}`
     : ''
   const breachNote = rule.breachStartedAt && rule.breachStartedAt > 0 ? ' · подтверждение пробоя...' : ''
+  const coverNote = rule.mode === 'trailing_buy' && rule.autoCover
+    ? ` · Авто-тейк ${rule.autoCover.limitSharePct}/${100 - rule.autoCover.limitSharePct} (+${rule.autoCover.limitPct}%/+${rule.autoCover.trlPct}%)`
+    : ''
   if (!isTriggerDraggable(rule)) {
     if (rule.mode === 'trailing_buy') {
       const low = rule.lowWater && rule.lowWater > 0 ? rule.lowWater : rule.targetPrice
-      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 2)}%${atrNote}${breachNote} · Нажми, чтобы изменить`
+      return `Трейл-покупка активна · дно ${formatAxisPrice(low)} · отскок +${trimFixed(rule.trailPct ?? 1.5, 2)}%${atrNote}${coverNote}${breachNote} · Нажми, чтобы изменить`
     }
     const baseEntry = getRuleBaseEntry(rule)
     const entryPart = baseEntry > 0 ? ` · вход ${formatAxisPrice(baseEntry)}` : ''
     const highPart = rule.highWater && rule.highWater > 0 ? ` · пик ${formatAxisPrice(rule.highWater)}` : ''
     return `Трейлинг активен${entryPart}${highPart} · стоп −${trimFixed(rule.trailPct ?? 1.5, 2)}%${atrNote}${breachNote} · Нажми, чтобы изменить`
   }
-  return `Потяни вверх/вниз, чтобы изменить цену активации триггера${atrNote}`
+  return `Потяни вверх/вниз, чтобы изменить цену активации триггера${atrNote}${coverNote}`
 }
 
 const getRuleDisplayLabel = (rule: LadderDisplayTrigger) => {

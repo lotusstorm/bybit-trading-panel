@@ -182,6 +182,24 @@
         </button>
       </div>
 
+      <div class="quick-autocover-box">
+        <label class="quick-autocover-toggle">
+          <input v-model="autoCoverEnabled" type="checkbox" class="quick-autocover-checkbox">
+          <span class="quick-autocover-title">Авто-тейк 60/40</span>
+          <span class="quick-autocover-desc">после покупки 24/7</span>
+        </label>
+        <div v-if="autoCoverEnabled" class="quick-buy-fields">
+          <label class="quick-autocover-field">
+            <span>60% Лим +%</span>
+            <input v-model.number="autoCoverLimitPct" type="number" step="0.5" min="0.5" max="500">
+          </label>
+          <label class="quick-autocover-field">
+            <span>40% TRL +%</span>
+            <input v-model.number="autoCoverTrlPct" type="number" step="0.5" min="0.5" max="500">
+          </label>
+        </div>
+      </div>
+
       <p v-if="trailingBuyHint" class="quick-trail-hint">{{ trailingBuyHint }}</p>
     </template>
 
@@ -256,8 +274,11 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import type { InstrumentRules, SpotVolatilitySnapshot } from '~/types'
 import {
   ATR_PRESET_LIST,
+  DEFAULT_AUTO_COVER_CONFIG,
   getAtrPresetPreviewPct,
+  normalizeAutoCoverConfig,
   type AtrTrailPreset,
+  type AutoCoverConfig,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
 import {
@@ -294,6 +315,7 @@ const emit = defineEmits<{
     atrPreset?: AtrTrailPreset
     quoteAmount?: number
     qty?: number
+    autoCover?: AutoCoverConfig
   }]
   'preview-levels': [levels: GridBuyLevel[]]
   'preview-be': [nextBePrice: number]
@@ -307,7 +329,19 @@ const gridStepPct = ref(2)
 const gridLevelsCount = ref(3)
 const trailBouncePct = ref(1.5)
 const trailStrategy = ref<TrailStrategy>('atr')
-const atrPreset = ref<AtrTrailPreset>('wide')
+const atrPreset = ref<AtrTrailPreset>('balanced')
+const autoCoverEnabled = ref(true)
+const autoCoverLimitPct = ref(DEFAULT_AUTO_COVER_CONFIG.limitPct)
+const autoCoverTrlPct = ref(DEFAULT_AUTO_COVER_CONFIG.trlPct)
+const normalizedAutoCover = computed(() => {
+  if (orderMode.value !== 'trailing_buy' || !autoCoverEnabled.value) return undefined
+  return normalizeAutoCoverConfig({
+    limitPct: autoCoverLimitPct.value,
+    limitSharePct: DEFAULT_AUTO_COVER_CONFIG.limitSharePct,
+    trlPct: autoCoverTrlPct.value,
+    atrPreset: 'balanced',
+  })
+})
 
 const getAtrPresetPct = (preset: AtrTrailPreset) => {
   return getAtrPresetPreviewPct(preset, props.volatility?.atrPct, Boolean(props.volatility?.fallingKnife))
@@ -432,6 +466,9 @@ const blockingValidationWarning = computed(() => {
     if (!Number.isFinite(bounce) || bounce < 0.2 || bounce > 30) {
       return 'Отскок должен быть от 0.2% до 30%'
     }
+  }
+  if (orderMode.value === 'trailing_buy' && autoCoverEnabled.value && !normalizedAutoCover.value) {
+    return 'Авто-тейк: профит должен быть от 0.5% до 500%'
   }
   const qtyStep = props.instrumentRules?.qtyStep
   const minQty = props.instrumentRules?.minOrderQty ?? 0
@@ -582,6 +619,7 @@ const submitBuy = () => {
     const strategyFields = {
       trailStrategy: trailStrategy.value,
       atrPreset: trailStrategy.value === 'atr' ? atrPreset.value : undefined,
+      autoCover: normalizedAutoCover.value,
     }
     if (inputMode.value === 'coin') {
       emit('submit-trailing-buy', {
@@ -957,6 +995,82 @@ const submitBuy = () => {
   border-color: rgba(20, 184, 166, 0.65);
   background: rgba(20, 184, 166, 0.16);
   color: #5eead4;
+}
+
+.quick-autocover-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(20, 184, 166, 0.28);
+  background: rgba(20, 184, 166, 0.08);
+}
+
+.quick-autocover-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 22px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.quick-autocover-checkbox {
+  accent-color: #14b8a6;
+  inline-size: 13px;
+  block-size: 13px;
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.quick-autocover-checkbox:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.quick-autocover-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #99f6e4;
+}
+
+.quick-autocover-desc {
+  margin-left: auto;
+  font-size: 8.5px;
+  font-weight: 600;
+  color: var(--color-text-dim);
+}
+
+.quick-autocover-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--color-text-dim);
+}
+
+.quick-autocover-field input {
+  width: 54px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--color-border-hover);
+  background: var(--color-bg-base);
+  color: var(--color-text-primary);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.quick-autocover-field input:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+  border-color: #14b8a6;
 }
 
 .quick-trail-hint {

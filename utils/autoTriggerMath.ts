@@ -1,11 +1,28 @@
 import type { SpotKlineCandle, SpotVolatilitySnapshot } from '~/types'
-import { floorQtyToStep } from '~/utils/numberFormat'
+import { floorQtyToStep, getStepDecimals } from '~/utils/numberFormat'
 
 export type ServerTriggerMode = 'auto' | 'trailing' | 'trailing_buy'
 type ServerTriggerSide = 'sell' | 'buy'
 type ServerTriggerStatus = 'active' | 'pending' | 'triggered' | 'failed'
 export type TrailStrategy = 'fixed' | 'atr'
 export type AtrTrailPreset = 'tight' | 'balanced' | 'wide'
+
+export interface AutoCoverConfig {
+  limitPct: number
+  limitSharePct: number
+  trlPct: number
+  atrPreset?: AtrTrailPreset
+}
+
+export const DEFAULT_AUTO_COVER_CONFIG: AutoCoverConfig = {
+  limitPct: 5.5,
+  limitSharePct: 60,
+  trlPct: 10.5,
+  atrPreset: 'balanced',
+}
+
+const AUTO_COVER_MIN_PROFIT_PCT = 0.5
+const AUTO_COVER_MAX_PROFIT_PCT = 500
 
 export const ATR_PERIOD = 14
 export const ATR_INTERVAL_MINUTES = 15
@@ -70,6 +87,113 @@ export const resolveAtrPreset = (value: unknown): AtrTrailPreset => {
   return 'balanced'
 }
 
+export const normalizeAutoCoverConfig = (value: unknown): AutoCoverConfig | undefined => {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  const readNum = (v: unknown) => (typeof v === 'number' || (typeof v === 'string' && v.trim().length > 0) ? Number(v) : Number.NaN)
+  const limitPct = readNum(raw.limitPct)
+  const trlPct = readNum(raw.trlPct)
+  const limitSharePct = raw.limitSharePct === undefined ? DEFAULT_AUTO_COVER_CONFIG.limitSharePct : readNum(raw.limitSharePct)
+  if (
+    !Number.isFinite(limitPct) || limitPct < AUTO_COVER_MIN_PROFIT_PCT || limitPct > AUTO_COVER_MAX_PROFIT_PCT
+    || !Number.isFinite(trlPct) || trlPct < AUTO_COVER_MIN_PROFIT_PCT || trlPct > AUTO_COVER_MAX_PROFIT_PCT
+    || !Number.isFinite(limitSharePct) || limitSharePct < 0 || limitSharePct > 100
+  ) {
+    return undefined
+  }
+  return {
+    limitPct: Math.round(limitPct * 100) / 100,
+    limitSharePct: Math.round(limitSharePct),
+    trlPct: Math.round(trlPct * 100) / 100,
+    atrPreset: resolveAtrPreset(raw.atrPreset),
+  }
+}
+
+const ceilPriceToTick = (price: number, tickSize?: string): number => {
+  const step = Number(tickSize)
+  if (!Number.isFinite(step) || step <= 0) return price
+  const decimals = Math.min(18, Math.max(0, getStepDecimals(tickSize, 0)))
+  const quotient = price / step
+  const epsilon = Number.EPSILON * Math.max(1, Math.abs(quotient)) * 8
+  return Number((Math.ceil(quotient - epsilon) * step).toFixed(decimals))
+}
+
+export interface AutoCoverLegPlan {
+  limitQty: number
+  limitPrice: number
+  trlQty: number
+  trlPrice: number
+  atrPreset: AtrTrailPreset
+}
+
+/**
+ * Splits a newly filled buy quantity into a maker Limit Sell leg and a 24/7 ATR Trailing Sell leg,
+ * falling back cleanly to a single full leg if either split would breach exchange minimums.
+ */
+export const planAutoCoverLegs = ({
+  entryPrice,
+  qty,
+  livePrice,
+  config,
+  tickSize,
+  qtyStep,
+  minOrderQty = 0,
+  minOrderAmt = 0,
+  estimatedTrailPct = 1.5,
+}: {
+  entryPrice: number
+  qty: number
+  livePrice?: number
+  config: AutoCoverConfig
+  tickSize?: string
+  qtyStep?: string
+  minOrderQty?: number
+  minOrderAmt?: number
+  estimatedTrailPct?: number
+}): AutoCoverLegPlan => {
+  const atrPreset = resolveAtrPreset(config.atrPreset)
+  const empty: AutoCoverLegPlan = { limitQty: 0, limitPrice: 0, trlQty: 0, trlPrice: 0, atrPreset }
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(qty) || qty <= 0) return empty
+
+  const fullQty = floorQtyToStep(qty, qtyStep)
+  if (!(fullQty > 0) || (minOrderQty > 0 && fullQty < minOrderQty)) return empty
+
+  const refLive = Number.isFinite(livePrice) && livePrice! > 0 ? livePrice! : entryPrice
+  const limitPrice = ceilPriceToTick(Math.max(entryPrice * (1 + config.limitPct / 100), refLive * 1.002), tickSize)
+  const trlPrice = ceilPriceToTick(Math.max(entryPrice * (1 + config.trlPct / 100), refLive * 1.005), tickSize)
+  const safeTrailPct = Number.isFinite(estimatedTrailPct) && estimatedTrailPct > 0 ? Math.min(MAX_TRAIL_PCT, estimatedTrailPct) : 1.5
+  const estStopPrice = trlPrice * (1 - safeTrailPct / 100)
+  // Small 1% buffer above minOrderAmt prevents float boundary rejections
+  const minNotional = minOrderAmt > 0 ? minOrderAmt * 1.01 : 0
+
+  const isLimitValid = (q: number) =>
+    q > 0 && (minOrderQty <= 0 || q >= minOrderQty) && (minNotional <= 0 || q * limitPrice >= minNotional)
+  const isTrlValid = (q: number) =>
+    q > 0
+    && (minOrderQty <= 0 || q >= minOrderQty)
+    && (minNotional <= 0 || (q * refLive >= minNotional && q * trlPrice >= minNotional && q * estStopPrice >= minNotional))
+
+  if (config.limitSharePct >= 100) {
+    return isLimitValid(fullQty) ? { limitQty: fullQty, limitPrice, trlQty: 0, trlPrice, atrPreset } : empty
+  }
+  if (config.limitSharePct <= 0) {
+    return isTrlValid(fullQty) ? { limitQty: 0, limitPrice, trlQty: fullQty, trlPrice, atrPreset } : empty
+  }
+
+  const splitLimit = floorQtyToStep(fullQty * (config.limitSharePct / 100), qtyStep)
+  const splitTrl = floorQtyToStep(fullQty - splitLimit, qtyStep)
+  if (isLimitValid(splitLimit) && isTrlValid(splitTrl)) {
+    return { limitQty: splitLimit, limitPrice, trlQty: splitTrl, trlPrice, atrPreset }
+  }
+  if (isTrlValid(fullQty)) {
+    return { limitQty: 0, limitPrice, trlQty: fullQty, trlPrice, atrPreset }
+  }
+  if (isLimitValid(fullQty)) {
+    return { limitQty: fullQty, limitPrice, trlQty: 0, trlPrice, atrPreset }
+  }
+  return empty
+}
+
 export interface ServerAutoTriggerRule {
   id: string
   pair: string
@@ -90,6 +214,7 @@ export interface ServerAutoTriggerRule {
   atrValue?: number
   atrPct?: number
   antiKnifeActive?: boolean
+  autoCover?: AutoCoverConfig
   breachStartedAt?: number
   armed: boolean
   highWater: number

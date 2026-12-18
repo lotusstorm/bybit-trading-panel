@@ -237,6 +237,7 @@ import {
   resolveAtrPreset,
   sharesSellSources,
   type AtrTrailPreset,
+  type AutoCoverConfig,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
 import {
@@ -1182,6 +1183,7 @@ const handleEditAutoRule = async ({
         trailPct: existing.trailPct || 1.5,
         trailStrategy: existing.trailStrategy,
         atrPreset: existing.atrPreset,
+        autoCover: existing.autoCover,
       })
       await fetchServerTriggers()
       showToast('success', `Активация трейл-покупки перенесена на ${formatPrice(saved.targetPrice)}`)
@@ -1663,6 +1665,7 @@ const handleCreateTrailingBuy = async ({
   atrPreset,
   quoteAmount,
   qty,
+  autoCover,
 }: {
   activationPrice: number
   trailPct: number
@@ -1670,6 +1673,7 @@ const handleCreateTrailingBuy = async ({
   atrPreset?: AtrTrailPreset
   quoteAmount?: number
   qty?: number
+  autoCover?: AutoCoverConfig
 }) => {
   const pair = activePair.value
   const hasQuote = Boolean(quoteAmount && quoteAmount > 0)
@@ -1691,6 +1695,7 @@ const handleCreateTrailingBuy = async ({
       trailPct,
       trailStrategy,
       atrPreset: trailStrategy === 'atr' ? atrPreset : undefined,
+      autoCover,
     })
     await fetchServerTriggers()
     if (activePair.value === pair) closeQuickBuy()
@@ -1701,7 +1706,8 @@ const handleCreateTrailingBuy = async ({
     const trailTag = trailStrategy === 'atr'
       ? `ATR ${ATR_TRAIL_PRESETS[resolveAtrPreset(atrPreset)].shortLabel} +${trimFixed(savedPct, 1)}%`
       : `+${trimFixed(savedPct, 2)}%`
-    showToast('success', `Серверная трейл-покупка ${pair} ${sizeText} @ ${saved.targetPrice} (${trailTag}) включена`)
+    const coverTag = autoCover ? ` · Авто-тейк +${autoCover.limitPct}%/+${autoCover.trlPct}%` : ''
+    showToast('success', `Серверная трейл-покупка ${pair} ${sizeText} @ ${saved.targetPrice} (${trailTag}${coverTag}) включена`)
   } catch (error) {
     showToast('error', getStatusMessage(error, 'Не удалось создать трейл-покупку'))
   } finally {

@@ -4,6 +4,7 @@ import {
   isBuyTriggerRule,
   isQuoteBuyTrigger,
   type AtrTrailPreset,
+  type AutoCoverConfig,
   type ServerAutoTriggerRule,
   type ServerTriggerMode,
   type TrailStrategy,
@@ -25,6 +26,7 @@ interface UpsertTriggerPayload {
   trailPct: number
   trailStrategy?: TrailStrategy
   atrPreset?: AtrTrailPreset
+  autoCover?: AutoCoverConfig | null
 }
 
 export const useServerTriggers = ({

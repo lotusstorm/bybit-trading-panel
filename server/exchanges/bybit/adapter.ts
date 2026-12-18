@@ -12,7 +12,7 @@ import type {
   OrderState,
 } from '../types'
 import { BybitRestClient, type BybitActiveOrderItem } from './client'
-import { fetchBybitExecutionsRange } from './executions'
+import { extractBaseCoin, fetchBybitExecutionsRange } from './executions'
 import { BybitPublicTickerStream } from './tickerStream'
 import type { BalanceMode, ExchangeWsAuthPayload, InstrumentRules, OrderData, SpotKlineCandle, SpotTickerPrice, TradeData } from '~/types'
 import { OrderSide } from '~/utils/constants'
@@ -276,8 +276,20 @@ export class BybitServerExchange implements IServerExchange {
       if (!Number.isFinite(filledQty) || filledQty < 0 || !Number.isFinite(avgPrice)
         || (filledQty > 0 && avgPrice <= 0)
         || (['Filled', 'PartiallyFilledCanceled'].includes(item.orderStatus) && !(filledQty > 0))) return null
+      let netFilledQty = filledQty
+      if (item.side === 'Buy' && filledQty > 0) {
+        const baseCoin = extractBaseCoin(symbol)
+        const hasFeeDetail = Boolean(item.cumFeeDetail && typeof item.cumFeeDetail === 'object' && Object.keys(item.cumFeeDetail).length > 0)
+        const feeCurrency = item.feeCurrency?.trim().toUpperCase()
+        const rawBaseFee = hasFeeDetail
+          ? Number(item.cumFeeDetail![baseCoin] ?? 0)
+          : (!feeCurrency || feeCurrency === baseCoin ? Number(item.cumExecFee ?? 0) : 0)
+        if (Number.isFinite(rawBaseFee) && rawBaseFee > 0 && rawBaseFee < filledQty) {
+          netFilledQty = filledQty - rawBaseFee
+        }
+      }
       return {
-        orderId: item.orderId, status, orderedQty: Number(item.qty), filledQty,
+        orderId: item.orderId, status, orderedQty: Number(item.qty), filledQty, netFilledQty,
         filledValue: filledValue > 0 ? filledValue : avgPrice * filledQty,
         avgPrice, updatedAt: Number(item.updatedTime) || Date.now(),
       }
