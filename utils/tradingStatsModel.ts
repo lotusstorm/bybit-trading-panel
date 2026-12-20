@@ -18,12 +18,17 @@ interface DailyPnlBar {
   label: string
   pnlUsd: number
   count: number
+  qty: number
+  volumeUsd: number
 }
 
 interface EquityPoint {
   timestamp: number
   cumulativePnl: number
   deltaPnl: number
+  qty: number
+  volumeUsd: number
+  sellPrice: number
 }
 
 interface WalletReconciliation {
@@ -179,6 +184,9 @@ export const buildTradingStats = ({
       timestamp: deal.timestamp,
       cumulativePnl: realizedPnl,
       deltaPnl: deal.pnlUsd,
+      qty: deal.qty,
+      volumeUsd: deal.proceeds,
+      sellPrice: deal.sellPrice,
     })
   }
 
@@ -255,12 +263,16 @@ export const buildTradingStats = ({
     if (existing) {
       existing.pnlUsd += deal.pnlUsd
       existing.count += 1
+      existing.qty += deal.qty
+      existing.volumeUsd += deal.proceeds
     } else {
       dailyMap.set(dateKey, {
         dateKey,
         label: `${day}.${month}`,
         pnlUsd: deal.pnlUsd,
         count: 1,
+        qty: deal.qty,
+        volumeUsd: deal.proceeds,
       })
     }
   }

@@ -15,9 +15,9 @@ export interface AutoCoverConfig {
 }
 
 export const DEFAULT_AUTO_COVER_CONFIG: AutoCoverConfig = {
-  limitPct: 5.5,
+  limitPct: 3.5,
   limitSharePct: 60,
-  trlPct: 10.5,
+  trlPct: 6.5,
   atrPreset: 'balanced',
 }
 

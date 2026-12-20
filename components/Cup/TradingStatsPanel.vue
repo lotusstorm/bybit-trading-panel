@@ -187,31 +187,71 @@
         <!-- Pure SVG Realized PnL Curve -->
         <div class="stats-card">
           <div class="card-header">
-            <span class="card-title">Кривая реализованного PnL</span>
-            <span class="card-badge" :class="pnlTone(stats.realizedPnl)">
-              {{ formatSignedCurrency(stats.realizedPnl) }}$
+            <span class="card-title">
+              {{ activeCurvePoint ? formatDealTime(activeCurvePoint.point.timestamp) : 'Кривая реализованного PnL' }}
+            </span>
+            <span
+              class="card-badge"
+              :class="pnlTone(activeCurvePoint ? activeCurvePoint.point.cumulativePnl : stats.realizedPnl)">
+              <template v-if="activeCurvePoint">
+                {{ formatSignedCurrency(activeCurvePoint.point.cumulativePnl) }}$
+                <span class="card-badge-sub" :class="pnlTone(activeCurvePoint.point.deltaPnl)">
+                  ({{ formatSignedCurrency(activeCurvePoint.point.deltaPnl) }}$)
+                </span>
+              </template>
+              <template v-else>{{ formatSignedCurrency(stats.realizedPnl) }}$</template>
             </span>
           </div>
 
-          <div v-if="stats.equityCurve.length >= 2" class="curve-box">
-            <svg viewBox="0 0 340 84" preserveAspectRatio="none" class="curve-svg">
-              <defs>
-                <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" :stop-color="curveColor" stop-opacity="0.28" />
-                  <stop offset="100%" :stop-color="curveColor" stop-opacity="0.01" />
-                </linearGradient>
-              </defs>
-              <line
-                x1="0"
-                :y1="curveGeometry.zeroY"
-                x2="340"
-                :y2="curveGeometry.zeroY"
-                stroke="rgba(255,255,255,0.12)"
-                stroke-dasharray="3 3"
-                stroke-width="1" />
-              <path :d="curveGeometry.areaPath" :fill="`url(#${gradientId})`" />
-              <path :d="curveGeometry.linePath" :stroke="curveColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
-            </svg>
+          <div v-if="stats.equityCurve.length >= 2" class="daily-box">
+            <div
+              class="chart-stage is-curve"
+              @pointermove="onCurvePointerMove"
+              @pointerdown="onCurvePointerMove"
+              @pointerleave="hoveredCurveIdx = null"
+              @pointercancel="hoveredCurveIdx = null">
+              <svg viewBox="0 0 340 84" preserveAspectRatio="none" class="curve-svg">
+                <defs>
+                  <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" :stop-color="curveColor" stop-opacity="0.28" />
+                    <stop offset="100%" :stop-color="curveColor" stop-opacity="0.01" />
+                  </linearGradient>
+                </defs>
+                <line
+                  x1="0"
+                  :y1="curveGeometry.zeroY"
+                  x2="340"
+                  :y2="curveGeometry.zeroY"
+                  stroke="rgba(255,255,255,0.12)"
+                  stroke-dasharray="3 3"
+                  stroke-width="1" />
+                <path :d="curveGeometry.areaPath" :fill="`url(#${gradientId})`" />
+                <path :d="curveGeometry.linePath" :stroke="curveColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+              </svg>
+              <template v-if="activeCurvePoint">
+                <div class="chart-crosshair-v" :style="{ left: `${activeCurvePoint.xPct}%` }" aria-hidden="true" />
+                <div
+                  class="chart-active-dot"
+                  :class="activeCurvePoint.point.deltaPnl >= 0 ? 'is-win' : 'is-loss'"
+                  :style="{ left: `${activeCurvePoint.xPct}%`, top: `${activeCurvePoint.yPct}%` }"
+                  aria-hidden="true" />
+              </template>
+            </div>
+            <div class="daily-axis">
+              <template v-if="activeCurvePoint">
+                <span class="chart-readout-val">
+                  Объём: <strong>${{ compactNumberFormatter.format(activeCurvePoint.point.volumeUsd) }}</strong>
+                  ({{ formatQty(activeCurvePoint.point.qty) }} {{ baseCoin }})
+                </span>
+                <span v-if="activeCurvePoint.point.sellPrice > 0" class="chart-readout-val">
+                  @ <strong>{{ formatPrice(activeCurvePoint.point.sellPrice) }}</strong>
+                </span>
+              </template>
+              <template v-else>
+                <span>{{ formatAxisDate(stats.equityCurve[0]?.timestamp ?? 0) }}</span>
+                <span>{{ formatAxisDate(stats.equityCurve[stats.equityCurve.length - 1]?.timestamp ?? 0) }}</span>
+              </template>
+            </div>
           </div>
           <div v-else class="curve-empty">
             Недостаточно закрытых продаж для построения кривой
@@ -221,34 +261,64 @@
         <!-- Daily PnL Histogram (SVG bars) -->
         <div class="stats-card">
           <div class="card-header">
-            <span class="card-title">PnL по дням</span>
-            <span class="card-badge text-text-dim">{{ stats.dailyPnlBars.length }} дн.</span>
+            <span class="card-title">
+              {{ activeDailyBar ? `${activeDailyBar.label} · ${activeDailyBar.count} сд.` : 'PnL по дням' }}
+            </span>
+            <span
+              class="card-badge"
+              :class="activeDailyBar ? pnlTone(activeDailyBar.pnlUsd) : 'text-text-dim'">
+              {{ activeDailyBar ? `${formatSignedCurrency(activeDailyBar.pnlUsd)}$` : `${stats.dailyPnlBars.length} дн.` }}
+            </span>
           </div>
 
           <div v-if="stats.dailyPnlBars.length > 0" class="daily-box">
-            <svg viewBox="0 0 340 72" preserveAspectRatio="none" class="curve-svg">
-              <line
-                x1="0"
-                :y1="dailyGeometry.zeroY"
-                x2="340"
-                :y2="dailyGeometry.zeroY"
-                stroke="rgba(255,255,255,0.12)"
-                stroke-width="1" />
-              <g v-for="bar in dailyGeometry.bars" :key="bar.dateKey">
+            <div
+              class="chart-stage is-daily"
+              @pointermove="onDailyPointerMove"
+              @pointerdown="onDailyPointerMove"
+              @pointerleave="hoveredDayIdx = null"
+              @pointercancel="hoveredDayIdx = null">
+              <svg viewBox="0 0 340 72" preserveAspectRatio="none" class="curve-svg">
                 <rect
+                  v-if="activeDailyBar"
+                  :x="activeDailyBar.spotX"
+                  y="0"
+                  :width="activeDailyBar.spotW"
+                  height="72"
+                  fill="rgba(255,255,255,0.055)"
+                  rx="2" />
+                <line
+                  x1="0"
+                  :y1="dailyGeometry.zeroY"
+                  x2="340"
+                  :y2="dailyGeometry.zeroY"
+                  stroke="rgba(255,255,255,0.12)"
+                  stroke-width="1" />
+                <rect
+                  v-for="(bar, idx) in dailyGeometry.bars"
+                  :key="bar.dateKey"
                   :x="bar.x"
                   :y="bar.y"
                   :width="bar.w"
                   :height="bar.h"
                   :fill="bar.pnlUsd >= 0 ? '#20b26c' : '#f6465d'"
-                  rx="2">
-                  <title>{{ bar.label }}: {{ formatSignedCurrency(bar.pnlUsd) }}$ ({{ bar.count }} сд.)</title>
-                </rect>
-              </g>
-            </svg>
+                  :fill-opacity="hoveredDayIdx === null || hoveredDayIdx === idx ? 1 : 0.38"
+                  rx="2" />
+              </svg>
+            </div>
             <div class="daily-axis">
-              <span>{{ stats.dailyPnlBars[0]?.label }}</span>
-              <span>{{ stats.dailyPnlBars[stats.dailyPnlBars.length - 1]?.label }}</span>
+              <template v-if="activeDailyBar">
+                <span class="chart-readout-val">
+                  Объём: <strong>${{ compactNumberFormatter.format(activeDailyBar.volumeUsd) }}</strong>
+                </span>
+                <span class="chart-readout-val">
+                  <strong>{{ formatQty(activeDailyBar.qty) }}</strong> {{ baseCoin }}
+                </span>
+              </template>
+              <template v-else>
+                <span>{{ stats.dailyPnlBars[0]?.label }}</span>
+                <span>{{ stats.dailyPnlBars[stats.dailyPnlBars.length - 1]?.label }}</span>
+              </template>
             </div>
           </div>
           <div v-else class="curve-empty">
@@ -433,7 +503,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import type { InstrumentRules } from '~/types'
 import {
   compactNumberFormatter,
@@ -486,7 +556,9 @@ const emit = defineEmits<{
 const scope = ref<'pair' | 'portfolio'>('pair')
 const dealFilter = ref<'all' | 'win' | 'loss'>('all')
 const showAllDeals = ref(false)
-const gradientId = `pnl-curve-grad-${Math.random().toString(36).slice(2, 7)}`
+const hoveredCurveIdx = ref<number | null>(null)
+const hoveredDayIdx = ref<number | null>(null)
+const gradientId = useId()
 
 // Intermediate ref-preserving selectors so live-price ticks don't re-run SVG geometry or deal filtering
 const allClosedDeals = computed(() => props.stats.allClosedDeals ?? props.stats.recentClosedDeals)
@@ -567,10 +639,11 @@ const curveGeometry = computed(() => {
   const pts = equityCurve.value
   const width = 340
   const height = 84
+  const padX = 4
   const padY = 8
 
   if (pts.length < 2) {
-    return { linePath: '', areaPath: '', zeroY: height / 2 }
+    return { linePath: '', areaPath: '', zeroY: height / 2, points: [] }
   }
 
   const values = [0, ...pts.map(p => p.cumulativePnl)]
@@ -583,17 +656,24 @@ const curveGeometry = computed(() => {
     return padY + ratio * (height - padY * 2)
   }
 
-  const coords = pts.map((pt, index) => {
-    const x = (index / (pts.length - 1)) * width
-    const y = mapY(pt.cumulativePnl)
-    return { x, y }
+  const usableW = width - padX * 2
+  const points = pts.map((point, index) => {
+    const x = padX + (index / (pts.length - 1)) * usableW
+    const y = mapY(point.cumulativePnl)
+    return {
+      point,
+      x,
+      y,
+      xPct: (x / width) * 100,
+      yPct: (y / height) * 100,
+    }
   })
 
   const zeroY = mapY(0)
-  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
-  const areaPath = `${linePath} L${width},${height} L0,${height} Z`
+  const linePath = points.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')
+  const areaPath = `${linePath} L${(width - padX).toFixed(1)},${height} L${padX.toFixed(1)},${height} Z`
 
-  return { linePath, areaPath, zeroY }
+  return { linePath, areaPath, zeroY, points }
 })
 
 const dailyGeometry = computed(() => {
@@ -613,17 +693,69 @@ const dailyGeometry = computed(() => {
 
   const slotW = width / list.length
   const barW = Math.max(4, Math.min(18, slotW * 0.68))
+  const spotW = Math.min(slotW, barW + 10)
 
   const bars = list.map((item, idx) => {
     const valY = mapY(item.pnlUsd)
     const y = Math.min(zeroY, valY)
     const h = Math.max(2, Math.abs(valY - zeroY))
-    const x = idx * slotW + (slotW - barW) / 2
-    return { ...item, x, y, w: barW, h }
+    const slotCenter = (idx + 0.5) * slotW
+    const x = slotCenter - barW / 2
+    const spotX = slotCenter - spotW / 2
+    return { ...item, x, y, w: barW, h, spotX, spotW }
   })
 
   return { zeroY, bars }
 })
+
+const activeCurvePoint = computed(() => {
+  const idx = hoveredCurveIdx.value
+  if (idx === null) return null
+  return curveGeometry.value.points[idx] ?? null
+})
+
+const activeDailyBar = computed(() => {
+  const idx = hoveredDayIdx.value
+  if (idx === null) return null
+  return dailyGeometry.value.bars[idx] ?? null
+})
+
+const getPointerRatio = (event: PointerEvent): number | null => {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return null
+  const rect = el.getBoundingClientRect()
+  if (rect.width <= 0) return null
+  return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+}
+
+const onCurvePointerMove = (event: PointerEvent) => {
+  const count = curveGeometry.value.points.length
+  if (count < 2) return
+  const ratio = getPointerRatio(event)
+  if (ratio === null) return
+  hoveredCurveIdx.value = Math.round(ratio * (count - 1))
+}
+
+const onDailyPointerMove = (event: PointerEvent) => {
+  const count = dailyGeometry.value.bars.length
+  if (count === 0) return
+  const ratio = getPointerRatio(event)
+  if (ratio === null) return
+  hoveredDayIdx.value = Math.min(count - 1, Math.floor(Math.min(0.9999, ratio) * count))
+}
+
+watch([equityCurve, dailyPnlBars, scope], () => {
+  hoveredCurveIdx.value = null
+  hoveredDayIdx.value = null
+})
+
+const formatAxisDate = (timestamp: number) => {
+  if (!timestamp) return ''
+  const dt = new Date(timestamp)
+  const day = String(dt.getDate()).padStart(2, '0')
+  const month = String(dt.getMonth() + 1).padStart(2, '0')
+  return `${day}.${month}`
+}
 
 const formatDealTime = (timestamp: number) => formatShortDateTime(timestamp)
 </script>
@@ -905,27 +1037,32 @@ const formatDealTime = (timestamp: number) => formatShortDateTime(timestamp)
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 6px;
+  height: 16px;
+  white-space: nowrap;
 }
 
 .card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   font-weight: 700;
   color: var(--color-text-primary);
 }
 
 .card-badge {
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 700;
 }
 
-.curve-box {
-  height: 84px;
-  width: 100%;
-  border-radius: 6px;
-  background: #0c0e11;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  overflow: hidden;
+.card-badge-sub {
+  margin-left: 2px;
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.9;
 }
 
 .daily-box {
@@ -938,16 +1075,74 @@ const formatDealTime = (timestamp: number) => formatShortDateTime(timestamp)
   border: 1px solid rgba(255, 255, 255, 0.05);
 }
 
-.daily-box .curve-svg {
+.chart-stage {
+  position: relative;
+  width: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.chart-stage.is-curve {
+  height: 84px;
+}
+
+.chart-stage.is-daily {
   height: 72px;
+}
+
+.chart-crosshair-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+}
+
+.chart-active-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  border: 1.5px solid #ffffff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.chart-active-dot.is-win {
+  background: var(--color-brand-green);
+}
+
+.chart-active-dot.is-loss {
+  background: var(--color-brand-red);
 }
 
 .daily-axis {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
+  height: 14px;
   padding: 0 2px;
-  font-size: 8px;
+  font-size: 8.5px;
   color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.chart-readout-val {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-dim);
+}
+
+.chart-readout-val strong {
+  color: var(--color-text-primary);
+  font-weight: 700;
 }
 
 .curve-svg {

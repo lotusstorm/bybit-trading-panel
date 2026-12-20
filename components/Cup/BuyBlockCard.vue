@@ -450,7 +450,7 @@
 
           <div class="quick-chips">
             <button
-              v-for="pct in [25, 50, 75, 100]"
+              v-for="pct in [20, 40, 60, 100]"
               :key="`auto-${pct}`"
               type="button"
               class="quick-chip"
@@ -662,7 +662,7 @@
 
         <div class="quick-chips">
           <button
-            v-for="pct in [25, 50, 75, 100]"
+            v-for="pct in [20, 40, 60, 100]"
             :key="`market-${pct}`"
             type="button"
             class="quick-chip is-danger"

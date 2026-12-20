@@ -205,7 +205,7 @@
 
     <div class="quick-buy-presets">
       <button
-        v-for="pct in [10, 25, 50, 100]"
+        v-for="pct in [20, 40, 60, 100]"
         :key="pct"
         type="button"
         class="preset-chip"
