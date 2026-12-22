@@ -765,6 +765,117 @@ export const computeUpdatedTrailPctRule = (
   }
 }
 
+type ArmTrailingRuleResult =
+  | {
+      ok: true
+      rule: ServerAutoTriggerRule
+    }
+  | {
+      ok: false
+      statusCode: 400 | 409 | 503
+      error: string
+    }
+
+/**
+ * Arms an active unarmed Sell Trailing rule immediately at the current live price,
+ * anchoring targetPrice & highWater at livePrice and placing trailStopPrice below it.
+ */
+export const computeArmedTrailingRule = (
+  rule: ServerAutoTriggerRule | null | undefined,
+  livePrice: number,
+  options?: {
+    atrValue?: number
+    atrPct?: number
+    now?: number
+  }
+): ArmTrailingRuleResult => {
+  if (!rule || rule.status !== 'active') {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Триггер уже сработал или был удалён',
+    }
+  }
+
+  if (rule.mode !== 'trailing') {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Мгновенная активация доступна только для TRL-ордеров на продажу',
+    }
+  }
+
+  if (rule.armed) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Трейлинг уже активирован и сопровождает цену',
+    }
+  }
+
+  if (!Number.isFinite(livePrice) || livePrice <= 0) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'Не удалось получить текущую рыночную цену',
+    }
+  }
+
+  const now = options?.now ?? Date.now()
+  const isAtr = isAtrTrailRule(rule)
+  const nextAtrValue = isAtr
+    ? (options?.atrValue && options.atrValue > 0 ? options.atrValue : rule.atrValue)
+    : undefined
+  const nextAtrPct = isAtr
+    ? (options?.atrPct && options.atrPct > 0 ? options.atrPct : rule.atrPct)
+    : undefined
+
+  const rawTrailPct = getEffectiveRuleTrailPct({
+    ...rule,
+    targetPrice: livePrice,
+    highWater: livePrice,
+    atrPct: nextAtrPct,
+  }, livePrice)
+
+  if (!Number.isFinite(rawTrailPct) || rawTrailPct < MIN_TRAIL_PCT || rawTrailPct > MAX_TRAIL_PCT) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Откат трейлинга должен быть от ${MIN_TRAIL_PCT}% до ${MAX_TRAIL_PCT}%`,
+    }
+  }
+
+  const trailPct = Math.round(rawTrailPct * 100) / 100
+  const trailStopPrice = livePrice * (1 - trailPct / 100)
+  if (!Number.isFinite(trailStopPrice) || trailStopPrice <= 0 || trailStopPrice >= livePrice) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Не удалось рассчитать корректный трейлинг-стоп',
+    }
+  }
+
+  const profitPct = rule.entryPrice > 0
+    ? Math.round(((livePrice - rule.entryPrice) / rule.entryPrice) * 10_000) / 100
+    : 0
+
+  return {
+    ok: true,
+    rule: {
+      ...rule,
+      targetPrice: livePrice,
+      profitPct,
+      armed: true,
+      highWater: livePrice,
+      trailPct,
+      trailStopPrice,
+      ...(isAtr ? { atrValue: nextAtrValue, atrPct: nextAtrPct } : {}),
+      breachStartedAt: 0,
+      updatedAt: now,
+    },
+  }
+}
+
 /**
  * Returns a human-readable conflict message if an existing trigger cannot safely
  * be edited in place (already executed/deleted or already armed and trailing live price).

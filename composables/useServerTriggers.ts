@@ -201,6 +201,8 @@ export const useServerTriggers = ({
 
   const updateServerTriggerQty = (ruleId: string, qty: number) => patchServerTrigger({ id: ruleId, qty })
 
+  const armServerTriggerNow = (ruleId: string) => patchServerTrigger({ id: ruleId, armNow: true })
+
   const deleteServerTriggerIds = async (ids: string[]) => {
     if (!ids.length) return
     const token = auth.token
@@ -262,6 +264,7 @@ export const useServerTriggers = ({
     saveServerTriggerRule,
     updateServerTriggerTrailPct,
     updateServerTriggerQty,
+    armServerTriggerNow,
     deleteServerTriggerIds,
     deleteServerTriggerById,
     deleteServerTriggersForBlock,

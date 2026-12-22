@@ -783,6 +783,37 @@ test('PATCH /api/triggers edits trailing_buy quoteAmount/qty safely while reject
     // 6. Reject quoteAmount below exchange minimum ($5)
     currentBody = { id: 'buy-size-1', trailPct: 2, trailStrategy: 'fixed', quoteAmount: 2 }
     await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+
+    // 7. Instant arm (armNow: true) arms an unarmed Sell TRL at livePrice (96), blocks double-arm, non-trailing, conflicts, and dust
+    const armRes = await (async () => {
+      currentBody = { id: 'sell-trl-1', armNow: true }
+      return patchHandler({})
+    })()
+    assert.equal(armRes.rule.armed, true)
+    assert.equal(armRes.rule.targetPrice, 96)
+    assert.equal(armRes.rule.highWater, 96)
+    assert.ok(Math.abs(armRes.rule.trailStopPrice - 96 * 0.98) < 1e-9)
+    assert.equal(read('sell-trl-1').armed, true)
+
+    // Double-arm returns 409
+    currentBody = { id: 'sell-trl-1', armNow: true }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 409)
+
+    // armNow on auto / trailing_buy / conflicting payload returns 400
+    currentBody = { id: 'sell-auto-1', armNow: true }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+    currentBody = { id: 'buy-size-1', armNow: true }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+    const armConflictRule = save({ id: 'sell-arm-conflict', mode: 'trailing', blockId: 'b-arm2', targetPrice: 120, qty: 0.2, blockQty: 1, trailPct: 2 })
+    assert.equal(armConflictRule.armed, false)
+    currentBody = { id: 'sell-arm-conflict', armNow: true, trailPct: 3 }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+
+    // armNow rejects dust trigger whose notional at livePrice/stop is below $5 exchange minimum
+    save({ id: 'sell-arm-dust', mode: 'trailing', blockId: 'b-arm3', targetPrice: 200, qty: 0.04, blockQty: 1, trailPct: 2 })
+    currentBody = { id: 'sell-arm-dust', armNow: true } // 0.04 * 96 = $3.84 < $5
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+    assert.equal(read('sell-arm-dust').armed, false)
   } finally {
     ;[
       globalThis.defineEventHandler,

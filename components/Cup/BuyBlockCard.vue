@@ -251,10 +251,10 @@
               :tabindex="isRebalanceDirty ? 0 : -1"
               :disabled="!isRebalanceDirty || busy || updatingTrail || !rebalancePlan.valid || rebalancePlan.operations.length === 0"
               title="Применить новое распределение объёмов"
+              aria-label="Применить новое распределение объёмов"
               @click.stop="submitRebalance">
-              <LucideLoader2 v-if="busyAction === 'auto'" class="w-2.5 h-2.5 animate-spin" />
-              <LucideCheck v-else class="w-2.5 h-2.5" />
-              <span>Применить</span>
+              <LucideLoader2 v-if="busyAction === 'auto'" class="w-2.5 h-2.5 animate-spin" aria-hidden="true" />
+              <LucideCheck v-else class="w-2.5 h-2.5" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -331,6 +331,16 @@
                 :class="(getLegProfitPct(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice) ?? 0) >= 0 ? 'text-brand-green' : 'text-brand-red'">
                 {{ formatSignedPercent(getLegProfitPct(rule.armed && rule.trailStopPrice ? rule.trailStopPrice : rule.targetPrice)!, 1) }}
               </span>
+              <button
+                v-if="rule.mode === 'trailing' && !rule.armed && rule.id"
+                type="button"
+                class="leg-arm-btn"
+                :disabled="busy || updatingTrail || !(currentPrice > 0)"
+                :title="getArmRuleTitle(rule)"
+                aria-label="Активировать трейлинг сейчас по текущей цене"
+                @click.stop="triggerArmRule(rule.id)">
+                <LucidePlay class="w-2.5 h-2.5" aria-hidden="true" />
+              </button>
               <button
                 v-if="rule.mode === 'trailing' && rule.id"
                 type="button"
@@ -782,6 +792,7 @@ const emit = defineEmits<{
     atrPreset?: AtrTrailPreset
     onSuccess?: () => void
   }]
+  'arm-auto-rule': [payload: { ruleId: string; onSuccess?: () => void }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
 }>()
@@ -810,6 +821,25 @@ const effectiveTrailingPct = computed(() => {
 const toggleEditTrailRule = (ruleId: string) => {
   if (busy.value || props.updatingTrail) return
   editingTrailRuleId.value = editingTrailRuleId.value === ruleId ? null : ruleId
+}
+
+const getArmRuleTitle = (rule: LadderAutoSellRule) => {
+  if (!(props.currentPrice > 0)) return 'Ожидание текущей цены'
+  const pct = trimFixed(rule.trailPct ?? 1.5, rule.trailStrategy === 'atr' ? 1 : 2)
+  const belowEntry = props.currentPrice < props.block.entryPrice
+    ? ' · ниже цены входа'
+    : ''
+  return `Активировать трейлинг сейчас от ${formatPrice(props.currentPrice)} (стоп −${pct}%)${belowEntry}`
+}
+
+const triggerArmRule = (ruleId: string) => {
+  if (busy.value || props.updatingTrail || !(props.currentPrice > 0)) return
+  emit('arm-auto-rule', {
+    ruleId,
+    onSuccess: () => {
+      if (editingTrailRuleId.value === ruleId) editingTrailRuleId.value = null
+    },
+  })
 }
 
 const getServerRuleTooltip = (rule: LadderAutoSellRule) => {
@@ -2005,15 +2035,13 @@ const handleAutoSellApply = () => {
 .rebalance-apply-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  justify-content: center;
+  width: 19px;
   height: 19px;
-  padding: 0 6px;
   border-radius: 4px;
   border: 1px solid rgba(32, 178, 108, 0.65);
   background: rgba(32, 178, 108, 0.24);
   color: #6ee7b7;
-  font-size: 8.5px;
-  font-weight: 800;
   cursor: pointer;
 }
 
@@ -2947,6 +2975,37 @@ const handleAutoSellApply = () => {
   font-size: 9px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.leg-arm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(32, 178, 108, 0.45);
+  background: rgba(32, 178, 108, 0.14);
+  color: #6ee7b7;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.leg-arm-btn:hover:not(:disabled) {
+  border-color: rgba(32, 178, 108, 0.9);
+  background: rgba(32, 178, 108, 0.34);
+  color: #ecfdf5;
+}
+
+.leg-arm-btn:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 1px;
+}
+
+.leg-arm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .leg-cancel-btn {

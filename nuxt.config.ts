@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import tailwindcss from "@tailwindcss/vite";
 
+const isBunServerBuild = process.env.NITRO_PRESET === 'bun';
+
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   devtools: { enabled: false },
@@ -45,20 +47,20 @@ export default defineNuxtConfig({
 
   runtimeConfig: {
     // Active exchange adapter id ('bybit', or any registered adapter such as 'binance', 'coinbase')
-    exchangeProvider: (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
-    // Private keys (server-only)
-    bybitApiKey: process.env.BYBIT_API_KEY,
-    bybitApiSecret: process.env.BYBIT_API_SECRET,
-    bybitTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true',
-    jwtSecret: process.env.JWT_SECRET,
-    masterPassword: process.env.MASTER_PASSWORD,
-    corsOrigins: process.env.CORS_ORIGINS || '',
+    exchangeProvider: isBunServerBuild ? 'bybit' : (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
+    // Never bake secrets into production Bun server bundle; start:server bridges .env -> NUXT_* at runtime
+    bybitApiKey: isBunServerBuild ? '' : process.env.BYBIT_API_KEY,
+    bybitApiSecret: isBunServerBuild ? '' : process.env.BYBIT_API_SECRET,
+    bybitTestnet: isBunServerBuild ? false : (process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true'),
+    jwtSecret: isBunServerBuild ? '' : process.env.JWT_SECRET,
+    masterPassword: isBunServerBuild ? '' : process.env.MASTER_PASSWORD,
+    corsOrigins: isBunServerBuild ? '' : (process.env.CORS_ORIGINS || ''),
     // Public keys (client & server)
     public: {
-      apiBase: process.env.API_BASE || '',
-      exchange: (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
-      exchangeName: process.env.EXCHANGE_NAME || '',
-      exchangeTestnet: process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true'
+      apiBase: isBunServerBuild ? '' : (process.env.API_BASE || ''),
+      exchange: isBunServerBuild ? 'bybit' : (process.env.EXCHANGE_PROVIDER || 'bybit').trim().toLowerCase(),
+      exchangeName: isBunServerBuild ? '' : (process.env.EXCHANGE_NAME || ''),
+      exchangeTestnet: isBunServerBuild ? false : (process.env.EXCHANGE_TESTNET === 'true' || process.env.BYBIT_TESTNET === 'true')
     }
   },
 
@@ -69,6 +71,7 @@ export default defineNuxtConfig({
   },
 
   nitro: {
+    ...(isBunServerBuild ? { output: { dir: '.output-server' } } : {}),
     prerender: {
       failOnError: false
     }
@@ -76,6 +79,7 @@ export default defineNuxtConfig({
 
   hooks: {
     'nitro:init': (nitro) => {
+      if (isBunServerBuild) return
       nitro.hooks.hook('prerender:generate', (route) => {
         if (!route.fileName?.endsWith('.html') || !route.contents) return
 

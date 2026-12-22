@@ -7,6 +7,7 @@ import {
   ATR_KNIFE_BOUNCE_MULT,
   ATR_KNIFE_CONFIRM_DELAY_MS,
   computeAdaptiveTrailPct,
+  computeArmedTrailingRule,
   computeAtrFromCandles,
   computeUpdatedTrailPctRule,
   createTriggerId,
@@ -1179,5 +1180,91 @@ describe('server auto-trigger and trailing math', () => {
     assert.equal(meme.trlQty, 800_000)
     assert.ok(Math.abs(meme.limitPrice - 0.0000106) < 1e-12)
     assert.ok(Math.abs(meme.trlPrice - 0.0000111) < 1e-12)
+  })
+
+  test('computeArmedTrailingRule arms unarmed Sell TRL at current price (fixed & ATR) and rejects invalid targets', () => {
+    const unarmedFixed = {
+      ...baseRule,
+      id: 'arm-fixed-1',
+      mode: 'trailing',
+      entryPrice: 100,
+      targetPrice: 106.5,
+      profitPct: 6.5,
+      trailPct: 2,
+      trailStrategy: 'fixed',
+      armed: false,
+      highWater: 0,
+      trailStopPrice: 0,
+    }
+
+    // 1. Fixed Sell TRL arms at livePrice = 102 (below old 106.5 target), computes profitPct +2% and stop 99.96
+    const resFixed = computeArmedTrailingRule(unarmedFixed, 102, { now: 50_000 })
+    assert.equal(resFixed.ok, true)
+    if (resFixed.ok) {
+      assert.equal(resFixed.rule.armed, true)
+      assert.equal(resFixed.rule.targetPrice, 102)
+      assert.equal(resFixed.rule.highWater, 102)
+      assert.equal(resFixed.rule.profitPct, 2)
+      assert.equal(resFixed.rule.trailPct, 2)
+      assert.ok(Math.abs(resFixed.rule.trailStopPrice - 99.96) < 1e-9)
+      assert.equal(resFixed.rule.breachStartedAt, 0)
+      assert.equal(resFixed.rule.updatedAt, 50_000)
+
+      // Subsequent upward tick ratchets highWater & stop cleanly
+      const nextTick = evaluateTriggerRule(resFixed.rule, 105, 51_000)
+      assert.equal(nextTick.shouldExecute, false)
+      assert.equal(nextTick.rule.highWater, 105)
+      assert.ok(Math.abs(nextTick.rule.trailStopPrice - 102.9) < 1e-9)
+    }
+
+    // 2. ATR Sell TRL uses fresh ATR snapshot and allows arming below entryPrice (negative profitPct)
+    const unarmedAtr = {
+      ...baseRule,
+      id: 'arm-atr-1',
+      mode: 'trailing',
+      entryPrice: 100,
+      targetPrice: 106.5,
+      profitPct: 6.5,
+      trailPct: 1.5,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 0.5,
+      atrPct: 0.5,
+      armed: false,
+      highWater: 0,
+      trailStopPrice: 0,
+    }
+    const resAtr = computeArmedTrailingRule(unarmedAtr, 98, { atrValue: 0.98, atrPct: 1.0, now: 60_000 })
+    assert.equal(resAtr.ok, true)
+    if (resAtr.ok) {
+      assert.equal(resAtr.rule.armed, true)
+      assert.equal(resAtr.rule.targetPrice, 98)
+      assert.equal(resAtr.rule.highWater, 98)
+      assert.equal(resAtr.rule.profitPct, -2)
+      assert.equal(resAtr.rule.atrPct, 1.0)
+      assert.equal(resAtr.rule.trailPct, 2.2) // balanced = 2.2 * 1.0% ATR at progressPct = 0
+      assert.ok(Math.abs(resAtr.rule.trailStopPrice - 98 * (1 - 0.022)) < 1e-9)
+    }
+
+    // 3. Rejects already armed, non-trailing, trailing_buy, inactive, and invalid livePrice
+    const alreadyArmed = computeArmedTrailingRule({ ...unarmedFixed, armed: true, highWater: 102, trailStopPrice: 99.96 }, 103)
+    assert.equal(alreadyArmed.ok, false)
+    if (!alreadyArmed.ok) assert.equal(alreadyArmed.statusCode, 409)
+
+    const autoMode = computeArmedTrailingRule({ ...unarmedFixed, mode: 'auto' }, 102)
+    assert.equal(autoMode.ok, false)
+    if (!autoMode.ok) assert.equal(autoMode.statusCode, 400)
+
+    const buyMode = computeArmedTrailingRule({ ...unarmedFixed, mode: 'trailing_buy', side: 'buy' }, 95)
+    assert.equal(buyMode.ok, false)
+    if (!buyMode.ok) assert.equal(buyMode.statusCode, 400)
+
+    const inactive = computeArmedTrailingRule({ ...unarmedFixed, status: 'triggered' }, 102)
+    assert.equal(inactive.ok, false)
+    if (!inactive.ok) assert.equal(inactive.statusCode, 409)
+
+    const badPrice = computeArmedTrailingRule(unarmedFixed, 0)
+    assert.equal(badPrice.ok, false)
+    if (!badPrice.ok) assert.equal(badPrice.statusCode, 503)
   })
 })

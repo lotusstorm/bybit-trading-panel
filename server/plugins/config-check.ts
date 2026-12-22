@@ -18,7 +18,7 @@ const warnConfig = (message: string) => {
 export default defineNitroPlugin(() => {
   const config = useRuntimeConfig()
   const origins = splitOrigins(config.corsOrigins)
-  const apiBase = config.public.apiBase
+  const apiBase = config.public.apiBase || process.env.API_BASE || ''
 
   try {
     const exchange = useServerExchange()

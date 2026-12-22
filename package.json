@@ -5,10 +5,12 @@
   "scripts": {
     "build": "bunx --bun nuxt build",
     "build:extension": "bunx --bun nuxt generate && bun scripts/validate-extension-build.mjs",
+    "build:server": "NITRO_PRESET=bun bunx --bun nuxt build",
     "dev": "bunx --bun nuxt dev",
     "lint": "bunx --bun eslint .",
     "package:extension": "bunx --bun nuxt generate && bun scripts/validate-extension-build.mjs && bun scripts/package-extension.mjs",
     "preview": "bunx --bun nuxt preview",
+    "start:server": "bun scripts/start-server.mjs",
     "postinstall": "bunx --bun nuxt prepare",
     "test": "bun test",
     "test:logic": "bun test tests/",

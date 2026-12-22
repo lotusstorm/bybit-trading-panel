@@ -145,6 +145,7 @@
         @rebalance-block="handleRebalanceBlock"
         @edit-auto-rule="handleEditAutoRule"
         @update-auto-rule-trail="handleUpdateTriggerTrailPct"
+        @arm-auto-rule="handleArmAutoRule"
         @cancel-auto-rule="handleCancelAutoRule"
         @cancel-order="handleCancelOrder"
         @edit-order="handleEditOrder"
@@ -293,6 +294,7 @@ const {
   saveServerTriggerRule,
   updateServerTriggerTrailPct,
   updateServerTriggerQty,
+  armServerTriggerNow,
   deleteServerTriggerIds,
   deleteServerTriggerById,
   deleteServerTriggersForBlock,
@@ -1624,6 +1626,39 @@ const handleUpdateTriggerTrailPct = async ({
     } else {
       showToast('error', lastErr || 'Не удалось обновить % трейлинг-стопа')
     }
+  } finally {
+    updatingTriggerTrail.value = false
+  }
+}
+
+const handleArmAutoRule = async ({ ruleId, onSuccess }: { ruleId: string; onSuccess?: () => void }) => {
+  if (isAnyBlockMutationBusy() || !ruleId) return
+
+  const pair = activePair.value
+  const token = auth.token
+  const pairTickSize = market.availablePairRules[pair]?.tickSize ?? market.activePairRules?.tickSize
+  updatingTriggerTrail.value = true
+
+  try {
+    const res = await armServerTriggerNow(ruleId)
+    if (token !== auth.token || !auth.isAuthenticated) return
+    await fetchServerTriggers()
+    if (token !== auth.token || !auth.isAuthenticated) return
+    if (pair === activePair.value) onSuccess?.()
+    const armedRule = res?.rule
+    if (armedRule && armedRule.trailStopPrice > 0) {
+      const decimals = armedRule.trailStrategy === 'atr' ? 1 : 2
+      const pctText = `${armedRule.trailStrategy === 'atr' ? 'ATR ' : ''}−${trimFixed(armedRule.trailPct, decimals)}%`
+      showToast(
+        'success',
+        `Трейлинг активирован @ ${formatAdaptivePrice(armedRule.highWater ?? armedRule.targetPrice, pairTickSize)} → стоп ${formatAdaptivePrice(armedRule.trailStopPrice, pairTickSize)} (${pctText})`
+      )
+    } else {
+      showToast('success', 'Трейлинг активирован от текущей цены')
+    }
+  } catch (error) {
+    if (isHttpStatusCode(error, 409) && token === auth.token) void fetchServerTriggers()
+    showToast('error', getStatusMessage(error, 'Не удалось активировать трейлинг'))
   } finally {
     updatingTriggerTrail.value = false
   }

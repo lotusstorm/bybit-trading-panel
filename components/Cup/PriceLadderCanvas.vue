@@ -220,6 +220,17 @@
           <LucideGripVertical v-if="group.rules.length === 1 && isTriggerDraggable(group.rules[0]!)" class="w-2.5 h-2.5 opacity-60 shrink-0" />
           <span>{{ getGroupDisplayLabel(group) }}</span>
           <button
+            v-if="group.rules.length === 1 && group.mode === 'trailing' && !group.armed && group.rules[0]!.id && !isTriggerGroupDragging(group)"
+            type="button"
+            class="ladder-mini-arm"
+            :disabled="updatingTrail || batchBusy || Boolean(busyBlockId) || !(currentPrice > 0)"
+            :title="getArmRuleTooltip(group.rules[0]!)"
+            aria-label="Активировать трейлинг сейчас по текущей цене"
+            @pointerdown.stop
+            @click.stop="armAutoRuleFromLine(group.rules[0]!.id)">
+            <LucidePlay class="w-2.5 h-2.5" aria-hidden="true" />
+          </button>
+          <button
             v-if="group.rules.length === 1 && isTrailRule(group.rules[0]!) && group.rules[0]!.id && !isTriggerGroupDragging(group)"
             type="button"
             class="ladder-trail-pct-btn"
@@ -558,6 +569,7 @@
             @apply-auto-sell="emit('apply-auto-sell', $event)"
             @rebalance-block="emit('rebalance-block', $event)"
             @update-auto-rule-trail="emit('update-auto-rule-trail', $event)"
+            @arm-auto-rule="emit('arm-auto-rule', $event)"
             @cancel-auto-rule="cancelAutoRuleFromLine"
             @cancel-order="cancelOrderFromLine" />
         </div>
@@ -709,6 +721,7 @@ const emit = defineEmits<{
     qty?: number
     onSuccess?: () => void
   }]
+  'arm-auto-rule': [payload: { ruleId: string; onSuccess?: () => void }]
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
   'edit-order': [payload: { orderId: string; newPrice: number; qty: number; amendQty?: boolean; side: OrderSide; onSuccess?: () => void }]
@@ -1795,6 +1808,26 @@ const getGroupedRuleSummary = (rule: LadderDisplayTrigger) => {
   const entryText = baseEntry > 0 ? `Вход ${formatAxisPrice(baseEntry)}` : 'Блок'
   const pctText = stopPct !== null ? ` · ${stopPct >= 0 ? '+' : ''}${trimFixed(stopPct, 1)}%` : ''
   return `${entryText}${pctText} · ${formatQty(rule.qty)}`
+}
+
+const getArmRuleTooltip = (rule: LadderDisplayTrigger) => {
+  if (!(props.currentPrice > 0)) return 'Ожидание текущей цены'
+  const pct = trimFixed(rule.trailPct ?? 1.5, rule.trailStrategy === 'atr' ? 1 : 2)
+  const baseEntry = getRuleBaseEntry(rule)
+  const belowEntry = baseEntry > 0 && props.currentPrice < baseEntry
+    ? ' · ниже цены входа'
+    : ''
+  return `Активировать трейлинг сейчас от ${formatAxisPrice(props.currentPrice)} (стоп −${pct}%)${belowEntry}`
+}
+
+const armAutoRuleFromLine = (ruleId?: string) => {
+  if (!ruleId || props.updatingTrail || props.batchBusy || Boolean(props.busyBlockId) || !(props.currentPrice > 0)) return
+  emit('arm-auto-rule', {
+    ruleId,
+    onSuccess: () => {
+      closeTriggerPopover()
+    },
+  })
 }
 
 const isPriceInLowerHalf = (price: number) => {
@@ -3211,6 +3244,7 @@ defineExpose({
 
 .trigger-group-all-btn:disabled,
 .ladder-trail-pct-btn:disabled,
+.ladder-mini-arm:disabled,
 .ladder-mini-cancel:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -3645,6 +3679,30 @@ defineExpose({
 
 .order-pnl.is-loss {
   color: #fda4af;
+}
+
+.ladder-mini-arm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  background: rgba(32, 178, 108, 0.24);
+  color: #6ee7b7;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ladder-mini-arm:hover:not(:disabled) {
+  background: rgba(32, 178, 108, 0.48);
+  color: #ecfdf5;
+}
+
+.ladder-mini-arm:focus-visible {
+  outline: 2px solid #6ee7b7;
+  outline-offset: 1px;
 }
 
 .ladder-mini-cancel {

@@ -10,8 +10,10 @@ import { checkAuth } from '~/server/utils/jwt'
 import { readBoundedPositive, TRIGGER_ID_RE } from '~/server/utils/orderValidation'
 import { getSpotVolatility } from '~/server/utils/volatilityCache'
 import {
+  computeArmedTrailingRule,
   computeUpdatedTrailPctRule,
   getBlockSellOverAllocationError,
+  isAtrTrailRule,
   isBuyTriggerRule,
   isQuoteBuyTrigger,
   MAX_TRAIL_PCT,
@@ -45,10 +47,14 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'Valid trigger id is required' })
   }
 
+  const hasArmNow = body?.armNow === true
   const hasQuotePatch = body?.quoteAmount !== undefined && body?.quoteAmount !== null && body?.quoteAmount !== ''
   const hasQtyPatch = body?.qty !== undefined && body?.qty !== null && body?.qty !== ''
   const hasTrailPatch = body?.trailPct !== undefined || body?.trailStrategy !== undefined || body?.atrPreset !== undefined
 
+  if (hasArmNow && (hasTrailPatch || hasQtyPatch || hasQuotePatch)) {
+    throw createError({ statusCode: 400, statusMessage: 'Активацию трейлинга нужно выполнять отдельным действием' })
+  }
   if (hasQuotePatch && hasQtyPatch) {
     throw createError({ statusCode: 400, statusMessage: 'Укажи либо quoteAmount, либо qty' })
   }
@@ -64,7 +70,7 @@ export default defineEventHandler(async (event) => {
       statusMessage: `trailPct must be between ${MIN_TRAIL_PCT} and ${MAX_TRAIL_PCT}`,
     })
   }
-  if (!hasTrailPatch && !hasQtyPatch && !hasQuotePatch) {
+  if (!hasArmNow && !hasTrailPatch && !hasQtyPatch && !hasQuotePatch) {
     throw createError({ statusCode: 400, statusMessage: 'Не указаны поля для обновления триггера' })
   }
 
@@ -76,6 +82,14 @@ export default defineEventHandler(async (event) => {
   if (!existing || existing.status !== 'active') {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже сработал или был удалён' })
   }
+  if (hasArmNow) {
+    if (existing.mode !== 'trailing') {
+      throw createError({ statusCode: 400, statusMessage: 'Мгновенная активация доступна только для TRL-ордеров на продажу' })
+    }
+    if (existing.armed) {
+      throw createError({ statusCode: 409, statusMessage: 'Трейлинг уже активирован и сопровождает цену' })
+    }
+  }
   if (hasTrailPatch && existing.mode !== 'trailing' && existing.mode !== 'trailing_buy') {
     throw createError({ statusCode: 400, statusMessage: 'Процент трейлинг-стопа можно менять только у TRL триггеров' })
   }
@@ -85,7 +99,8 @@ export default defineEventHandler(async (event) => {
   const requestedQuoteAmount = hasQuotePatch ? readBoundedPositive(body.quoteAmount, 'quoteAmount', 1e9) : undefined
   const requestedQty = hasQtyPatch ? readBoundedPositive(body.qty, 'qty', 1e12) : undefined
 
-  const volatility = hasTrailPatch && trailStrategy === 'atr'
+  const needsVolatility = (hasTrailPatch && trailStrategy === 'atr') || (hasArmNow && isAtrTrailRule(existing))
+  const volatility = needsVolatility
     ? await getSpotVolatility(exchange, existing.symbol)
     : null
   const updateOptions = {
@@ -109,7 +124,16 @@ export default defineEventHandler(async (event) => {
   }
 
   let rule: ServerAutoTriggerRule
-  if (hasTrailPatch) {
+  if (hasArmNow) {
+    const armCheck = computeArmedTrailingRule(latest, livePrice, {
+      atrValue: volatility?.atr,
+      atrPct: volatility?.atrPct,
+    })
+    if (!armCheck.ok) {
+      throw createError({ statusCode: armCheck.statusCode, statusMessage: armCheck.error })
+    }
+    rule = armCheck.rule
+  } else if (hasTrailPatch) {
     const finalCheck = computeUpdatedTrailPctRule(latest, fallbackPct, { livePrice, ...updateOptions })
     if (!finalCheck.ok) {
       throw createError({ statusCode: finalCheck.statusCode, statusMessage: finalCheck.error })
