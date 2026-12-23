@@ -1136,7 +1136,7 @@ describe('server auto-trigger and trailing math', () => {
     assert.equal(split.trlPrice, 61.88)
     assert.equal(split.atrPreset, 'balanced')
 
-    // Small block ($9): 40% leg ($3.60) is below $5 minOrderAmt -> single full TRL leg
+    // Small block ($9): 40% leg ($3.60) is below $5 minOrderAmt -> single full Limit leg for faster turnover
     const small = planAutoCoverLegs({
       entryPrice: 56.0,
       qty: 0.16,
@@ -1148,8 +1148,23 @@ describe('server auto-trigger and trailing math', () => {
       minOrderAmt: 5,
       estimatedTrailPct: 1.5,
     })
-    assert.equal(small.limitQty, 0)
-    assert.equal(small.trlQty, 0.16)
+    assert.equal(small.limitQty, 0.16)
+    assert.equal(small.trlQty, 0)
+
+    // Explicit 0% limit share still routes 100% to TRL
+    const trlOnly = planAutoCoverLegs({
+      entryPrice: 56.0,
+      qty: 0.16,
+      livePrice: 56.0,
+      config: { ...config, limitSharePct: 0 },
+      tickSize: '0.01',
+      qtyStep: '0.001',
+      minOrderQty: 0.01,
+      minOrderAmt: 5,
+      estimatedTrailPct: 1.5,
+    })
+    assert.equal(trlOnly.limitQty, 0)
+    assert.equal(trlOnly.trlQty, 0.16)
 
     // Dust block ($3): below $5 minOrderAmt -> no legs
     const dust = planAutoCoverLegs({

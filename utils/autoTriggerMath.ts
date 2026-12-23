@@ -185,9 +185,6 @@ export const planAutoCoverLegs = ({
   if (isLimitValid(splitLimit) && isTrlValid(splitTrl)) {
     return { limitQty: splitLimit, limitPrice, trlQty: splitTrl, trlPrice, atrPreset }
   }
-  if (isTrlValid(fullQty)) {
-    return { limitQty: 0, limitPrice, trlQty: fullQty, trlPrice, atrPreset }
-  }
   if (isLimitValid(fullQty)) {
     return { limitQty: fullQty, limitPrice, trlQty: 0, trlPrice, atrPreset }
   }
