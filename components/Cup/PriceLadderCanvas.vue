@@ -154,6 +154,17 @@
       <div class="ladder-merge-preview-axis">{{ formatAxisPrice(dragMergePreviewPrice) }}</div>
     </div>
 
+    <!-- Trailing bounce/pullback execution preview line while hovering or dragging an unarmed TRL trigger -->
+    <div
+      v-if="trailStopPreview"
+      class="ladder-trail-preview"
+      :style="{ top: `${trailStopPreview.stopYPct}%` }"
+      aria-hidden="true">
+      <div class="ladder-trail-preview-line" />
+      <span v-if="trailStopPreview.showPill" class="ladder-trail-preview-pill">{{ trailStopPreview.pillLabel }}</span>
+      <div class="ladder-trail-preview-axis">{{ formatAxisPrice(trailStopPreview.stopPrice) }}</div>
+    </div>
+
     <!-- Hover crosshair + quick Buy-at-price hint -->
     <div
       v-if="hoverPrice !== null && canShowCrosshair"
@@ -614,6 +625,7 @@ import TrailPctInlineEditor, {
 import type { InstrumentRules, OrderData, SpotVolatilitySnapshot } from '~/types'
 import {
   ATR_TRAIL_PRESETS,
+  computeTrailingPreviewStop,
   isQuoteBuyTrigger,
   resolveAtrPreset,
   type AtrTrailPreset,
@@ -1651,6 +1663,47 @@ const dragMergePreviewPrice = computed(() => {
   const dst = props.blocks.find(b => b.id === dropTargetBlockId.value)
   if (!src || !dst || src.id === dst.id) return 0
   return computeMergedPreview([src, dst]).avgPrice
+})
+
+const trailStopPreview = computed(() => {
+  if (!layers.value.triggers) return null
+
+  let rule: LadderDisplayTrigger | null = null
+  let anchorPrice = 0
+
+  if (draggingTrigger.value) {
+    const draggedRule = draggingTrigger.value.rule
+    if (!draggedRule.armed && isTrailRule(draggedRule) && !getDraggingTriggerInvalidReason(draggedRule)) {
+      rule = draggedRule
+      anchorPrice = draggingTrigger.value.currentPrice
+    }
+  } else if (hoveredTriggerId.value) {
+    const hoveredGroup = visibleServerTriggerGroups.value.find(group => group.key === hoveredTriggerId.value)
+    if (hoveredGroup && hoveredGroup.rules.length === 1 && !hoveredGroup.armed && isTrailRule(hoveredGroup.rules[0]!)) {
+      rule = hoveredGroup.rules[0]!
+      anchorPrice = getRuleLinePrice(rule)
+    }
+  }
+
+  if (!rule || !(anchorPrice > 0)) return null
+  const trailPct = rule.trailPct ?? 1.5
+  const stopPrice = computeTrailingPreviewStop(rule.mode, anchorPrice, trailPct)
+  if (!(stopPrice > 0)) return null
+
+  const { minPrice, maxPrice } = viewport.value
+  const stopYPct = priceToPercentY(stopPrice, minPrice, maxPrice)
+  if (stopYPct < 1 || stopYPct > 99) return null
+
+  const anchorYPx = (priceToPercentY(anchorPrice, minPrice, maxPrice) / 100) * canvasHeight.value
+  const stopYPx = (stopYPct / 100) * canvasHeight.value
+  const pctText = trimFixed(trailPct, rule.trailStrategy === 'atr' ? 1 : 2)
+
+  return {
+    stopPrice,
+    stopYPct,
+    showPill: Math.abs(stopYPx - anchorYPx) >= 18,
+    pillLabel: rule.mode === 'trailing_buy' ? `Отскок +${pctText}%` : `Откат −${pctText}%`,
+  }
 })
 
 const getRuleLinePrice = (rule: LadderDisplayTrigger) => {
@@ -2955,6 +3008,47 @@ defineExpose({
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.ladder-trail-preview {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 37;
+  display: flex;
+  align-items: center;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.ladder-trail-preview-line {
+  flex: 1 1 auto;
+  border-top: 1.5px dashed rgba(246, 70, 93, 0.92);
+}
+
+.ladder-trail-preview-pill {
+  padding: 1px 5px;
+  margin-right: 1px;
+  border-radius: 3px 0 0 3px;
+  background: #3a121b;
+  border: 1px solid rgba(246, 70, 93, 0.72);
+  color: #fecdd3;
+  font-size: 8px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ladder-trail-preview-axis {
+  width: 74px;
+  padding: 1px 6px;
+  background: var(--color-brand-red);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
 .ladder-crosshair {

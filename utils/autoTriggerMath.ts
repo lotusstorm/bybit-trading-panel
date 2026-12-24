@@ -1066,6 +1066,25 @@ export const calculateTargetPrice = (entryPrice: number, profitPct: number) => {
   return entryPrice * (1 + profitPct / 100)
 }
 
+/**
+ * Computes the expected trailing execution price on immediate reversal/bounce
+ * from an unarmed trailing activation price (`+trailPct%` for buy, `-trailPct%` for sell).
+ */
+export const computeTrailingPreviewStop = (
+  mode: ServerTriggerMode,
+  anchorPrice: number,
+  trailPct: number
+): number => {
+  if ((mode !== 'trailing' && mode !== 'trailing_buy')
+    || !Number.isFinite(anchorPrice) || anchorPrice <= 0
+    || !Number.isFinite(trailPct) || trailPct <= 0) {
+    return 0
+  }
+  const dir = mode === 'trailing_buy' ? 1 : -1
+  const stop = anchorPrice * (1 + (dir * trailPct) / 100)
+  return Number.isFinite(stop) && stop > 0 ? stop : 0
+}
+
 export const evaluateTriggerRule = (
   rule: ServerAutoTriggerRule,
   livePrice: number,

@@ -9,6 +9,7 @@ import {
   computeAdaptiveTrailPct,
   computeArmedTrailingRule,
   computeAtrFromCandles,
+  computeTrailingPreviewStop,
   computeUpdatedTrailPctRule,
   createTriggerId,
   detectFallingKnife,
@@ -1281,5 +1282,14 @@ describe('server auto-trigger and trailing math', () => {
     const badPrice = computeArmedTrailingRule(unarmedFixed, 0)
     assert.equal(badPrice.ok, false)
     if (!badPrice.ok) assert.equal(badPrice.statusCode, 503)
+  })
+
+  test('computeTrailingPreviewStop calculates pullback/bounce execution level for sell & buy trailing rules', () => {
+    assert.ok(Math.abs(computeTrailingPreviewStop('trailing_buy', 100, 0.6) - 100.6) < 1e-9)
+    assert.ok(Math.abs(computeTrailingPreviewStop('trailing', 100, 1.5) - 98.5) < 1e-9)
+    assert.equal(computeTrailingPreviewStop('auto', 100, 1.5), 0)
+    assert.equal(computeTrailingPreviewStop('trailing', 0, 1.5), 0)
+    assert.equal(computeTrailingPreviewStop('trailing_buy', 100, 0), 0)
+    assert.equal(computeTrailingPreviewStop('trailing', 100, 100), 0)
   })
 })
