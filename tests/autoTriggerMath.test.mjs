@@ -1198,7 +1198,7 @@ describe('server auto-trigger and trailing math', () => {
     assert.ok(Math.abs(meme.trlPrice - 0.0000111) < 1e-12)
   })
 
-  test('computeArmedTrailingRule arms unarmed Sell TRL at current price (fixed & ATR) and rejects invalid targets', () => {
+  test('computeArmedTrailingRule arms unarmed Sell & Buy TRL at current price (fixed & ATR) and rejects invalid targets', () => {
     const unarmedFixed = {
       ...baseRule,
       id: 'arm-fixed-1',
@@ -1262,18 +1262,82 @@ describe('server auto-trigger and trailing math', () => {
       assert.ok(Math.abs(resAtr.rule.trailStopPrice - 98 * (1 - 0.022)) < 1e-9)
     }
 
-    // 3. Rejects already armed, non-trailing, trailing_buy, inactive, and invalid livePrice
+    // 3. Fixed & ATR (+ Anti-Knife) Buy TRL arms at livePrice, sets lowWater & stop above livePrice, and ratchets down on dips
+    const unarmedBuyFixed = {
+      ...baseRule,
+      id: 'arm-buy-fixed-1',
+      mode: 'trailing_buy',
+      side: 'buy',
+      entryPrice: 90,
+      targetPrice: 90,
+      qty: 0,
+      quoteAmount: 50,
+      profitPct: 0,
+      trailPct: 1.5,
+      trailStrategy: 'fixed',
+      armed: false,
+      highWater: 0,
+      lowWater: 0,
+      trailStopPrice: 0,
+    }
+    const resBuyFixed = computeArmedTrailingRule(unarmedBuyFixed, 96, { now: 70_000 })
+    assert.equal(resBuyFixed.ok, true)
+    if (resBuyFixed.ok) {
+      assert.equal(resBuyFixed.rule.armed, true)
+      assert.equal(resBuyFixed.rule.entryPrice, 96)
+      assert.equal(resBuyFixed.rule.targetPrice, 96)
+      assert.equal(resBuyFixed.rule.lowWater, 96)
+      assert.equal(resBuyFixed.rule.profitPct, 0)
+      assert.equal(resBuyFixed.rule.trailPct, 1.5)
+      assert.ok(Math.abs(resBuyFixed.rule.trailStopPrice - 96 * 1.015) < 1e-9)
+
+      // Subsequent dip ratchets lowWater & trailStopPrice downward cleanly
+      const dipTick = evaluateTriggerRule(resBuyFixed.rule, 94, 71_000)
+      assert.equal(dipTick.shouldExecute, false)
+      assert.equal(dipTick.rule.lowWater, 94)
+      assert.ok(Math.abs(dipTick.rule.trailStopPrice - 94 * 1.015) < 1e-9)
+
+      // Bounce above trailStopPrice executes buy
+      const bounceTick = evaluateTriggerRule(dipTick.rule, 94 * 1.016, 72_000)
+      assert.equal(bounceTick.shouldExecute, true)
+    }
+
+    const unarmedBuyAtr = {
+      ...unarmedBuyFixed,
+      id: 'arm-buy-atr-1',
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+      atrValue: 0.5,
+      atrPct: 0.5,
+    }
+    const resBuyAtrKnife = computeArmedTrailingRule(unarmedBuyAtr, 96, {
+      atrValue: 0.96,
+      atrPct: 1.0,
+      antiKnifeActive: true,
+      now: 80_000,
+    })
+    assert.equal(resBuyAtrKnife.ok, true)
+    if (resBuyAtrKnife.ok) {
+      assert.equal(resBuyAtrKnife.rule.armed, true)
+      assert.equal(resBuyAtrKnife.rule.lowWater, 96)
+      assert.equal(resBuyAtrKnife.rule.antiKnifeActive, true)
+      const expectedKnifePct = Math.round(2.2 * ATR_KNIFE_BOUNCE_MULT * 100) / 100
+      assert.equal(resBuyAtrKnife.rule.trailPct, expectedKnifePct)
+      assert.ok(Math.abs(resBuyAtrKnife.rule.trailStopPrice - 96 * (1 + expectedKnifePct / 100)) < 1e-9)
+    }
+
+    // 4. Rejects already armed (sell & buy), non-trailing (auto), inactive, and invalid livePrice
     const alreadyArmed = computeArmedTrailingRule({ ...unarmedFixed, armed: true, highWater: 102, trailStopPrice: 99.96 }, 103)
     assert.equal(alreadyArmed.ok, false)
     if (!alreadyArmed.ok) assert.equal(alreadyArmed.statusCode, 409)
 
+    const alreadyArmedBuy = computeArmedTrailingRule({ ...unarmedBuyFixed, armed: true, lowWater: 96, trailStopPrice: 97.44 }, 95)
+    assert.equal(alreadyArmedBuy.ok, false)
+    if (!alreadyArmedBuy.ok) assert.equal(alreadyArmedBuy.statusCode, 409)
+
     const autoMode = computeArmedTrailingRule({ ...unarmedFixed, mode: 'auto' }, 102)
     assert.equal(autoMode.ok, false)
     if (!autoMode.ok) assert.equal(autoMode.statusCode, 400)
-
-    const buyMode = computeArmedTrailingRule({ ...unarmedFixed, mode: 'trailing_buy', side: 'buy' }, 95)
-    assert.equal(buyMode.ok, false)
-    if (!buyMode.ok) assert.equal(buyMode.statusCode, 400)
 
     const inactive = computeArmedTrailingRule({ ...unarmedFixed, status: 'triggered' }, 102)
     assert.equal(inactive.ok, false)

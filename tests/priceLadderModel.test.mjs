@@ -7,6 +7,7 @@ import {
   areSavedViewportsEqual,
   buildGridBuyOrders,
   buildPriceLadderBlocks,
+  computeAxisCollapseMeta,
   computeBlockLayoutPositions,
   computeBlockOrderCoverage,
   computeCategoryRebalancePlan,
@@ -23,6 +24,7 @@ import {
   parseSavedViewportMap,
   planEmergencySellCancellations,
   priceToPercentY,
+  validateLimitToMarketConversion,
   yRatioToPrice,
 } from '../utils/priceLadderModel.ts'
 
@@ -296,22 +298,29 @@ describe('price ladder model', () => {
     assert.equal(meta.o1.showChip, true)
     assert.equal(meta.o1.showAxis, true)
     assert.equal(meta.o1.chipOffsetY, 0)
+    assert.equal(meta.o1.axisCount, 3)
+    assert.deepEqual(meta.o1.collapsedOrderIds, ['o2', 'o3'])
 
     assert.equal(meta.o2.showChip, true)
     assert.equal(meta.o2.showAxis, false)
+    assert.equal(meta.o2.axisCount, 0)
     assert.ok(Math.abs(meta.o2.chipOffsetY) >= 20)
 
     assert.equal(meta.o3.showChip, false)
     assert.equal(meta.o3.showAxis, false)
+    assert.equal(meta.o3.axisCount, 0)
 
     assert.equal(meta.o4.showChip, false)
     assert.equal(meta.o4.showAxis, true)
+    assert.equal(meta.o4.axisCount, 1)
 
     assert.equal(meta.o5.showChip, false)
     assert.equal(meta.o5.showAxis, true)
+    assert.equal(meta.o5.axisCount, 1)
 
     assert.equal(meta.o6.showChip, true)
     assert.equal(meta.o6.showAxis, true)
+    assert.equal(meta.o6.axisCount, 1)
 
     // Highlighted order at the exact same Y as the hovered Buy Block must nudge clear of the block
     const samePriceMeta = computeOrderDisplayMeta({
@@ -1037,4 +1046,107 @@ test('computeCategoryRebalancePlan distributes proportionally with shrink-first 
   })
   assert.equal(overBlock.valid, false)
   assert.match(overBlock.error, /превышает объём блока/)
+})
+
+test('computeAxisCollapseMeta conserves total weights and assigns collapsed items to nearest surviving pill', () => {
+  const meta = computeAxisCollapseMeta([
+    { id: 't1', yPx: 100, priority: 2, weight: 2 },
+    { id: 't2', yPx: 118, priority: 2, weight: 1 },
+    { id: 't3', yPx: 114, priority: 2, weight: 1 }, // closer to t2 (dist 4) than t1 (dist 14)
+    { id: 't4', yPx: 102, priority: 0, weight: 1 }, // priority 0 (dragging) wins over t1/t3
+  ], 15)
+
+  assert.equal(meta.t4.showAxis, true)
+  assert.equal(meta.t1.showAxis, false) // absorbed by t4 (dist 2)
+  assert.equal(meta.t2.showAxis, true) // dist 16 from t4 -> survives
+  assert.equal(meta.t3.showAxis, false) // dist 4 from t2 < dist 12 from t4 -> absorbed by t2
+  assert.equal(meta.t4.axisCount, 3) // t4(1) + t1(2)
+  assert.equal(meta.t2.axisCount, 2) // t2(1) + t3(1)
+  assert.deepEqual(meta.t4.collapsedIds, ['t1'])
+  assert.deepEqual(meta.t2.collapsedIds, ['t3'])
+  // Total conservation check
+  const totalVisible = Object.values(meta).filter(m => m.showAxis).reduce((s, m) => s + m.axisCount, 0)
+  assert.equal(totalVisible, 5)
+
+  // Distinct buckets (e.g. BUY vs SELL) never collapse into each other even at identical Y
+  const split = computeAxisCollapseMeta([
+    { id: 'sell-1', yPx: 100, bucket: 'sell' },
+    { id: 'sell-2', yPx: 104, bucket: 'sell' },
+    { id: 'buy-1', yPx: 102, bucket: 'buy' },
+  ], 15)
+  assert.equal(split['sell-1'].showAxis, true)
+  assert.equal(split['sell-1'].axisCount, 2)
+  assert.equal(split['sell-2'].showAxis, false)
+  assert.equal(split['buy-1'].showAxis, true)
+  assert.equal(split['buy-1'].axisCount, 1)
+})
+
+test('validateLimitToMarketConversion validates qty/minNotional/maxMarketQty and Buy quote budget before cancel', () => {
+  const rules = {
+    qtyStep: '0.01',
+    minOrderQty: 0.05,
+    maxOrderQty: 100,
+    maxMarketOrderQty: 10,
+    minOrderAmt: 5,
+    maxOrderAmt: 5000,
+  }
+
+  // Valid sell floors qty to step
+  const sellOk = validateLimitToMarketConversion({
+    side: 'SELL',
+    orderQty: 1.239,
+    orderPrice: 65,
+    livePrice: 60,
+    rules,
+  })
+  assert.equal(sellOk.ok, true)
+  if (sellOk.ok) {
+    assert.equal(sellOk.qty, 1.23)
+    assert.ok(Math.abs(sellOk.estimatedUsd - 73.8) < 1e-9)
+  }
+
+  // Rejects dust notional at livePrice (< $5)
+  const dustSell = validateLimitToMarketConversion({
+    side: 'SELL',
+    orderQty: 0.08,
+    orderPrice: 70,
+    livePrice: 50, // 0.08 * 50 = $4 < $5
+    rules,
+  })
+  assert.equal(dustSell.ok, false)
+  if (!dustSell.ok) assert.match(dustSell.error, /минимум/)
+
+  // Rejects qty above maxMarketOrderQty (10) even when below limit maxOrderQty (100)
+  const overMaxMarket = validateLimitToMarketConversion({
+    side: 'SELL',
+    orderQty: 15,
+    orderPrice: 60,
+    livePrice: 60,
+    rules,
+  })
+  assert.equal(overMaxMarket.ok, false)
+  if (!overMaxMarket.ok) assert.match(overMaxMarket.error, /лимит маркет/)
+
+  // Buy above limit price succeeds when free USDT + unlocked limit USDT covers market cost + 0.5% buffer
+  const buyOk = validateLimitToMarketConversion({
+    side: 'BUY',
+    orderQty: 1,
+    orderPrice: 58,
+    livePrice: 60, // needs 60 * 1.005 = 60.30; unlocked 58 + free 5 = 63 >= 60.30
+    rules,
+    availableQuoteBalance: 5,
+  })
+  assert.equal(buyOk.ok, true)
+
+  // Buy above limit price fails cleanly BEFORE cancel if free USDT + unlocked limit USDT is insufficient
+  const buyShort = validateLimitToMarketConversion({
+    side: 'BUY',
+    orderQty: 1,
+    orderPrice: 58,
+    livePrice: 62, // needs 62.31; unlocked 58 + free 1 = 59 < 62.31
+    rules,
+    availableQuoteBalance: 1,
+  })
+  assert.equal(buyShort.ok, false)
+  if (!buyShort.ok) assert.match(buyShort.error, /Недостаточно/)
 })

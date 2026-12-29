@@ -1,6 +1,6 @@
 import type { AtrTrailPreset, TrailStrategy } from '~/utils/autoTriggerMath'
 import { normalizeLegacyPair, OrderSide } from '~/utils/constants'
-import { floorQtyToStep, getStepDecimals } from '~/utils/numberFormat'
+import { floorQtyToStep, getStepDecimals, trimFixed } from '~/utils/numberFormat'
 import {
   decodeBlockOrderLinkId,
   MATCHING_QTY_EPSILON,
@@ -1068,15 +1068,80 @@ export const groupCoincidentArmedTriggers = <T extends LadderGroupableTrigger>(
   return groups
 }
 
+export interface AxisCollapseMeta {
+  showAxis: boolean
+  axisCount: number
+  collapsedIds: string[]
+}
+
+/**
+ * Suppresses colliding axis labels within `minAxisGapPx` while assigning every hidden item
+ * to its nearest surviving axis pill so collapsed stacks always display an exact `×N` count.
+ */
+export const computeAxisCollapseMeta = (
+  items: Array<{ id: string; yPx: number; priority?: number; weight?: number; bucket?: string }>,
+  minAxisGapPx = 15
+): Record<string, AxisCollapseMeta> => {
+  const ordered = items.toSorted((a, b) => {
+    const pDiff = (a.priority ?? 2) - (b.priority ?? 2)
+    if (pDiff !== 0) return pDiff
+    return a.yPx - b.yPx
+  })
+  const placedByBucket = new Map<string, Array<{ id: string; yPx: number }>>()
+  const hidden: Array<{ id: string; yPx: number; weight: number; bucket: string }> = []
+  const result: Record<string, AxisCollapseMeta> = {}
+
+  for (const item of ordered) {
+    const bucket = item.bucket ?? ''
+    const weight = Math.max(1, Math.round(item.weight ?? 1))
+    let placed = placedByBucket.get(bucket)
+    if (!placed) {
+      placed = []
+      placedByBucket.set(bucket, placed)
+    }
+    const blocked = placed.some(candidate => Math.abs(candidate.yPx - item.yPx) < minAxisGapPx)
+    if (!blocked) {
+      placed.push({ id: item.id, yPx: item.yPx })
+      result[item.id] = { showAxis: true, axisCount: weight, collapsedIds: [] }
+    } else {
+      hidden.push({ id: item.id, yPx: item.yPx, weight, bucket })
+      result[item.id] = { showAxis: false, axisCount: 0, collapsedIds: [] }
+    }
+  }
+
+  // Assign each hidden pill to its nearest surviving axis pill in the same bucket
+  for (const item of hidden) {
+    const placed = placedByBucket.get(item.bucket)!
+    let owner = placed[0]!
+    let bestDist = Math.abs(owner.yPx - item.yPx)
+    for (let i = 1; i < placed.length; i++) {
+      const candidate = placed[i]!
+      const dist = Math.abs(candidate.yPx - item.yPx)
+      if (dist < bestDist) {
+        bestDist = dist
+        owner = candidate
+      }
+    }
+    const ownerMeta = result[owner.id]!
+    ownerMeta.axisCount += item.weight
+    ownerMeta.collapsedIds.push(item.id)
+  }
+
+  return result
+}
+
 interface OrderDisplayMeta {
   showChip: boolean
   showAxis: boolean
   chipOffsetY: number
+  axisCount: number
+  collapsedOrderIds: string[]
 }
 
 /**
  * Prevents dense open orders from stacking unreadable chips and axis pills on top of each other
- * or peeking halfway out from behind Buy Block bars, while keeping every dashed price line exact.
+ * or peeking halfway out from behind Buy Block bars, while keeping every dashed price line exact
+ * and reporting collapsed order counts on each surviving axis pill.
  */
 export const computeOrderDisplayMeta = ({
   orders,
@@ -1090,7 +1155,7 @@ export const computeOrderDisplayMeta = ({
   blockClearancePx = 22,
   avoidClearancePx = 24,
 }: {
-  orders: Array<{ id: string; yPx: number }>
+  orders: Array<{ id: string; yPx: number; bucket?: string }>
   highlightedIds: Set<string>
   priorityOrderId?: string | null
   blockYPositions?: number[]
@@ -1113,7 +1178,11 @@ export const computeOrderDisplayMeta = ({
     return a.yPx - b.yPx
   })
 
-  const placedAxisYs: number[] = []
+  const axisMeta = computeAxisCollapseMeta(
+    ordered.map(item => ({ id: item.id, yPx: item.yPx, priority: priorityOf(item.id), bucket: item.bucket })),
+    minAxisGapPx
+  )
+
   const placedChipYs: number[] = []
   const result: Record<string, OrderDisplayMeta> = {}
   const maxChipY = Number.isFinite(canvasHeightPx) && canvasHeightPx > 28
@@ -1129,17 +1198,19 @@ export const computeOrderDisplayMeta = ({
   for (const item of ordered) {
     const isPriority = item.id === priorityOrderId
     const isHighlighted = highlightedIds.has(item.id)
+    const axis = axisMeta[item.id] ?? { showAxis: true, axisCount: 1, collapsedIds: [] }
 
     if (isPriority) {
-      placedAxisYs.push(item.yPx)
       placedChipYs.push(item.yPx)
-      result[item.id] = { showChip: true, showAxis: true, chipOffsetY: 0 }
+      result[item.id] = {
+        showChip: true,
+        showAxis: axis.showAxis,
+        chipOffsetY: 0,
+        axisCount: axis.axisCount,
+        collapsedOrderIds: axis.collapsedIds,
+      }
       continue
     }
-
-    const axisBlocked = placedAxisYs.some(y => Math.abs(y - item.yPx) < minAxisGapPx)
-    const showAxis = !axisBlocked
-    if (showAxis) placedAxisYs.push(item.yPx)
 
     if (isHighlighted) {
       let targetY = item.yPx
@@ -1160,8 +1231,10 @@ export const computeOrderDisplayMeta = ({
       placedChipYs.push(targetY)
       result[item.id] = {
         showChip: true,
-        showAxis,
+        showAxis: axis.showAxis,
         chipOffsetY: targetY - item.yPx,
+        axisCount: axis.axisCount,
+        collapsedOrderIds: axis.collapsedIds,
       }
       continue
     }
@@ -1171,7 +1244,13 @@ export const computeOrderDisplayMeta = ({
     const showChip = !chipBlockedByOrder && !chipBlockedByBlock
     if (showChip) placedChipYs.push(item.yPx)
 
-    result[item.id] = { showChip, showAxis, chipOffsetY: 0 }
+    result[item.id] = {
+      showChip,
+      showAxis: axis.showAxis,
+      chipOffsetY: 0,
+      axisCount: axis.axisCount,
+      collapsedOrderIds: axis.collapsedIds,
+    }
   }
 
   return result
@@ -1392,4 +1471,83 @@ export const computeCategoryRebalancePlan = ({
     legsById,
     operations: orderedOps,
   }
+}
+
+type LimitToMarketValidationResult =
+  | { ok: true; qty: number; estimatedUsd: number }
+  | { ok: false; error: string }
+
+/**
+ * Validates converting an open Limit order into an immediate Market order BEFORE cancelling
+ * the limit order on the exchange (checks step, min/max market qty/notional, and quote funds for Buy).
+ */
+export const validateLimitToMarketConversion = ({
+  side,
+  orderQty,
+  orderPrice,
+  livePrice,
+  rules,
+  availableQuoteBalance,
+}: {
+  side: OrderSide
+  orderQty: number
+  orderPrice: number
+  livePrice: number
+  rules?: RebalanceRulesLike
+  availableQuoteBalance?: number | null
+}): LimitToMarketValidationResult => {
+  if (!Number.isFinite(livePrice) || livePrice <= 0) {
+    return { ok: false, error: 'Не удалось получить текущую рыночную цену' }
+  }
+  if (!Number.isFinite(orderQty) || orderQty <= 0) {
+    return { ok: false, error: 'Некорректный объём ордера' }
+  }
+
+  const parsedStep = rules?.qtyStep ? Number(rules.qtyStep) : 0
+  const hasStep = Number.isFinite(parsedStep) && parsedStep > 0
+  const qty = hasStep ? floorQtyToStep(orderQty, rules?.qtyStep) : orderQty
+  if (!(qty > 0) || (hasStep && qty < parsedStep * (1 - 1e-9))) {
+    return { ok: false, error: 'Объём ордера меньше шага биржи' }
+  }
+
+  const minQty = rules?.minOrderQty && rules.minOrderQty > 0 ? rules.minOrderQty : 0
+  const maxQty = rules?.maxMarketOrderQty && rules.maxMarketOrderQty > 0
+    ? rules.maxMarketOrderQty
+    : (rules?.maxOrderQty && rules.maxOrderQty > 0 ? rules.maxOrderQty : 0)
+  if (minQty > 0 && qty < minQty) {
+    return { ok: false, error: 'Объём ордера меньше минимума биржи' }
+  }
+  if (maxQty > 0 && qty > maxQty) {
+    return { ok: false, error: 'Объём ордера превышает лимит маркет-ордера' }
+  }
+
+  const estimatedUsd = qty * livePrice
+  const minAmt = rules?.minOrderAmt && rules.minOrderAmt > 0 ? rules.minOrderAmt : 0
+  const maxAmt = rules?.maxOrderAmt && rules.maxOrderAmt > 0 ? rules.maxOrderAmt : 0
+  if (minAmt > 0 && estimatedUsd < minAmt) {
+    return {
+      ok: false,
+      error: `Сумма по рынку ($${trimFixed(estimatedUsd, 2)}) ниже минимума биржи $${trimFixed(minAmt, 2)}`,
+    }
+  }
+  if (maxAmt > 0 && estimatedUsd > maxAmt) {
+    return {
+      ok: false,
+      error: `Сумма по рынку превышает максимум биржи $${trimFixed(maxAmt, 2)}`,
+    }
+  }
+
+  if (side === OrderSide.BUY && availableQuoteBalance !== null && availableQuoteBalance !== undefined && Number.isFinite(availableQuoteBalance)) {
+    const unlockedQuote = Number.isFinite(orderPrice) && orderPrice > 0 ? orderQty * orderPrice : 0
+    const availableAfterCancel = Math.max(0, availableQuoteBalance) + unlockedQuote
+    const requiredWithBuffer = estimatedUsd * 1.005
+    if (availableAfterCancel < requiredWithBuffer) {
+      return {
+        ok: false,
+        error: `Недостаточно средств для покупки по рынку (нужно ≈ $${trimFixed(requiredWithBuffer, 2)})`,
+      }
+    }
+  }
+
+  return { ok: true, qty, estimatedUsd }
 }

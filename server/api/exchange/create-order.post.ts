@@ -63,7 +63,7 @@ export default defineEventHandler(async (event) => {
     const now = Date.now()
     const result = await executeMarket(exchange, {
       id: 'manual-' + randomUUID(), manual: true, pair: rules.pair, symbol, orderLinkId,
-      blockId: sellBlock?.blockId ?? 'manual-buy', sourceOrderIds: sellBlock?.sourceOrderIds ?? [],
+      blockId: sellBlock?.blockId ?? (side === 'Buy' ? 'manual-buy' : 'manual-sell'), sourceOrderIds: sellBlock?.sourceOrderIds ?? [],
       blockQty: sellBlock?.blockQty,
       mode: side === 'Buy' ? 'trailing_buy' : 'auto', status: 'active', qty,
       entryPrice: livePrice, targetPrice: livePrice, profitPct: 0, trailPct: 0,

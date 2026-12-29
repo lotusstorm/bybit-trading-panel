@@ -774,8 +774,8 @@ type ArmTrailingRuleResult =
     }
 
 /**
- * Arms an active unarmed Sell Trailing rule immediately at the current live price,
- * anchoring targetPrice & highWater at livePrice and placing trailStopPrice below it.
+ * Arms an active unarmed Trailing Sell or Trailing Buy rule immediately at the current live price,
+ * anchoring targetPrice & highWater/lowWater at livePrice and placing trailStopPrice below/above it.
  */
 export const computeArmedTrailingRule = (
   rule: ServerAutoTriggerRule | null | undefined,
@@ -783,6 +783,7 @@ export const computeArmedTrailingRule = (
   options?: {
     atrValue?: number
     atrPct?: number
+    antiKnifeActive?: boolean
     now?: number
   }
 ): ArmTrailingRuleResult => {
@@ -794,11 +795,11 @@ export const computeArmedTrailingRule = (
     }
   }
 
-  if (rule.mode !== 'trailing') {
+  if (rule.mode !== 'trailing' && rule.mode !== 'trailing_buy') {
     return {
       ok: false,
       statusCode: 400,
-      error: 'Мгновенная активация доступна только для TRL-ордеров на продажу',
+      error: 'Мгновенная активация доступна только для TRL-ордеров',
     }
   }
 
@@ -818,6 +819,8 @@ export const computeArmedTrailingRule = (
     }
   }
 
+  const isBuy = rule.mode === 'trailing_buy'
+  const dir = isBuy ? 1 : -1
   const now = options?.now ?? Date.now()
   const isAtr = isAtrTrailRule(rule)
   const nextAtrValue = isAtr
@@ -826,25 +829,33 @@ export const computeArmedTrailingRule = (
   const nextAtrPct = isAtr
     ? (options?.atrPct && options.atrPct > 0 ? options.atrPct : rule.atrPct)
     : undefined
+  const nextAntiKnife = isAtr && isBuy
+    ? (options?.antiKnifeActive !== undefined ? Boolean(options.antiKnifeActive) : Boolean(rule.antiKnifeActive))
+    : undefined
 
+  const anchorPatch = isBuy ? { lowWater: livePrice } : { highWater: livePrice }
   const rawTrailPct = getEffectiveRuleTrailPct({
     ...rule,
     targetPrice: livePrice,
-    highWater: livePrice,
+    ...anchorPatch,
     atrPct: nextAtrPct,
+    antiKnifeActive: nextAntiKnife,
   }, livePrice)
 
   if (!Number.isFinite(rawTrailPct) || rawTrailPct < MIN_TRAIL_PCT || rawTrailPct > MAX_TRAIL_PCT) {
     return {
       ok: false,
       statusCode: 400,
-      error: `Откат трейлинга должен быть от ${MIN_TRAIL_PCT}% до ${MAX_TRAIL_PCT}%`,
+      error: `${isBuy ? 'Отскок' : 'Откат'} трейлинга должен быть от ${MIN_TRAIL_PCT}% до ${MAX_TRAIL_PCT}%`,
     }
   }
 
   const trailPct = Math.round(rawTrailPct * 100) / 100
-  const trailStopPrice = livePrice * (1 - trailPct / 100)
-  if (!Number.isFinite(trailStopPrice) || trailStopPrice <= 0 || trailStopPrice >= livePrice) {
+  const trailStopPrice = livePrice * (1 + (dir * trailPct) / 100)
+  const invalidStop = !Number.isFinite(trailStopPrice)
+    || trailStopPrice <= 0
+    || (isBuy ? trailStopPrice <= livePrice : trailStopPrice >= livePrice)
+  if (invalidStop) {
     return {
       ok: false,
       statusCode: 400,
@@ -852,7 +863,7 @@ export const computeArmedTrailingRule = (
     }
   }
 
-  const profitPct = rule.entryPrice > 0
+  const profitPct = !isBuy && rule.entryPrice > 0
     ? Math.round(((livePrice - rule.entryPrice) / rule.entryPrice) * 10_000) / 100
     : 0
 
@@ -860,13 +871,14 @@ export const computeArmedTrailingRule = (
     ok: true,
     rule: {
       ...rule,
+      ...(isBuy ? { entryPrice: livePrice } : {}),
       targetPrice: livePrice,
       profitPct,
       armed: true,
-      highWater: livePrice,
+      ...anchorPatch,
       trailPct,
       trailStopPrice,
-      ...(isAtr ? { atrValue: nextAtrValue, atrPct: nextAtrPct } : {}),
+      ...(isAtr ? { atrValue: nextAtrValue, atrPct: nextAtrPct, ...(isBuy ? { antiKnifeActive: nextAntiKnife } : {}) } : {}),
       breachStartedAt: 0,
       updatedAt: now,
     },

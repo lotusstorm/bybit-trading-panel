@@ -799,10 +799,102 @@ test('PATCH /api/triggers edits trailing_buy quoteAmount/qty safely while reject
     currentBody = { id: 'sell-trl-1', armNow: true }
     await assert.rejects(() => patchHandler({}), err => err.statusCode === 409)
 
-    // armNow on auto / trailing_buy / conflicting payload returns 400
-    currentBody = { id: 'sell-auto-1', armNow: true }
-    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+    // 7b. Instant arm (armNow: true) also arms an unarmed Buy TRL at livePrice (96), preserves autoCover, blocks double-arm & dust
+    save({
+      id: 'buy-arm-1',
+      mode: 'trailing_buy',
+      side: 'buy',
+      blockId: 'buy_trailing',
+      entryPrice: 90,
+      targetPrice: 90,
+      qty: 0,
+      quoteAmount: 50,
+      trailPct: 2,
+      autoCover: { limitSharePct: 60, limitPct: 3, trlPct: 6 },
+    })
+    currentBody = { id: 'buy-arm-1', armNow: true }
+    const armBuyRes = await patchHandler({})
+    assert.equal(armBuyRes.rule.armed, true)
+    assert.equal(armBuyRes.rule.entryPrice, 96)
+    assert.equal(armBuyRes.rule.targetPrice, 96)
+    assert.equal(armBuyRes.rule.lowWater, 96)
+    assert.ok(Math.abs(armBuyRes.rule.trailStopPrice - 96 * 1.02) < 1e-9)
+    assert.deepEqual(armBuyRes.rule.autoCover, { limitSharePct: 60, limitPct: 3, trlPct: 6 })
+    assert.equal(read('buy-arm-1').armed, true)
+
+    // Double-arm on armed trailing_buy returns 409 (both newly armed & pre-armed buy-size-1)
+    currentBody = { id: 'buy-arm-1', armNow: true }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 409)
     currentBody = { id: 'buy-size-1', armNow: true }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 409)
+
+    // armNow rejects dust quote & dust base-qty trailing_buy below $5 exchange minimum
+    save({
+      id: 'buy-arm-dust',
+      mode: 'trailing_buy',
+      side: 'buy',
+      blockId: 'buy_trailing',
+      entryPrice: 90,
+      targetPrice: 90,
+      qty: 0,
+      quoteAmount: 2,
+      trailPct: 2,
+    })
+    currentBody = { id: 'buy-arm-dust', armNow: true }
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+    assert.equal(read('buy-arm-dust').armed, false)
+
+    save({
+      id: 'buy-arm-qty-dust',
+      mode: 'trailing_buy',
+      side: 'buy',
+      blockId: 'buy_trailing',
+      entryPrice: 200,
+      targetPrice: 200,
+      qty: 0.04,
+      trailPct: 2,
+    })
+    currentBody = { id: 'buy-arm-qty-dust', armNow: true } // 0.04 * 96 = $3.84 < $5
+    await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
+    assert.equal(read('buy-arm-qty-dust').armed, false)
+
+    // armNow on ATR trailing_buy hydrates live volatility + Anti-Knife flag through PATCH
+    const baseTs = Date.now() - 25 * 15 * 60_000
+    exchange.fetchSpotKlines = async () => Array.from({ length: 18 }, (_, i) => {
+      const isKnifeBar = i >= 16
+      const open = isKnifeBar ? (i === 16 ? 100 : 98) : 100
+      const close = isKnifeBar ? (i === 16 ? 98 : 96) : 100
+      return {
+        timestamp: baseTs + i * 15 * 60_000,
+        open,
+        high: open + 0.5,
+        low: close - 0.5,
+        close,
+      }
+    })
+    save({
+      id: 'buy-arm-atr',
+      mode: 'trailing_buy',
+      side: 'buy',
+      blockId: 'buy_trailing',
+      entryPrice: 90,
+      targetPrice: 90,
+      qty: 0,
+      quoteAmount: 50,
+      trailPct: 1.5,
+      trailStrategy: 'atr',
+      atrPreset: 'balanced',
+    })
+    currentBody = { id: 'buy-arm-atr', armNow: true }
+    const armBuyAtrRes = await patchHandler({})
+    assert.equal(armBuyAtrRes.rule.armed, true)
+    assert.equal(armBuyAtrRes.rule.lowWater, 96)
+    assert.equal(armBuyAtrRes.rule.antiKnifeActive, true)
+    assert.ok((armBuyAtrRes.rule.atrPct ?? 0) > 0)
+    assert.ok(armBuyAtrRes.rule.trailStopPrice > 96)
+
+    // armNow on auto / conflicting payload returns 400
+    currentBody = { id: 'sell-auto-1', armNow: true }
     await assert.rejects(() => patchHandler({}), err => err.statusCode === 400)
     const armConflictRule = save({ id: 'sell-arm-conflict', mode: 'trailing', blockId: 'b-arm2', targetPrice: 120, qty: 0.2, blockQty: 1, trailPct: 2 })
     assert.equal(armConflictRule.armed, false)

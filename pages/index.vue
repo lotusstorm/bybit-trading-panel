@@ -136,6 +136,7 @@
         :batch-busy="batchBusy"
         :cancelling-order-id="cancellingOrderId"
         :editing-order-id="editingOrderId"
+        :executing-market-order-id="executingMarketOrderId"
         :updating-trail="updatingTriggerTrail"
         @open-buy="openQuickBuyAt"
         @merge="handleMergeBlocks"
@@ -149,6 +150,7 @@
         @cancel-auto-rule="handleCancelAutoRule"
         @cancel-order="handleCancelOrder"
         @edit-order="handleEditOrder"
+        @execute-order-market="handleExecuteLimitOrderAtMarket"
         @batch-take-profit="handleBatchTakeProfit"
         @batch-cancel="handleBatchCancel"
         @batch-market-sell="handleBatchMarketSell" />
@@ -259,6 +261,7 @@ import {
   computeBlockOrderCoverage,
   computeOrderLinkEstimates,
   planEmergencySellCancellations,
+  validateLimitToMarketConversion,
   type AutoSellMode,
   type GridBuyLevel,
   type LadderAutoSellRule,
@@ -649,12 +652,13 @@ const hydratePairFromCache = async (pair: string): Promise<boolean> => {
 const POST_SELL_LOCK_MAX_MS = 4_000
 const recentlySoldBlockAt = new Map<string, number>()
 const editingOrderId = ref('')
+const executingMarketOrderId = ref('')
 let unmounted = false
 
 const isAnyBlockMutationBusy = () => {
   return Boolean(
     busyBlockId.value || batchBusy.value || cancellingOrderId.value
-    || editingOrderId.value || submittingBuy.value || updatingTriggerTrail.value
+    || editingOrderId.value || executingMarketOrderId.value || submittingBuy.value || updatingTriggerTrail.value
   )
 }
 
@@ -1647,11 +1651,14 @@ const handleArmAutoRule = async ({ ruleId, onSuccess }: { ruleId: string; onSucc
     if (pair === activePair.value) onSuccess?.()
     const armedRule = res?.rule
     if (armedRule && armedRule.trailStopPrice > 0) {
+      const isBuy = armedRule.mode === 'trailing_buy'
       const decimals = armedRule.trailStrategy === 'atr' ? 1 : 2
-      const pctText = `${armedRule.trailStrategy === 'atr' ? 'ATR ' : ''}−${trimFixed(armedRule.trailPct, decimals)}%`
+      const sign = isBuy ? '+' : '−'
+      const anchorPrice = isBuy ? (armedRule.lowWater || armedRule.targetPrice) : (armedRule.highWater || armedRule.targetPrice)
+      const pctText = `${armedRule.trailStrategy === 'atr' ? 'ATR ' : ''}${sign}${trimFixed(armedRule.trailPct, decimals)}%`
       showToast(
         'success',
-        `Трейлинг активирован @ ${formatAdaptivePrice(armedRule.highWater ?? armedRule.targetPrice, pairTickSize)} → стоп ${formatAdaptivePrice(armedRule.trailStopPrice, pairTickSize)} (${pctText})`
+        `${isBuy ? 'Трейл-покупка активирована' : 'Трейлинг активирован'} @ ${formatAdaptivePrice(anchorPrice, pairTickSize)} → стоп ${formatAdaptivePrice(armedRule.trailStopPrice, pairTickSize)} (${pctText})`
       )
     } else {
       showToast('success', 'Трейлинг активирован от текущей цены')
@@ -2023,6 +2030,160 @@ const handleCancelOrder = async (orderId: string) => {
     scheduleOrdersRefresh()
   } finally {
     cancellingOrderId.value = ''
+  }
+}
+
+const handleExecuteLimitOrderAtMarket = async (order: OrderData) => {
+  if (isAnyBlockMutationBusy() || order.conditional || order.takeProfit) return
+  const pair = activePair.value
+  const pairUpper = pair.toUpperCase()
+  const token = auth.token
+  const orderBaseCoin = baseCoin.value
+  const orderQuoteCoin = pair.split('/')[1] || 'USDT'
+  const pairRules = market.availablePairRules[pair] ?? market.activePairRules
+  const pairTickSize = pairRules?.tickSize
+  const initialPrice = livePrice.value
+  if (!(initialPrice > 0)) {
+    showToast('error', 'Ожидание текущей рыночной цены')
+    return
+  }
+
+  executingMarketOrderId.value = order.id
+  try {
+    let liveOrders: OrderData[] = []
+    let latestCoverage: Record<string, BlockOrderCoverage> | null = null
+    let freshQuoteBalance: number | null = null
+
+    if (order.type === OrderSide.SELL) {
+      // Refresh trade history too when the limit is explicitly linked to a buy block so block qty/composition is verified before cancel
+      const preLinked = order.orderLinkId
+        ? baseMatchedBlocks.value.filter(block => blockOrderCoverage.value[block.id]?.linkedOrderIds.includes(order.id))
+        : []
+      const synced = await syncOrdersAndTriggersForPair(
+        pair,
+        'Пара переключена — мгновенная продажа отменена',
+        preLinked.length === 1 ? preLinked : []
+      )
+      if (!synced) return
+      liveOrders = synced.liveOrders
+      latestCoverage = synced.latestCoverage
+    } else {
+      const orderSeq = ++ordersRefreshSeq
+      try {
+        const [freshOrders, quoteBal] = await Promise.all([
+          provider.getOrders(pair),
+          provider.getBalance(orderQuoteCoin, 'available'),
+        ])
+        if (token !== auth.token || !auth.isAuthenticated || pair !== activePair.value) {
+          showToast('error', 'Пара переключена — мгновенная покупка отменена')
+          return
+        }
+        if (orderSeq !== ordersRefreshSeq || !Array.isArray(freshOrders)) {
+          showToast('error', 'Не удалось сверить ордера перед покупкой. Повторите попытку')
+          return
+        }
+        ordersStore.setOrders(freshOrders)
+        liveOrders = freshOrders
+        freshQuoteBalance = Number.isFinite(quoteBal) ? quoteBal : null
+      } catch (error) {
+        if (isHttpStatusCode(error, 401) && token === auth.token) auth.logout()
+        showToast('error', getStatusMessage(error, 'Не удалось сверить ордера перед покупкой'))
+        return
+      }
+    }
+
+    const liveOrder = liveOrders.find(item => item.id === order.id)
+    if (!liveOrder) {
+      void refreshData({ blocking: false, force: true })
+      showToast('error', 'Ордер уже исполнен или отменён на бирже')
+      return
+    }
+    if (liveOrder.conditional || liveOrder.takeProfit) {
+      showToast('error', 'Условный или TP-ордер нельзя исполнить по рынку')
+      return
+    }
+
+    const execPrice = pair === activePair.value && livePrice.value > 0 ? livePrice.value : initialPrice
+    const validation = validateLimitToMarketConversion({
+      side: liveOrder.type,
+      orderQty: liveOrder.qty,
+      orderPrice: liveOrder.price,
+      livePrice: execPrice,
+      rules: pairRules,
+      availableQuoteBalance: liveOrder.type === OrderSide.BUY ? freshQuoteBalance : null,
+    })
+    if (!validation.ok) {
+      showToast('error', validation.error)
+      return
+    }
+
+    let linkedBlock: LadderBuyBlock | undefined
+    let sellBlock: SellBlockContext | undefined
+    if (liveOrder.type === OrderSide.SELL && liveOrder.orderLinkId && latestCoverage) {
+      const matched = baseMatchedBlocks.value.filter(block => latestCoverage![block.id]?.linkedOrderIds.includes(liveOrder.id))
+      if (matched.length === 1) {
+        linkedBlock = matched[0]!
+        if (isBlockRecentlySold(pair, linkedBlock.id)) {
+          showToast('error', 'Сделка по блоку ещё обновляется — подожди секунду')
+          return
+        }
+        if (serverTriggers.value.some(rule => rule.pair.toUpperCase() === pairUpper
+          && blocksSale(rule, { blockId: linkedBlock!.id, sourceOrderIds: linkedBlock!.sourceOrderIds }))) {
+          showToast('error', 'Блок уже занят другой заявкой или триггером')
+          return
+        }
+        const remainingOrders = liveOrders.filter(item => item.id !== liveOrder.id)
+        const remainingLockedQty = computeBlockOrderCoverage({
+          blocks: baseMatchedBlocks.value,
+          orders: remainingOrders,
+          autoSellRules: effectiveAutoSellRules.value,
+        })[linkedBlock.id]?.limitOrderQty ?? 0
+        sellBlock = toSellBlock(linkedBlock, Math.max(0, linkedBlock.qty - remainingLockedQty))
+      }
+    }
+
+    if (token !== auth.token || pair !== activePair.value) return
+    const cancelled = await provider.cancelOrder(pair, liveOrder.id, liveOrder.qty)
+    if (!cancelled) {
+      void refreshData({ blocking: false, force: true })
+      showToast('error', `Отмена лимитки не подтверждена: ${provider.lastError || exchangeName} — рыночный ордер не отправлен`)
+      return
+    }
+    if (pair === activePair.value) {
+      ordersStore.removeOrder(liveOrder.id)
+    }
+
+    if (token !== auth.token) return
+    const marketPrice = pair === activePair.value && livePrice.value > 0 ? livePrice.value : execPrice
+    const submitUnlinkedMarket = () => {
+      const link = `${liveOrder.type === OrderSide.BUY ? 'mb' : 'ms'}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+      return trackManualSale(link, () => provider.createOrder(pair, liveOrder.type, validation.qty, marketPrice, 'Market', link))
+    }
+    const ok = liveOrder.type === OrderSide.SELL && sellBlock
+      ? await submitMarketSale(pair, validation.qty, marketPrice, sellBlock)
+      : await submitUnlinkedMarket()
+
+    if (token !== auth.token) return
+    const fill = provider.lastFill
+    if (!ok || !fill) {
+      void refreshData({ blocking: false, force: true })
+      showToast('error', `Лимитка снята, но рыночный ордер не подтверждён: ${provider.lastError || exchangeName}`)
+      return
+    }
+
+    if (linkedBlock) {
+      markBlockRecentlySold(pair, linkedBlock.id)
+    }
+    const actionLabel = liveOrder.type === OrderSide.BUY
+      ? (fill.partial ? 'Частично куплено' : 'Куплено')
+      : (fill.partial ? 'Частично продано' : 'Продано')
+    showToast(
+      'success',
+      `${actionLabel} по рынку: ${formatQty(fill.qty)} ${orderBaseCoin} @ ${formatAdaptivePrice(fill.avgPrice, pairTickSize)}`
+    )
+    schedulePostExecutionRefresh()
+  } finally {
+    executingMarketOrderId.value = ''
   }
 }
 

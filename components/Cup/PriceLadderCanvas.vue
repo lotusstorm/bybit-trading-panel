@@ -231,12 +231,12 @@
           <LucideGripVertical v-if="group.rules.length === 1 && isTriggerDraggable(group.rules[0]!)" class="w-2.5 h-2.5 opacity-60 shrink-0" />
           <span>{{ getGroupDisplayLabel(group) }}</span>
           <button
-            v-if="group.rules.length === 1 && group.mode === 'trailing' && !group.armed && group.rules[0]!.id && !isTriggerGroupDragging(group)"
+            v-if="group.rules.length === 1 && isTrailRule(group.rules[0]!) && !group.armed && group.rules[0]!.id && !isTriggerGroupDragging(group)"
             type="button"
             class="ladder-mini-arm"
             :disabled="updatingTrail || batchBusy || Boolean(busyBlockId) || !(currentPrice > 0)"
             :title="getArmRuleTooltip(group.rules[0]!)"
-            aria-label="Активировать трейлинг сейчас по текущей цене"
+            :aria-label="group.mode === 'trailing_buy' ? 'Активировать трейл-покупку сейчас по текущей цене' : 'Активировать трейлинг сейчас по текущей цене'"
             @pointerdown.stop
             @click.stop="armAutoRuleFromLine(group.rules[0]!.id)">
             <LucidePlay class="w-2.5 h-2.5" aria-hidden="true" />
@@ -374,9 +374,10 @@
         </div>
 
         <div
+          v-if="triggerAxisMeta[group.key]?.showAxis !== false"
           class="ladder-auto-axis"
-          :class="{ 'has-group-count': group.rules.length > 1 }"
-          :title="group.rules.length > 1 ? getGroupTooltip(group) : 'Потяни вверх/вниз для масштаба шкалы · Двойной клик — купить по цене'"
+          :class="{ 'has-group-count': (triggerAxisMeta[group.key]?.axisCount ?? group.rules.length) > 1 }"
+          :title="getTriggerAxisTooltip(group)"
           @mouseenter="onTriggerHoverEnter(group.key)"
           @mouseleave="onTriggerHoverLeave(group.key)"
           @pointerdown.stop="startAxisZoom">
@@ -384,13 +385,19 @@
             v-if="group.rules.length > 1"
             type="button"
             class="trigger-axis-count"
-            :title="getGroupTooltip(group)"
+            :title="getTriggerAxisTooltip(group)"
             @pointerdown.stop
             @click.stop="toggleTriggerGroupExpand(group.key)">
-            ×{{ group.rules.length }}
+            ×{{ triggerAxisMeta[group.key]?.axisCount ?? group.rules.length }}
           </button>
+          <span
+            v-else-if="(triggerAxisMeta[group.key]?.axisCount ?? 1) > 1"
+            class="axis-collapse-count">
+            ×{{ triggerAxisMeta[group.key]!.axisCount }}
+          </span>
           <span>{{ formatAxisPrice(getGroupDisplayPrice(group)) }}</span>
         </div>
+        <div v-else class="ladder-order-axis-spacer" aria-hidden="true" />
       </div>
     </template>
 
@@ -421,11 +428,29 @@
         <LucideGripVertical class="w-2.5 h-2.5 opacity-60 shrink-0" />
         <span class="order-tag">{{ order.type === OrderSide.BUY ? 'BUY' : 'SELL' }} LIMIT</span>
         <button
+          v-if="!order.conditional && !order.takeProfit && draggingOrder?.order.id !== order.id"
+          type="button"
+          class="ladder-mini-market"
+          :class="{
+            'is-buy': order.type === OrderSide.BUY,
+            'is-sell': order.type === OrderSide.SELL,
+            'is-confirming': confirmMarketOrderId === order.id,
+          }"
+          :disabled="cancellingOrderId === order.id || editingOrderId === order.id || Boolean(executingMarketOrderId) || batchBusy || Boolean(busyBlockId) || updatingTrail || !(currentPrice > 0)"
+          :title="getOrderMarketTooltip(order)"
+          :aria-label="getOrderMarketAriaLabel(order)"
+          @pointerdown.stop
+          @click.stop="handleOrderMarketClick(order)">
+          <LucideLoader2 v-if="executingMarketOrderId === order.id" class="w-2.5 h-2.5 animate-spin" aria-hidden="true" />
+          <LucideCheck v-else-if="confirmMarketOrderId === order.id" class="w-2.5 h-2.5" aria-hidden="true" />
+          <LucideZap v-else class="w-2.5 h-2.5" aria-hidden="true" />
+        </button>
+        <button
           v-if="canEditOrderQty(order)"
           type="button"
           class="order-qty-btn"
           :class="{ 'is-active': editingOrderQtyId === order.id }"
-          :disabled="editingOrderId === order.id || cancellingOrderId === order.id"
+          :disabled="editingOrderId === order.id || cancellingOrderId === order.id || executingMarketOrderId === order.id"
           :aria-expanded="editingOrderQtyId === order.id"
           title="Изменить объём Buy-ордера"
           @pointerdown.stop
@@ -442,7 +467,7 @@
         <button
           type="button"
           class="ladder-mini-cancel"
-          :disabled="cancellingOrderId === order.id || editingOrderId === order.id"
+          :disabled="cancellingOrderId === order.id || editingOrderId === order.id || executingMarketOrderId === order.id"
           title="Отменить ордер на бирже"
           @pointerdown.stop
           @click.stop="cancelOrderFromLine(order.id)">
@@ -521,11 +546,17 @@
       <div
         v-if="orderDisplayMeta[order.id]?.showAxis !== false"
         class="ladder-order-axis"
-        title="Потяни вверх/вниз для масштаба шкалы · Двойной клик — купить по цене"
+        :class="{ 'has-group-count': (orderDisplayMeta[order.id]?.axisCount ?? 1) > 1 }"
+        :title="getOrderAxisTooltip(order)"
         @mouseenter="onOrderHoverEnter(order.id)"
         @mouseleave="onOrderHoverLeave(order.id)"
         @pointerdown.stop="startAxisZoom">
-        {{ formatAxisPrice(getOrderDisplayPrice(order)) }}
+        <span
+          v-if="(orderDisplayMeta[order.id]?.axisCount ?? 1) > 1"
+          class="axis-collapse-count">
+          ×{{ orderDisplayMeta[order.id]!.axisCount }}
+        </span>
+        <span>{{ formatAxisPrice(getOrderDisplayPrice(order)) }}</span>
       </div>
       <div v-else class="ladder-order-axis-spacer" aria-hidden="true" />
     </div>
@@ -649,6 +680,7 @@ import {
   LADDER_MAX_ZOOM,
   LADDER_MIN_ZOOM,
   areSavedViewportsEqual,
+  computeAxisCollapseMeta,
   computeBlockLayoutPositions,
   computeBlockOrderCoverage,
   computeMergedPreview,
@@ -699,6 +731,7 @@ const props = defineProps<{
   batchBusy?: boolean
   cancellingOrderId?: string
   editingOrderId?: string
+  executingMarketOrderId?: string
   updatingTrail?: boolean
 }>()
 
@@ -737,6 +770,7 @@ const emit = defineEmits<{
   'cancel-auto-rule': [payload: { blockId: string; ruleId?: string }]
   'cancel-order': [orderId: string]
   'edit-order': [payload: { orderId: string; newPrice: number; qty: number; amendQty?: boolean; side: OrderSide; onSuccess?: () => void }]
+  'execute-order-market': [order: OrderData]
   'batch-take-profit': [payload: {
     blocks: LadderBuyBlock[]
     mode: AutoSellMode
@@ -886,10 +920,11 @@ const closeOrderQtyEdit = () => {
 }
 
 const toggleOrderQtyEdit = (order: OrderData) => {
-  if (!canEditOrderQty(order) || props.editingOrderId === order.id || props.cancellingOrderId === order.id) return
+  if (!canEditOrderQty(order) || props.editingOrderId === order.id || props.cancellingOrderId === order.id || props.executingMarketOrderId === order.id) return
   showLayersMenu.value = false
   expandedBlockId.value = null
   closeTriggerPopover()
+  resetConfirmMarketOrder()
   if (editingOrderQtyId.value === order.id) {
     closeOrderQtyEdit()
     return
@@ -1177,7 +1212,69 @@ const cancelAutoRuleFromLine = (payload: { blockId: string; ruleId?: string }) =
 const cancelOrderFromLine = (orderId: string) => {
   if (hoveredOrderId.value === orderId) hoveredOrderId.value = null
   if (editingOrderQtyId.value === orderId) closeOrderQtyEdit()
+  resetConfirmMarketOrder()
   emit('cancel-order', orderId)
+}
+
+const confirmMarketOrderId = ref<string | null>(null)
+let confirmMarketOrderTimer: ReturnType<typeof setTimeout> | undefined
+
+const resetConfirmMarketOrder = () => {
+  confirmMarketOrderId.value = null
+  if (confirmMarketOrderTimer) {
+    clearTimeout(confirmMarketOrderTimer)
+    confirmMarketOrderTimer = undefined
+  }
+}
+
+const getOrderMarketTooltip = (order: OrderData) => {
+  if (!(props.currentPrice > 0)) return 'Ожидание текущей цены'
+  const isBuy = order.type === OrderSide.BUY
+  const estUsd = order.qty * props.currentPrice
+  if (confirmMarketOrderId.value === order.id) {
+    return isBuy
+      ? `Нажми ещё раз: снять лимитку и купить ${formatQty(order.qty)} ${props.baseCoin} по рынку (≈ $${trimFixed(estUsd, 2)})`
+      : `Нажми ещё раз: снять лимитку и продать ${formatQty(order.qty)} ${props.baseCoin} по рынку (≈ $${trimFixed(estUsd, 2)})`
+  }
+  return isBuy
+    ? `Мгновенная покупка по рынку ≈ $${trimFixed(estUsd, 2)} (нажми дважды)`
+    : `Мгновенная продажа по рынку ≈ $${trimFixed(estUsd, 2)} (нажми дважды)`
+}
+
+const getOrderMarketAriaLabel = (order: OrderData) => {
+  const isBuy = order.type === OrderSide.BUY
+  if (confirmMarketOrderId.value === order.id) {
+    return isBuy ? 'Подтвердить мгновенную покупку по рынку' : 'Подтвердить мгновенную продажу по рынку'
+  }
+  return isBuy ? 'Купить объём лимитного ордера по рынку' : 'Продать объём лимитного ордера по рынку'
+}
+
+const handleOrderMarketClick = (order: OrderData) => {
+  if (
+    order.conditional
+    || order.takeProfit
+    || !(props.currentPrice > 0)
+    || props.cancellingOrderId === order.id
+    || props.editingOrderId === order.id
+    || Boolean(props.executingMarketOrderId)
+    || props.batchBusy
+    || Boolean(props.busyBlockId)
+    || props.updatingTrail
+  ) {
+    return
+  }
+  if (editingOrderQtyId.value === order.id) closeOrderQtyEdit()
+  if (confirmMarketOrderId.value !== order.id) {
+    confirmMarketOrderId.value = order.id
+    if (confirmMarketOrderTimer) clearTimeout(confirmMarketOrderTimer)
+    confirmMarketOrderTimer = setTimeout(() => {
+      confirmMarketOrderId.value = null
+      confirmMarketOrderTimer = undefined
+    }, 3500)
+    return
+  }
+  resetConfirmMarketOrder()
+  emit('execute-order-market', order)
 }
 
 const toggleLayersMenu = () => {
@@ -1187,6 +1284,7 @@ const toggleLayersMenu = () => {
     expandedBlockId.value = null
     closeTriggerPopover()
     closeOrderQtyEdit()
+    resetConfirmMarketOrder()
   }
 }
 
@@ -1620,6 +1718,7 @@ const orderDisplayMeta = computed(() => {
     orders: visibleOrders.value.map(order => ({
       id: order.id,
       yPx: (getOrderDisplayYPct(order) / 100) * canvasHeight.value,
+      bucket: order.type,
     })),
     highlightedIds: highlightedOrderIdSet.value,
     // Never pass hoveredOrderId here: reprioritizing on hover would shift a nudged chip out from under the cursor!
@@ -1629,6 +1728,67 @@ const orderDisplayMeta = computed(() => {
     canvasHeightPx: canvasHeight.value,
   })
 })
+
+const triggerAxisMeta = computed(() => {
+  const activeBlockId = hoveredBlockId.value ?? expandedBlockId.value
+  return computeAxisCollapseMeta(
+    visibleServerTriggerGroups.value.map((group) => {
+      const linkedToActiveBlock = Boolean(
+        activeBlockId && group.rules.some(rule => rule.side === 'sell' && rule.blockId === activeBlockId)
+      )
+      const priority = isTriggerGroupDragging(group)
+        ? 0
+        : (expandedTriggerGroupKey.value === group.key || linkedToActiveBlock)
+            ? 1
+            : 2
+      return {
+        id: group.key,
+        yPx: (priceToPercentY(getGroupDisplayPrice(group), viewport.value.minPrice, viewport.value.maxPrice) / 100) * canvasHeight.value,
+        priority,
+        weight: group.rules.length,
+        bucket: group.mode === 'trailing_buy' ? 'buy' : 'sell',
+      }
+    })
+  )
+})
+
+const formatCollapsedPricesNote = (prices: number[], noun: string, totalCount?: number) => {
+  const sorted = prices.filter(p => Number.isFinite(p) && p > 0).toSorted((a, b) => b - a)
+  const preview = sorted.slice(0, 6).map(p => formatAxisPrice(p)).join(', ')
+  const suffix = sorted.length > 6 ? '…' : ''
+  return `${totalCount ?? sorted.length} ${noun} в этой зоне: ${preview}${suffix}`
+}
+
+const getOrderAxisTooltip = (order: OrderData) => {
+  const meta = orderDisplayMeta.value[order.id]
+  if (meta && meta.axisCount > 1) {
+    const orderById = new Map(visibleOrders.value.map(o => [o.id, o]))
+    const prices = [getOrderDisplayPrice(order)]
+    for (const id of meta.collapsedOrderIds) {
+      const collapsed = orderById.get(id)
+      if (collapsed) prices.push(getOrderDisplayPrice(collapsed))
+    }
+    return `${formatCollapsedPricesNote(prices, 'орд.', meta.axisCount)} · Потяни вверх/вниз для масштаба`
+  }
+  return 'Потяни вверх/вниз для масштаба шкалы · Двойной клик — купить по цене'
+}
+
+const getTriggerAxisTooltip = (group: LadderTriggerGroup<LadderDisplayTrigger>) => {
+  const meta = triggerAxisMeta.value[group.key]
+  if (meta && meta.collapsedIds.length > 0) {
+    const groupByKey = new Map(visibleServerTriggerGroups.value.map(g => [g.key, g]))
+    const prices = [getGroupDisplayPrice(group)]
+    for (const key of meta.collapsedIds) {
+      const collapsed = groupByKey.get(key)
+      if (collapsed) prices.push(getGroupDisplayPrice(collapsed))
+    }
+    const base = group.rules.length > 1 ? `${getGroupTooltip(group)} · ` : ''
+    return `${base}${formatCollapsedPricesNote(prices, 'тригг.', meta.axisCount)}`
+  }
+  return group.rules.length > 1
+    ? getGroupTooltip(group)
+    : 'Потяни вверх/вниз для масштаба шкалы · Двойной клик — купить по цене'
+}
 
 const selectedBlocks = computed(() => {
   return props.blocks.filter(block => selectedBlockIdSet.value.has(block.id))
@@ -1866,6 +2026,9 @@ const getGroupedRuleSummary = (rule: LadderDisplayTrigger) => {
 const getArmRuleTooltip = (rule: LadderDisplayTrigger) => {
   if (!(props.currentPrice > 0)) return 'Ожидание текущей цены'
   const pct = trimFixed(rule.trailPct ?? 1.5, rule.trailStrategy === 'atr' ? 1 : 2)
+  if (rule.mode === 'trailing_buy') {
+    return `Активировать трейл-покупку сейчас от ${formatAxisPrice(props.currentPrice)} (отскок +${pct}%)`
+  }
   const baseEntry = getRuleBaseEntry(rule)
   const belowEntry = baseEntry > 0 && props.currentPrice < baseEntry
     ? ' · ниже цены входа'
@@ -2154,6 +2317,7 @@ const startAxisZoom = (event: PointerEvent) => {
   syncCanvasRect()
   closeTriggerPopover()
   closeOrderQtyEdit()
+  resetConfirmMarketOrder()
   clearHoverStates()
   draggingAxisZoom.value = {
     startY: event.clientY,
@@ -2164,10 +2328,11 @@ const startAxisZoom = (event: PointerEvent) => {
 }
 
 const startDragOrder = (order: OrderData, event: PointerEvent) => {
-  if (event.button !== 0 || order.conditional || order.takeProfit) return
+  if (event.button !== 0 || order.conditional || order.takeProfit || props.executingMarketOrderId === order.id) return
   cancelHoverTimers()
   closeTriggerPopover()
   closeOrderQtyEdit()
+  resetConfirmMarketOrder()
   syncCanvasRect()
   draggingOrder.value = {
     order,
@@ -2231,6 +2396,7 @@ const computeCanvasPointerPos = (event: PointerEvent) => {
 
 const onPointerDown = (event: PointerEvent) => {
   if (event.button !== 0) return
+  resetConfirmMarketOrder()
   syncCanvasRect()
   isDragging.value = true
   pointerMoved.value = false
@@ -2535,6 +2701,7 @@ watch(
     expandedBlockId.value = null
     closeTriggerPopover()
     closeOrderQtyEdit()
+    resetConfirmMarketOrder()
     clearHoverStates()
     selectedBlockIds.value = []
     if (nextPair !== prevPair) {
@@ -2607,6 +2774,9 @@ watch(
         closeOrderQtyEdit()
       }
     }
+    if (confirmMarketOrderId.value && !nextOrders.some(order => order.id === confirmMarketOrderId.value)) {
+      resetConfirmMarketOrder()
+    }
   }
 )
 
@@ -2632,6 +2802,9 @@ watch(orderDisplayMeta, (meta) => {
   }
   if (editingOrderQtyId.value && meta[editingOrderQtyId.value]?.showChip === false) {
     closeOrderQtyEdit()
+  }
+  if (confirmMarketOrderId.value && meta[confirmMarketOrderId.value]?.showChip === false) {
+    resetConfirmMarketOrder()
   }
 })
 
@@ -2721,6 +2894,7 @@ onBeforeUnmount(() => {
   flushPendingViewportPersist()
   resizeObserver?.disconnect()
   cancelHoverTimers()
+  resetConfirmMarketOrder()
 })
 
 defineExpose({
@@ -3418,7 +3592,8 @@ defineExpose({
   cursor: ns-resize;
 }
 
-.ladder-auto-axis.has-group-count {
+.ladder-auto-axis.has-group-count,
+.ladder-order-axis.has-group-count {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
@@ -3429,7 +3604,8 @@ defineExpose({
   white-space: nowrap;
 }
 
-.trigger-axis-count {
+.trigger-axis-count,
+.axis-collapse-count {
   flex-shrink: 0;
   padding: 0 3px;
   border-radius: 3px;
@@ -3438,12 +3614,40 @@ defineExpose({
   font-size: 8px;
   font-weight: 800;
   line-height: 1.3;
+}
+
+.trigger-axis-count {
   cursor: pointer;
 }
 
 .trigger-axis-count:hover {
   background: rgba(16, 185, 129, 0.48);
   color: #ecfdf5;
+}
+
+.ladder-auto-target.is-trailing:not(.is-armed) .axis-collapse-count {
+  background: rgba(168, 85, 247, 0.36);
+  color: #f3e8ff;
+}
+
+.ladder-auto-target.is-buy-trailing:not(.is-armed) .axis-collapse-count {
+  background: rgba(20, 184, 166, 0.34);
+  color: #ccfbf1;
+}
+
+.ladder-auto-target:not(.is-trailing):not(.is-buy-trailing):not(.is-armed) .axis-collapse-count {
+  background: rgba(59, 130, 246, 0.34);
+  color: #dbeafe;
+}
+
+.ladder-order-row.is-sell-order .axis-collapse-count {
+  background: rgba(245, 158, 11, 0.34);
+  color: #fef3c7;
+}
+
+.ladder-order-row.is-buy-order .axis-collapse-count {
+  background: rgba(16, 185, 129, 0.32);
+  color: #d1fae5;
 }
 
 .ladder-auto-target.is-trailing .ladder-auto-axis {
@@ -3797,6 +4001,60 @@ defineExpose({
 .ladder-mini-arm:focus-visible {
   outline: 2px solid #6ee7b7;
   outline-offset: 1px;
+}
+
+.ladder-mini-market {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.ladder-mini-market.is-sell {
+  background: rgba(246, 70, 93, 0.22);
+  color: #fda4af;
+}
+
+.ladder-mini-market.is-sell:hover:not(:disabled) {
+  background: rgba(246, 70, 93, 0.45);
+  color: #fff1f2;
+}
+
+.ladder-mini-market.is-sell.is-confirming {
+  background: var(--color-brand-red);
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+
+.ladder-mini-market.is-buy {
+  background: rgba(32, 178, 108, 0.24);
+  color: #6ee7b7;
+}
+
+.ladder-mini-market.is-buy:hover:not(:disabled) {
+  background: rgba(32, 178, 108, 0.48);
+  color: #ecfdf5;
+}
+
+.ladder-mini-market.is-buy.is-confirming {
+  background: var(--color-brand-green);
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+
+.ladder-mini-market:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
+
+.ladder-mini-market:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ladder-mini-cancel {

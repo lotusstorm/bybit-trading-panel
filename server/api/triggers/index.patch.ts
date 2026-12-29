@@ -83,8 +83,8 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 409, statusMessage: 'Триггер уже сработал или был удалён' })
   }
   if (hasArmNow) {
-    if (existing.mode !== 'trailing') {
-      throw createError({ statusCode: 400, statusMessage: 'Мгновенная активация доступна только для TRL-ордеров на продажу' })
+    if (existing.mode !== 'trailing' && existing.mode !== 'trailing_buy') {
+      throw createError({ statusCode: 400, statusMessage: 'Мгновенная активация доступна только для TRL-ордеров' })
     }
     if (existing.armed) {
       throw createError({ statusCode: 409, statusMessage: 'Трейлинг уже активирован и сопровождает цену' })
@@ -128,6 +128,7 @@ export default defineEventHandler(async (event) => {
     const armCheck = computeArmedTrailingRule(latest, livePrice, {
       atrValue: volatility?.atr,
       atrPct: volatility?.atrPct,
+      antiKnifeActive: volatility ? Boolean(volatility.fallingKnife) : undefined,
     })
     if (!armCheck.ok) {
       throw createError({ statusCode: armCheck.statusCode, statusMessage: armCheck.error })
