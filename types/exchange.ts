@@ -60,6 +60,7 @@ export interface TradeData {
   price: number
   qty: number
   amount?: number
+  feeUsd?: number
   timestamp: number
 }
 
@@ -94,6 +95,7 @@ export interface OrderStreamUpdate {
   side: OrderSide
   price: number
   qty: number
+  filledQty?: number
   avgPrice?: number
   status: string
   isActive: boolean

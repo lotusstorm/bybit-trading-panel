@@ -18,6 +18,7 @@ import {
   computeSimulatedBreakEven,
   createPriceViewportAnchor,
   generateNicePriceTicks,
+  getUnsyncedExpectedExecutions,
   groupCoincidentArmedTriggers,
   mergeSavedViewportEntry,
   normalizeSavedPriceViewport,
@@ -1149,4 +1150,56 @@ test('validateLimitToMarketConversion validates qty/minNotional/maxMarketQty and
   })
   assert.equal(buyShort.ok, false)
   if (!buyShort.ok) assert.match(buyShort.error, /Недостаточно/)
+})
+
+test('getUnsyncedExpectedExecutions detects missing fills, cumulative partial-fill lag, and Spot Buy base-fee deductions', () => {
+  const trades = [
+    { orderId: 'sell-1', qty: 0.4 },
+    { orderId: 'sell-1', qty: 0.2 }, // two chunks summing to 0.6
+    { orderId: 'buy-1', qty: 99.9 }, // 100 bought minus 0.1% base fee
+  ]
+
+  // Missing orderId stays unsynced so client retries force-fetch
+  const missing = getUnsyncedExpectedExecutions(trades, [
+    { orderId: 'sell-2', side: 'SELL', minQty: 0.5 },
+  ])
+  assert.deepEqual(missing.map(x => x.orderId), ['sell-2'])
+
+  // Multi-chunk sell matching expected cumulative qty is synced
+  assert.deepEqual(
+    getUnsyncedExpectedExecutions(trades, [{ orderId: 'sell-1', side: 'SELL', minQty: 0.6 }]),
+    []
+  )
+
+  // Second partial fill raising cumulative qty above observed chunks stays unsynced
+  const partialLag = getUnsyncedExpectedExecutions(trades, [
+    { orderId: 'sell-1', side: 'SELL', minQty: 0.85 },
+  ])
+  assert.deepEqual(partialLag.map(x => x.orderId), ['sell-1'])
+
+  // Spot Buy tolerates base-coin fee deduction (~0.1%), while Spot Sell stays strict (0.999)
+  assert.deepEqual(
+    getUnsyncedExpectedExecutions(trades, [{ orderId: 'buy-1', side: 'BUY', minQty: 100 }]),
+    []
+  )
+  assert.deepEqual(
+    getUnsyncedExpectedExecutions(
+      [{ orderId: 'sell-short', qty: 99.5 }],
+      [{ orderId: 'sell-short', side: 'SELL', minQty: 100 }]
+    ).map(x => x.orderId),
+    ['sell-short']
+  )
+
+  // Presence-only check (minQty omitted) succeeds once any positive fill arrives; empty orderId ignored
+  assert.deepEqual(
+    getUnsyncedExpectedExecutions(trades, [{ orderId: 'sell-1' }, { orderId: '' }]),
+    []
+  )
+  assert.deepEqual(
+    getUnsyncedExpectedExecutions([{ orderId: 'zero-1', qty: 0 }], [{ orderId: 'zero-1' }]).map(x => x.orderId),
+    ['zero-1']
+  )
+
+  // Empty expected list returns empty
+  assert.deepEqual(getUnsyncedExpectedExecutions(trades, []), [])
 })

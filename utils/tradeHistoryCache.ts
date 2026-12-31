@@ -69,6 +69,7 @@ const toPlainTrade = (trade: TradeData): TradeData => ({
   price: trade.price,
   qty: trade.qty,
   amount: trade.amount,
+  ...(trade.feeUsd !== undefined ? { feeUsd: trade.feeUsd } : {}),
   timestamp: trade.timestamp,
 })
 

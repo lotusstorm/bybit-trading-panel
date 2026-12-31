@@ -9,7 +9,15 @@ import {
   type ServerTriggerMode,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
+import { OrderSide } from '~/utils/constants'
 import { isHttpStatusCode } from '~/utils/httpErrors'
+
+interface ExecutedTriggerNotice {
+  pair: string
+  orderId?: string
+  side?: OrderSide
+  qty?: number
+}
 
 interface UpsertTriggerPayload {
   id?: string
@@ -38,7 +46,7 @@ export const useServerTriggers = ({
   exchangeName?: string
   onToast: (tone: 'success' | 'error', message: string) => void
   onTradeAlert: (title: string, body: string, tone: 'success' | 'error') => void
-  onTriggerExecuted: () => void
+  onTriggerExecuted: (executed: ExecutedTriggerNotice[]) => void
 }) => {
   const auth = useAuthStore()
   let requestSeq = 0
@@ -79,7 +87,7 @@ export const useServerTriggers = ({
       serverTriggers.value = list
 
       const finishedIdsToClear: string[] = []
-      let hasNewResult = false
+      const executedNotices: ExecutedTriggerNotice[] = []
       for (const rule of list) {
         if (rule.status === 'active' || rule.status === 'pending') continue
         if (rule.manual && rule.orderLinkId && submitting.has(rule.orderLinkId)) continue
@@ -89,9 +97,14 @@ export const useServerTriggers = ({
         finishedIdsToClear.push(rule.id)
         if (seenFinishedTriggerIds.has(key)) continue
         markFinishedSeen(key)
-        hasNewResult = true
 
         if (rule.status === 'triggered') {
+          executedNotices.push({
+            pair: rule.pair,
+            orderId: rule.orderId,
+            side: isBuyTriggerRule(rule) ? OrderSide.BUY : OrderSide.SELL,
+            qty: rule.qty > 0 ? rule.qty : undefined,
+          })
           if (isBuyTriggerRule(rule)) {
             const baseCoin = rule.pair.split('/')[0] ?? ''
             const amountLabel = isQuoteBuyTrigger(rule)
@@ -107,6 +120,7 @@ export const useServerTriggers = ({
             onTradeAlert(`${exchangeName}: ${rule.manual ? 'продажа исполнена' : 'автопродажа сработала'}`, msg, 'success')
           }
         } else if (rule.status === 'failed') {
+          executedNotices.push({ pair: rule.pair })
           const label = rule.manual ? 'Ошибка заявки' : 'Ошибка триггера'
           const msg = `${label} ${rule.pair}: ${rule.lastError || 'отклонён биржей'}`
           onToast('error', msg)
@@ -120,7 +134,7 @@ export const useServerTriggers = ({
           method: 'DELETE',
           headers: authHeaders(),
         }).catch(() => undefined)
-        if (hasNewResult) onTriggerExecuted()
+        if (executedNotices.length > 0) onTriggerExecuted(executedNotices)
       }
       return true
     } catch (error) {

@@ -55,7 +55,7 @@ export interface TradeMatchingResult {
   closedDeals: MatchedClosedDeal[]
 }
 
-const getTradeSourceOrderId = (trade: { id: string; orderId?: string }) => {
+export const getTradeSourceOrderId = (trade: { id: string; orderId?: string }) => {
   return trade.orderId ? `order-${trade.orderId}` : `exec-${trade.id}`
 }
 

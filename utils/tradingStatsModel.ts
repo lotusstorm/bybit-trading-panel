@@ -5,7 +5,10 @@ import {
   type LadderTradeLike,
 } from '~/utils/priceLadderModel'
 import {
+  getTradeSourceOrderId,
+  isBotBuyOrderLinkId,
   matchTradeHistory,
+  type BuyOrigin,
   type MatchedClosedDeal,
   type TradeMatchingMethod,
   type TradeMatchingResult,
@@ -13,10 +16,23 @@ import {
 
 type ClosedDealStat = MatchedClosedDeal
 
+export interface BuyDealStat {
+  id: string
+  timestamp: number
+  price: number
+  qty: number
+  cost: number
+  feeUsd: number
+  remainingQty: number
+  status: 'open' | 'partial' | 'closed'
+  buyOrigin?: BuyOrigin
+}
+
 interface DailyPnlBar {
   dateKey: string
   label: string
   pnlUsd: number
+  feeUsd: number
   count: number
   qty: number
   volumeUsd: number
@@ -26,6 +42,7 @@ interface EquityPoint {
   timestamp: number
   cumulativePnl: number
   deltaPnl: number
+  cumulativeFeeUsd: number
   qty: number
   volumeUsd: number
   sellPrice: number
@@ -72,6 +89,10 @@ export interface TradingStatsSummary {
   totalBuyVolume: number
   totalSellVolume: number
   totalTurnover: number
+  buyFeesUsd: number
+  sellFeesUsd: number
+  totalFeesUsd: number
+  effectiveFeePct: number
   avgBuyPrice: number
   avgSellPrice: number
   returnedCapitalPct: number
@@ -82,6 +103,27 @@ export interface TradingStatsSummary {
   dailyPnlBars: DailyPnlBar[]
   recentClosedDeals: ClosedDealStat[]
   allClosedDeals: ClosedDealStat[]
+  allBuyDeals: BuyDealStat[]
+}
+
+/**
+ * Extracts paid execution fee in quote currency (USD/USDT).
+ * Uses explicit `feeUsd` when present and falls back to `amount` vs `price * qty`
+ * so already-cached executions reflect exact fees without re-fetching 180d history.
+ */
+const extractTradeFeeUsd = (
+  trade: Pick<LadderTradeLike, 'type' | 'price' | 'qty' | 'amount' | 'feeUsd'>
+): number => {
+  if (typeof trade.feeUsd === 'number' && Number.isFinite(trade.feeUsd)) {
+    return trade.feeUsd
+  }
+  if (!trade.amount || !Number.isFinite(trade.amount) || trade.amount <= 0) return 0
+  const gross = trade.price * trade.qty
+  if (!Number.isFinite(gross) || gross <= 0) return 0
+  const inferred = (trade.type === OrderSide.BUY || trade.type === 'BUY')
+    ? trade.amount - gross
+    : gross - trade.amount
+  return Math.abs(inferred) <= 1e-9 ? 0 : inferred
 }
 
 /**
@@ -126,8 +168,34 @@ export const buildTradingStats = ({
   let totalSellQty = 0
   let totalBuyVolume = 0
   let totalSellVolume = 0
+  let buyFeesUsd = 0
+  let sellFeesUsd = 0
   let fullBuyVolume = 0
   let fullSellVolume = 0
+  const windowTradeFees: Array<{ timestamp: number; feeUsd: number }> = []
+  const dailyFeeByDate = new Map<string, number>()
+  const formatLocalDateKey = (ts: number) => {
+    const dt = new Date(ts)
+    const year = dt.getFullYear()
+    const month = String(dt.getMonth() + 1).padStart(2, '0')
+    const day = String(dt.getDate()).padStart(2, '0')
+    return { dateKey: `${year}-${month}-${day}`, label: `${day}.${month}` }
+  }
+  const recordWindowFee = (ts: number, feeUsd: number) => {
+    if (feeUsd === 0 || !Number.isFinite(ts) || ts <= 0) return
+    windowTradeFees.push({ timestamp: ts, feeUsd })
+    const { dateKey } = formatLocalDateKey(ts)
+    dailyFeeByDate.set(dateKey, (dailyFeeByDate.get(dateKey) ?? 0) + feeUsd)
+  }
+  const buyOrdersMap = new Map<string, {
+    id: string
+    timestamp: number
+    grossNotional: number
+    qty: number
+    cost: number
+    feeUsd: number
+    isBotBuy: boolean
+  }>()
 
   for (const trade of trades) {
     if (!Number.isFinite(trade.qty) || trade.qty <= LADDER_QTY_EPSILON || !Number.isFinite(trade.price) || trade.price <= 0) {
@@ -140,16 +208,44 @@ export const buildTradingStats = ({
     if (trade.type === OrderSide.BUY || trade.type === 'BUY') {
       fullBuyVolume += amt
       if (trade.timestamp >= windowStartMs) {
+        const feeUsd = extractTradeFeeUsd(trade)
         buyCount += 1
         totalBuyQty += trade.qty
         totalBuyVolume += amt
+        buyFeesUsd += feeUsd
+        recordWindowFee(trade.timestamp, feeUsd)
+
+        const sourceOrderId = getTradeSourceOrderId(trade)
+        const existing = buyOrdersMap.get(sourceOrderId)
+        const isBot = isBotBuyOrderLinkId(trade.orderLinkId)
+        if (existing) {
+          existing.timestamp = Math.max(existing.timestamp, trade.timestamp)
+          existing.grossNotional += trade.price * trade.qty
+          existing.qty += trade.qty
+          existing.cost += amt
+          existing.feeUsd += feeUsd
+          if (isBot) existing.isBotBuy = true
+        } else {
+          buyOrdersMap.set(sourceOrderId, {
+            id: sourceOrderId,
+            timestamp: trade.timestamp,
+            grossNotional: trade.price * trade.qty,
+            qty: trade.qty,
+            cost: amt,
+            feeUsd,
+            isBotBuy: isBot,
+          })
+        }
       }
     } else if (trade.type === OrderSide.SELL || trade.type === 'SELL') {
       fullSellVolume += amt
       if (trade.timestamp >= windowStartMs) {
+        const feeUsd = extractTradeFeeUsd(trade)
         sellCount += 1
         totalSellQty += trade.qty
         totalSellVolume += amt
+        sellFeesUsd += feeUsd
+        recordWindowFee(trade.timestamp, feeUsd)
       }
     }
   }
@@ -163,11 +259,19 @@ export const buildTradingStats = ({
   let bestTradePnl = 0
   let worstTradePnl = 0
 
+  const sortedWindowFees = windowTradeFees.toSorted((a, b) => a.timestamp - b.timestamp)
+  let feeCursor = 0
+  let runningFeeUsd = 0
   const equityCurve: EquityPoint[] = []
 
   for (const deal of windowClosedDeals) {
     realizedPnl += deal.pnlUsd
     closedSellCount += 1
+
+    while (feeCursor < sortedWindowFees.length && sortedWindowFees[feeCursor]!.timestamp <= deal.timestamp) {
+      runningFeeUsd += sortedWindowFees[feeCursor]!.feeUsd
+      feeCursor += 1
+    }
 
     if (deal.pnlUsd > LADDER_QTY_EPSILON) {
       winningSellCount += 1
@@ -184,6 +288,7 @@ export const buildTradingStats = ({
       timestamp: deal.timestamp,
       cumulativePnl: realizedPnl,
       deltaPnl: deal.pnlUsd,
+      cumulativeFeeUsd: runningFeeUsd,
       qty: deal.qty,
       volumeUsd: deal.proceeds,
       sellPrice: deal.sellPrice,
@@ -254,11 +359,7 @@ export const buildTradingStats = ({
 
   const dailyMap = new Map<string, DailyPnlBar>()
   for (const deal of windowClosedDeals) {
-    const dt = new Date(deal.timestamp)
-    const year = dt.getFullYear()
-    const month = String(dt.getMonth() + 1).padStart(2, '0')
-    const day = String(dt.getDate()).padStart(2, '0')
-    const dateKey = `${year}-${month}-${day}`
+    const { dateKey, label } = formatLocalDateKey(deal.timestamp)
     const existing = dailyMap.get(dateKey)
     if (existing) {
       existing.pnlUsd += deal.pnlUsd
@@ -268,8 +369,9 @@ export const buildTradingStats = ({
     } else {
       dailyMap.set(dateKey, {
         dateKey,
-        label: `${day}.${month}`,
+        label,
         pnlUsd: deal.pnlUsd,
+        feeUsd: dailyFeeByDate.get(dateKey) ?? 0,
         count: 1,
         qty: deal.qty,
         volumeUsd: deal.proceeds,
@@ -277,10 +379,46 @@ export const buildTradingStats = ({
     }
   }
   const dailyPnlBars = [...dailyMap.values()]
-    .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
+    .toSorted((a, b) => a.dateKey.localeCompare(b.dateKey))
     .slice(-21)
 
   const allClosedDeals = windowClosedDeals.toReversed()
+
+  const openQtyBySource = new Map<string, number>()
+  for (const lot of matched.openLots) {
+    openQtyBySource.set(lot.sourceOrderId, (openQtyBySource.get(lot.sourceOrderId) ?? 0) + lot.qty)
+  }
+  const allBuyDeals: BuyDealStat[] = [...buyOrdersMap.values()]
+    .map((entry): BuyDealStat => {
+      const avgPrice = entry.qty > LADDER_QTY_EPSILON ? entry.grossNotional / entry.qty : 0
+      const rawRemaining = Math.min(entry.qty, openQtyBySource.get(entry.id) ?? 0)
+      const isDustRemainder = rawRemaining <= LADDER_QTY_EPSILON
+        || (rawRemaining * avgPrice < 0.05 && rawRemaining < entry.qty * 0.01)
+      const remainingQty = isDustRemainder ? 0 : rawRemaining
+      const status: BuyDealStat['status'] = remainingQty <= 0
+        ? 'closed'
+        : remainingQty >= entry.qty * (1 - 1e-4)
+          ? 'open'
+          : 'partial'
+      return {
+        id: entry.id,
+        timestamp: entry.timestamp,
+        price: avgPrice,
+        qty: entry.qty,
+        cost: entry.cost,
+        feeUsd: entry.feeUsd,
+        remainingQty,
+        status,
+        ...(entry.isBotBuy ? { buyOrigin: 'bot' as const } : {}),
+      }
+    })
+    .toSorted((a, b) => b.timestamp - a.timestamp || b.id.localeCompare(a.id))
+
+  const totalTurnover = totalBuyVolume + totalSellVolume
+  const totalFeesUsd = buyFeesUsd + sellFeesUsd
+  const effectiveFeePct = totalTurnover > LADDER_QTY_EPSILON
+    ? (totalFeesUsd / totalTurnover) * 100
+    : 0
 
   return {
     matchingMethod,
@@ -315,7 +453,11 @@ export const buildTradingStats = ({
 
     totalBuyVolume,
     totalSellVolume,
-    totalTurnover: totalBuyVolume + totalSellVolume,
+    totalTurnover,
+    buyFeesUsd,
+    sellFeesUsd,
+    totalFeesUsd,
+    effectiveFeePct,
     avgBuyPrice,
     avgSellPrice,
     returnedCapitalPct,
@@ -326,6 +468,7 @@ export const buildTradingStats = ({
     dailyPnlBars,
     recentClosedDeals: allClosedDeals.slice(0, 20),
     allClosedDeals,
+    allBuyDeals,
   }
 }
 
@@ -365,6 +508,37 @@ export const buildClosedDealsCsv = (deals: ClosedDealStat[], pair: string): stri
     deal.pnlUsd.toFixed(4),
     deal.pnlPct.toFixed(2),
     escapeCsvField(deal.matchSource),
+  ].join(','))
+
+  return `\uFEFF${[header, ...rows].join('\r\n')}\r\n`
+}
+
+/**
+ * Formats buy orders as a UTF-8 BOM CSV string ready for Excel / Google Sheets.
+ */
+export const buildBuyDealsCsv = (deals: BuyDealStat[], pair: string): string => {
+  const header = [
+    'Pair',
+    'TimestampUTC',
+    'BuyPrice',
+    'Qty',
+    'CostUSDT',
+    'FeeUSDT',
+    'RemainingQty',
+    'Status',
+    'Origin',
+  ].join(',')
+
+  const rows = deals.map(deal => [
+    escapeCsvField(pair),
+    escapeCsvField(new Date(deal.timestamp).toISOString()),
+    deal.price.toFixed(6),
+    deal.qty.toFixed(6),
+    deal.cost.toFixed(4),
+    deal.feeUsd.toFixed(4),
+    deal.remainingQty.toFixed(6),
+    deal.status,
+    deal.buyOrigin ?? 'manual',
   ].join(','))
 
   return `\uFEFF${[header, ...rows].join('\r\n')}\r\n`

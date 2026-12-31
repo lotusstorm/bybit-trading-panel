@@ -1,6 +1,6 @@
 <template>
   <div class="ui-density-stack terminal-page">
-    <!-- Unified Mode Switch: Price Ladder (Стакан) | Trading Statistics (Статистика) -->
+    <!-- Unified Mode Switch: Price Ladder (Стакан) | Trading Statistics (Статистика) | Bot Settings (⚙) -->
     <div class="bg-bg-surface border border-border-subtle rounded-[10px] overflow-hidden shrink-0">
       <div class="ui-mode-switch" role="group" aria-label="Режим терминала">
         <button
@@ -8,7 +8,7 @@
           :aria-pressed="activeView === 'ladder'"
           class="ui-mode-button inline-flex items-center justify-center rounded-[8px] px-2 text-[9px] font-bold uppercase transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1"
           :class="activeView === 'ladder' ? 'bg-brand-green text-white hover:bg-brand-green/90' : 'bg-transparent text-text-dim hover:text-text-primary hover:bg-white/5'"
-          @click="activeView = 'ladder'">
+          @click="setTerminalView('ladder')">
           Стакан
         </button>
         <button
@@ -16,8 +16,19 @@
           :aria-pressed="activeView === 'stats'"
           class="ui-mode-button inline-flex items-center justify-center rounded-[8px] px-2 text-[9px] font-bold uppercase transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1"
           :class="activeView === 'stats' ? 'bg-brand-blue text-white hover:bg-brand-blue/90' : 'bg-transparent text-text-dim hover:text-text-primary hover:bg-white/5'"
-          @click="activeView = 'stats'">
+          @click="setTerminalView('stats')">
           Статистика
+        </button>
+        <button
+          type="button"
+          :aria-pressed="activeView === 'settings'"
+          :aria-label="nightBotEnabled ? 'Настройки бота (ночной режим активен)' : 'Настройки конфигурации бота'"
+          :title="nightBotEnabled ? 'Настройки бота · Ночной режим активен' : 'Настройки конфигурации бота'"
+          class="ui-mode-gear relative inline-flex items-center justify-center rounded-[8px] transition-all duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-brand-blue focus-visible:outline-offset-1"
+          :class="activeView === 'settings' ? 'is-active' : nightBotEnabled ? 'is-night-on' : ''"
+          @click="toggleBotSettingsView">
+          <LucideSettings class="w-3.5 h-3.5" aria-hidden="true" />
+          <span v-if="nightBotEnabled" class="gear-night-dot" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -70,7 +81,7 @@
     </header>
 
     <!-- Shared Day Range Filters (7d / 30d / 60d / 90d / 180d) + Fixed-Height Summary -->
-    <div class="terminal-controls-row">
+    <div v-if="activeView !== 'settings'" class="terminal-controls-row">
       <div class="day-filters" role="group" aria-label="Диапазон дней">
         <button
           v-for="dayFilter in CUP_DAY_FILTERS"
@@ -171,6 +182,20 @@
         @load-portfolio="loadPortfolioStats"
         @select-pair="activePair = $event" />
 
+      <BotSettingsPanel
+        v-if="activeView === 'settings'"
+        :state="nightBotState"
+        :pinned-pairs="market.pinnedPairs"
+        :configured="nightBotConfigured"
+        :sync-version="nightBotSyncVersion"
+        :loading="nightBotLoading"
+        :saving="nightBotSaving"
+        :toggling="nightBotToggling"
+        @toggle-night="handleToggleNightMode"
+        @save-config="handleSaveNightBotConfig"
+        @reset-defaults="handleResetNightBotDefaults"
+        @clear-events="handleClearNightBotEvents" />
+
       <!-- Floating Notifications Overlay (ZERO layout shift) -->
       <TransitionGroup name="toast-pop" tag="div" class="toast-stack" aria-live="polite">
         <div v-if="conflictingPairs" key="conflict" class="toast-card is-error">
@@ -220,6 +245,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
+import BotSettingsPanel from '~/components/Cup/BotSettingsPanel.vue'
 import PriceLadderCanvas from '~/components/Cup/PriceLadderCanvas.vue'
 import QuickBuyBar from '~/components/Cup/QuickBuyBar.vue'
 import TradingStatsPanel, { type PortfolioPairRow } from '~/components/Cup/TradingStatsPanel.vue'
@@ -245,10 +271,12 @@ import {
   type AutoCoverConfig,
   type TrailStrategy,
 } from '~/utils/autoTriggerMath'
+import type { NightBotConfig, NightBotState } from '~/utils/nightBotModel'
 import {
   CUP_DAY_FILTERS,
   CUP_HISTORY_FILTER,
   MS_PER_DAY,
+  normalizeLegacySymbol,
   OrderSide,
   POST_EXECUTION_REFRESH_DELAY_MS,
   type CupDayFilter,
@@ -260,9 +288,11 @@ import {
   buildPriceLadderBlocks,
   computeBlockOrderCoverage,
   computeOrderLinkEstimates,
+  getUnsyncedExpectedExecutions,
   planEmergencySellCancellations,
   validateLimitToMarketConversion,
   type AutoSellMode,
+  type ExpectedExecutionSync,
   type GridBuyLevel,
   type LadderAutoSellRule,
   type LadderBuyBlock,
@@ -284,7 +314,7 @@ const ordersStore = useOrdersStore()
 const ladderStore = usePriceLadderStore()
 const provider = useTradingProvider()
 const exchangeName = provider.exchangeName
-const { publicStatus, balanceUpdates, orderUpdates, ensureConnected } = useExchangeStream()
+const { publicStatus, privateStatus, balanceUpdates, orderUpdates, ensureConnected } = useExchangeStream()
 const { soundEnabled, toggleSound, notifyTradeEvent } = useTradeAlerts()
 
 const ladderCanvasRef = ref<InstanceType<typeof PriceLadderCanvas> | null>(null)
@@ -307,7 +337,15 @@ const {
   exchangeName,
   onToast: (tone, message) => showToast(tone, message),
   onTradeAlert: notifyTradeEvent,
-  onTriggerExecuted: () => schedulePostExecutionRefresh(),
+  onTriggerExecuted: (executed) => {
+    const activeSym = toSymbolKey(activePair.value)
+    let affectsActivePair = false
+    for (const item of executed) {
+      markPairExecutionPending(item.pair, { orderId: item.orderId, side: item.side, minQty: item.qty })
+      if (toSymbolKey(item.pair) === activeSym) affectsActivePair = true
+    }
+    if (affectsActivePair) schedulePostExecutionRefresh()
+  },
 })
 
 const connectionStatusClass = computed(() => {
@@ -323,9 +361,131 @@ const connectionStatusTooltip = computed(() => {
 })
 
 // Per-window navigation state (persisted for reloads/new windows, never hijacking other open windows)
-const activeView = useLocalStorage<'ladder' | 'stats'>('trading_terminal_view', 'ladder', {
+const activeView = useLocalStorage<'ladder' | 'stats' | 'settings'>('trading_terminal_view', 'ladder', {
   listenToStorageChanges: false,
 })
+const lastNonSettingsView = ref<'ladder' | 'stats'>(activeView.value === 'stats' ? 'stats' : 'ladder')
+const setTerminalView = (view: 'ladder' | 'stats') => {
+  lastNonSettingsView.value = view
+  activeView.value = view
+}
+const toggleBotSettingsView = () => {
+  if (activeView.value === 'settings') {
+    activeView.value = lastNonSettingsView.value
+    return
+  }
+  lastNonSettingsView.value = activeView.value === 'stats' ? 'stats' : 'ladder'
+  activeView.value = 'settings'
+  void fetchNightBotState()
+}
+
+const nightBotState = ref<NightBotState | null>(null)
+const nightBotConfigured = ref(true)
+const nightBotSyncVersion = ref(0)
+const nightBotLoading = ref(false)
+const nightBotSaving = ref(false)
+const nightBotToggling = ref(false)
+const nightBotEnabled = computed(() => Boolean(nightBotState.value?.enabled))
+let nightBotRequestSeq = 0
+let nightBotPollTimer: ReturnType<typeof setInterval> | undefined
+
+const stopNightBotPolling = () => {
+  if (nightBotPollTimer) {
+    clearInterval(nightBotPollTimer)
+    nightBotPollTimer = undefined
+  }
+}
+
+const fetchNightBotState = async () => {
+  if (!auth.isAuthenticated || !auth.token) return
+  const token = auth.token
+  const seq = ++nightBotRequestSeq
+  if (!nightBotState.value) nightBotLoading.value = true
+  try {
+    const res = await useApiFetch<{ state: NightBotState; configured: boolean }>('/api/bot/config', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (seq !== nightBotRequestSeq || token !== auth.token) return
+    nightBotState.value = res.state
+    nightBotConfigured.value = res.configured
+  } catch (error) {
+    if (seq !== nightBotRequestSeq || token !== auth.token) return
+    if (isHttpStatusCode(error, 401)) auth.logout()
+  } finally {
+    if (seq === nightBotRequestSeq) nightBotLoading.value = false
+  }
+}
+
+const syncNightBotPolling = () => {
+  const shouldPoll = auth.isAuthenticated && (activeView.value === 'settings' || nightBotEnabled.value)
+  if (!shouldPoll) {
+    stopNightBotPolling()
+    return
+  }
+  if (!nightBotPollTimer) {
+    nightBotPollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      void fetchNightBotState()
+    }, 15_000)
+  }
+}
+
+const patchNightBot = async (body: Record<string, unknown>, mode: 'toggle' | 'save' = 'save') => {
+  if (!auth.isAuthenticated || !auth.token || nightBotSaving.value || nightBotToggling.value) return null
+  const token = auth.token
+  if (mode === 'toggle') nightBotToggling.value = true
+  else nightBotSaving.value = true
+  try {
+    const res = await useApiFetch<{ success: boolean; state: NightBotState; configured: boolean }>('/api/bot/config', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}` },
+      body,
+    })
+    if (token !== auth.token) return null
+    nightBotRequestSeq += 1
+    nightBotState.value = res.state
+    nightBotConfigured.value = res.configured
+    if ('config' in body || body.resetDefaults === true) {
+      nightBotSyncVersion.value += 1
+    }
+    return res.state
+  } catch (error) {
+    if (token === auth.token && isHttpStatusCode(error, 401)) auth.logout()
+    showToast('error', getStatusMessage(error, 'Не удалось обновить настройки бота'))
+    return null
+  } finally {
+    if (mode === 'toggle') nightBotToggling.value = false
+    else nightBotSaving.value = false
+  }
+}
+
+const handleToggleNightMode = async ({ enabled, config }: { enabled: boolean; config?: NightBotConfig }) => {
+  const next = await patchNightBot({ enabled, ...(config ? { config } : {}) }, 'toggle')
+  if (!next) return
+  if (next.enabled) {
+    const dur = next.config.durationHours > 0 ? `${next.config.durationHours}ч` : 'без лимита'
+    showToast('success', `Ночной режим включён (${dur})`)
+  } else {
+    showToast('success', 'Ночной режим остановлен')
+  }
+}
+
+const handleSaveNightBotConfig = async (config: NightBotConfig) => {
+  const next = await patchNightBot({ config }, 'save')
+  if (next) showToast('success', 'Конфигурация бота сохранена')
+}
+
+const handleResetNightBotDefaults = async () => {
+  const next = await patchNightBot({ resetDefaults: true, pinnedPairs: market.pinnedPairs }, 'save')
+  if (next) showToast('success', 'Настройки бота сброшены по умолчанию')
+}
+
+const handleClearNightBotEvents = async () => {
+  const next = await patchNightBot({ clearEvents: true }, 'save')
+  if (next) showToast('success', 'Журнал бота очищен')
+}
+
+watch([activeView, nightBotEnabled, () => auth.isAuthenticated], syncNightBotPolling, { immediate: true })
 const cupDayFilter = useLocalStorage<CupDayFilter>('cup_day_filter', '30d', {
   listenToStorageChanges: false,
 })
@@ -365,6 +525,107 @@ const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let postExecutionRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let refreshRequestId = 0
 
+const EXECUTION_SYNC_RETRY_DELAYS_MS = [1_500, 2_500, 4_000, 6_000] as const
+const MAX_PENDING_EXECUTION_PAIRS = 20
+const MAX_EXPECTED_EXECUTIONS_PER_PAIR = 50
+const PENDING_EXECUTION_TTL_MS = 5 * 60_000
+
+interface PendingPairExecutionSync {
+  expected: Map<string, ExpectedExecutionSync>
+  retryIndex: number
+  updatedAt: number
+}
+
+const pendingExecutionSyncBySymbol = new Map<string, PendingPairExecutionSync>()
+const toSymbolKey = (pairOrSymbol: string) => normalizeLegacySymbol(pairOrSymbol, provider.exchangeId)
+
+const clearPostExecutionRefreshTimer = () => {
+  if (postExecutionRefreshTimer) {
+    clearTimeout(postExecutionRefreshTimer)
+    postExecutionRefreshTimer = undefined
+  }
+}
+
+const markPairExecutionPending = (
+  pairOrSymbol: string,
+  fill?: { orderId?: string; side?: OrderSide; minQty?: number }
+) => {
+  const sym = toSymbolKey(pairOrSymbol)
+  if (!sym) return
+  portfolioLoadedKey.value = ''
+  const now = Date.now()
+  for (const [key, item] of pendingExecutionSyncBySymbol.entries()) {
+    if (now - item.updatedAt > PENDING_EXECUTION_TTL_MS) pendingExecutionSyncBySymbol.delete(key)
+  }
+  const entry: PendingPairExecutionSync = pendingExecutionSyncBySymbol.get(sym) ?? {
+    expected: new Map(),
+    retryIndex: 0,
+    updatedAt: now,
+  }
+  if (fill?.orderId) {
+    const prev = entry.expected.get(fill.orderId)
+    const mergedMinQty = Math.max(prev?.minQty ?? 0, fill.minQty ?? 0)
+    entry.expected.delete(fill.orderId)
+    entry.expected.set(fill.orderId, {
+      orderId: fill.orderId,
+      side: fill.side ?? prev?.side,
+      minQty: mergedMinQty > 0 ? mergedMinQty : undefined,
+    })
+    while (entry.expected.size > MAX_EXPECTED_EXECUTIONS_PER_PAIR) {
+      const oldest = entry.expected.keys().next().value
+      if (oldest === undefined) break
+      entry.expected.delete(oldest)
+    }
+  }
+  entry.retryIndex = 0
+  entry.updatedAt = now
+  pendingExecutionSyncBySymbol.delete(sym)
+  pendingExecutionSyncBySymbol.set(sym, entry)
+  while (pendingExecutionSyncBySymbol.size > MAX_PENDING_EXECUTION_PAIRS) {
+    const oldest = pendingExecutionSyncBySymbol.keys().next().value
+    if (oldest === undefined) break
+    pendingExecutionSyncBySymbol.delete(oldest)
+  }
+}
+
+const reconcilePendingExecutions = (
+  pair: string,
+  rawTrades: TradeData[],
+  canScheduleRetry: boolean,
+  refreshStartedAt: number
+) => {
+  const sym = toSymbolKey(pair)
+  const entry = pendingExecutionSyncBySymbol.get(sym)
+  if (!entry) return
+
+  if (entry.expected.size > 0) {
+    const unsynced = getUnsyncedExpectedExecutions(rawTrades, [...entry.expected.values()])
+    if (unsynced.length === 0) {
+      pendingExecutionSyncBySymbol.delete(sym)
+      if (canScheduleRetry) clearPostExecutionRefreshTimer()
+      return
+    }
+    entry.expected = new Map(unsynced.map(item => [item.orderId, item]))
+  } else if (refreshStartedAt >= entry.updatedAt) {
+    pendingExecutionSyncBySymbol.delete(sym)
+    if (canScheduleRetry) clearPostExecutionRefreshTimer()
+    return
+  }
+
+  if (!canScheduleRetry) return
+  // Keep the initial 800ms timer without burning a retry slot if this refresh started before a newer fill
+  if (refreshStartedAt < entry.updatedAt) {
+    if (!postExecutionRefreshTimer) schedulePostExecutionRefresh()
+    return
+  }
+  entry.updatedAt = Date.now()
+  if (entry.retryIndex < EXECUTION_SYNC_RETRY_DELAYS_MS.length) {
+    schedulePostExecutionRefresh(EXECUTION_SYNC_RETRY_DELAYS_MS[entry.retryIndex++]!)
+  } else {
+    pendingExecutionSyncBySymbol.delete(sym)
+  }
+}
+
 const activePair = computed({
   get: () => market.activePair,
   set: (val) => market.setActivePair(val),
@@ -379,6 +640,7 @@ const {
   getPinnedPairs: () => market.pinnedPairs,
   getActivePair: () => activePair.value,
   setActivePair: (pair) => {
+    if (activeView.value === 'settings') return
     activePair.value = pair
   },
 })
@@ -690,7 +952,7 @@ const clearRecentlySoldBlocksForPair = (pair: string, startedAt: number) => {
   }
 }
 
-const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = {}) => {
+const refreshData = async ({ blocking = !hasLoadedData.value, force = true } = {}) => {
   if (!auth.isAuthenticated) return
   const pair = activePair.value
   const scope = auth.storageId
@@ -698,7 +960,7 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
   const requestId = ++refreshRequestId
   const orderSeq = ++ordersRefreshSeq
   if (blocking) loading.value = true
-  void fetchPairVolatility(pair, { force })
+  void fetchPairVolatility(pair, { force: blocking && force })
 
   try {
     const [rawTrades, activeOrders, balances] = await Promise.all([
@@ -721,6 +983,7 @@ const refreshData = async ({ blocking = !hasLoadedData.value, force = false } = 
     }
     hasLoadedData.value = true
     pairDataReadyFor.value = pair
+    reconcilePendingExecutions(pair, rawTrades, true, refreshStartedAt)
   } catch (error) {
     if (requestId !== refreshRequestId) return
     if (isHttpStatusCode(error, 401)) {
@@ -763,13 +1026,18 @@ const loadPortfolioStats = async (force = false) => {
     if (seq !== portfolioRequestSeq) return
 
     const computePairRow = async (pair: string): Promise<PortfolioPairRow> => {
+      const hasPendingSync = pendingExecutionSyncBySymbol.has(toSymbolKey(pair))
       let pairTrades: TradeData[]
-      if (pair === activePair.value && loadedPair.value === pair && !force) {
+      if (pair === activePair.value && loadedPair.value === pair && !force && !hasPendingSync) {
         pairTrades = trades.value
       } else {
-        pairTrades = await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force)
+        const fetchStartedAt = Date.now()
+        pairTrades = await provider.getTradeHistory(pair, CUP_HISTORY_FILTER, force || hasPendingSync)
         if (scope !== auth.storageId) throw new Error('Сеанс изменился')
-        void saveCachedPairTrades(pair, pairTrades, scope)
+        if (pair !== activePair.value) {
+          void saveCachedPairTrades(pair, pairTrades, scope)
+          if (hasPendingSync) reconcilePendingExecutions(pair, pairTrades, false, fetchStartedAt)
+        }
       }
       const latestTradePrice = getLatestTradePrice(pairTrades)
       const tickerPrice = liveTickers[pair.replace('/', '').toUpperCase()]?.price ?? 0
@@ -817,7 +1085,7 @@ const loadPortfolioStats = async (force = false) => {
       portfolioRows.value = pairs.map(p => rowsByPair.get(p)).filter((r): r is PortfolioPairRow => Boolean(r))
     }
 
-    if (seq === portfolioRequestSeq) {
+    if (seq === portfolioRequestSeq && !pairs.some(p => pendingExecutionSyncBySymbol.has(toSymbolKey(p)))) {
       portfolioLoadedKey.value = key
     }
   } catch (error) {
@@ -866,13 +1134,13 @@ const scheduleOrdersRefresh = (delayMs = 350) => {
   }, delayMs)
 }
 
-const schedulePostExecutionRefresh = () => {
+const schedulePostExecutionRefresh = (delayMs = POST_EXECUTION_REFRESH_DELAY_MS) => {
   if (!auth.isAuthenticated) return
-  if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
+  clearPostExecutionRefreshTimer()
   postExecutionRefreshTimer = setTimeout(() => {
     postExecutionRefreshTimer = undefined
-    refreshData({ blocking: false, force: true })
-  }, POST_EXECUTION_REFRESH_DELAY_MS)
+    void refreshData({ blocking: false, force: true })
+  }, delayMs)
 }
 
 const toSellBlock = (block: LadderBuyBlock, blockQty = block.qty): SellBlockContext => ({
@@ -884,6 +1152,7 @@ const toSellBlock = (block: LadderBuyBlock, blockQty = block.qty): SellBlockCont
 const syncOrdersAndTriggersForPair = async (pair: string, switchedMessage: string, blocks: LadderBuyBlock[] = []) => {
   const orderSeq = ++ordersRefreshSeq
   const token = auth.token
+  const fetchStartedAt = Date.now()
   try {
     const [freshOrders, loaded, history] = await Promise.all([
       provider.getOrders(pair),
@@ -899,6 +1168,7 @@ const syncOrdersAndTriggersForPair = async (pair: string, switchedMessage: strin
       trades.value = history
       loadedPair.value = pair
       void saveCachedPairTrades(pair, history, auth.storageId)
+      reconcilePendingExecutions(pair, history, false, fetchStartedAt)
     }
     if (serverTriggers.value.some(rule => rule.pair === pair && rule.status === 'pending' && blocks.some(block =>
       blocksSale(rule, { blockId: block.id, sourceOrderIds: block.sourceOrderIds })))) {
@@ -1050,6 +1320,7 @@ const handleMarketSell = async ({ block, qty }: { block: LadderBuyBlock; qty: nu
     }
 
     markBlockRecentlySold(pair, block.id)
+    markPairExecutionPending(pair, { orderId: provider.lastCreatedOrderId, side: OrderSide.SELL, minQty: fill.qty })
     if (pair === activePair.value) {
       ladderCanvasRef.value?.closeExpandedBlock()
     }
@@ -1519,6 +1790,7 @@ const handleBatchMarketSell = async (blocks: LadderBuyBlock[]) => {
         sold += 1
         if (provider.lastFill.partial) partial++
         markBlockRecentlySold(pair, block.id)
+        markPairExecutionPending(pair, { orderId: provider.lastCreatedOrderId, side: OrderSide.SELL, minQty: provider.lastFill.qty })
       } else {
         failed += 1
         lastErr = provider.lastError || 'Исполнение не подтверждено'
@@ -2174,6 +2446,7 @@ const handleExecuteLimitOrderAtMarket = async (order: OrderData) => {
     if (linkedBlock) {
       markBlockRecentlySold(pair, linkedBlock.id)
     }
+    markPairExecutionPending(pair, { orderId: provider.lastCreatedOrderId, side: liveOrder.type, minQty: fill.qty })
     const actionLabel = liveOrder.type === OrderSide.BUY
       ? (fill.partial ? 'Частично куплено' : 'Куплено')
       : (fill.partial ? 'Частично продано' : 'Продано')
@@ -2189,8 +2462,9 @@ const handleExecuteLimitOrderAtMarket = async (order: OrderData) => {
 
 watch(orderUpdates, (updates) => {
   if (!updates || updates.length === 0) return
-  let hasExecution = false
-  let hasOrderStateChange = false
+  const activeSym = toSymbolKey(activePair.value)
+  let activePairHasExecution = false
+  let activePairHasOrderStateChange = false
   for (const update of updates) {
     if (update.isFilled && shouldNotifyFill(update.orderLinkId)) {
       const sideLabel = update.side === OrderSide.BUY ? 'Покупка исполнена' : 'Продажа исполнена'
@@ -2198,18 +2472,35 @@ watch(orderUpdates, (updates) => {
       showToast('success', `${sideLabel} · ${text}`)
       notifyTradeEvent(`${exchangeName}: ${sideLabel}`, text, 'success')
     }
+    const isActiveSymbol = toSymbolKey(update.symbol) === activeSym
     if (update.isFilled || update.isPartiallyFilled) {
-      hasExecution = true
-    } else if (update.isClosed) {
-      hasOrderStateChange = true
+      const expectedQty = update.filledQty ?? (update.isFilled && update.qty > 0 ? update.qty : undefined)
+      markPairExecutionPending(update.symbol, {
+        orderId: update.orderId,
+        side: update.side,
+        minQty: expectedQty,
+      })
+      if (isActiveSymbol) activePairHasExecution = true
+    } else if (update.isClosed && isActiveSymbol) {
+      activePairHasOrderStateChange = true
     }
   }
-  if (hasExecution) {
+  if (activePairHasExecution) {
     schedulePostExecutionRefresh()
-  } else if (hasOrderStateChange) {
+  } else if (activePairHasOrderStateChange) {
     scheduleOrdersRefresh()
   }
 }, { flush: 'sync' })
+
+let hadPrivateWsOpen = privateStatus.value === 'OPEN'
+watch(privateStatus, (next, prev) => {
+  if (next === 'OPEN') {
+    if (hadPrivateWsOpen && prev !== 'OPEN' && auth.isAuthenticated) {
+      void refreshData({ blocking: false, force: true })
+    }
+    hadPrivateWsOpen = true
+  }
+})
 
 watch(balanceUpdates, (updates) => {
   if (!updates || updates.length === 0) return
@@ -2221,6 +2512,7 @@ watch(balanceUpdates, (updates) => {
 
 watch(() => market.activePair, async (nextPair) => {
   closeQuickBuy()
+  clearPostExecutionRefreshTimer()
   // Clear previous pair's orders, balance & volatility immediately so stale values never contaminate the new pair
   ordersRefreshSeq += 1
   pairDataReadyFor.value = ''
@@ -2295,6 +2587,7 @@ const handleAppResume = (forceRefresh = false) => {
     lastWakeSyncAt = now
     // After suspension/inactivity >= 5s (or browser freeze/bfcache restore), silently refresh orders/trades/balances without touching scale
     void refreshData({ blocking: false })
+    void fetchNightBotState()
     return
   }
 
@@ -2342,15 +2635,22 @@ watch(
     portfolioLoadedKey.value = ''
     portfolioLoading.value = false
     serverTriggers.value = []
+    nightBotState.value = null
+    nightBotRequestSeq += 1
+    stopNightBotPolling()
     ordersStore.setOrders([])
     baseBalance.value = null
     usdtBalance.value = null
+    clearPostExecutionRefreshTimer()
+    pendingExecutionSyncBySymbol.clear()
+    hadPrivateWsOpen = false
     recentlySoldBlockAt.clear()
     closeQuickBuy()
     if (scope) {
       const hadCache = await hydratePairFromCache(activePair.value)
       if (unmounted || !auth.isAuthenticated || auth.storageId !== scope) return
       void refreshData({ blocking: !hadCache })
+      void fetchNightBotState()
       startTriggerPolling()
     } else {
       pairDataReadyFor.value = ''
@@ -2364,6 +2664,10 @@ const handleKeyDown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     if (showQuickBuy.value) {
       closeQuickBuy()
+      return
+    }
+    if (activeView.value === 'settings') {
+      activeView.value = lastNonSettingsView.value
       return
     }
     ladderCanvasRef.value?.handleEscape()
@@ -2409,6 +2713,7 @@ onMounted(async () => {
     const hadCache = await hydratePairFromCache(activePair.value)
     if (unmounted || !auth.isAuthenticated || auth.storageId !== mountScope) return
     void refreshData({ blocking: !hadCache })
+    void fetchNightBotState()
     startTriggerPolling()
   }
 })
@@ -2423,11 +2728,13 @@ onUnmounted(() => {
   window.removeEventListener('pageshow', handlePageShow)
   window.removeEventListener('pagehide', handleAppSuspend)
   window.removeEventListener('keydown', handleKeyDown)
-  if (postExecutionRefreshTimer) clearTimeout(postExecutionRefreshTimer)
+  clearPostExecutionRefreshTimer()
   if (ordersRefreshTimer) clearTimeout(ordersRefreshTimer)
   stopTriggerPolling()
+  stopNightBotPolling()
   for (const timer of notificationTimers.values()) clearTimeout(timer)
   notificationTimers.clear()
+  pendingExecutionSyncBySymbol.clear()
   recentlySoldBlockAt.clear()
 })
 </script>
@@ -2437,6 +2744,40 @@ onUnmounted(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+}
+
+.ui-mode-gear {
+  flex: 0 0 28px;
+  height: var(--ui-control-xs);
+  margin-inline-start: 2px;
+  color: var(--color-text-dim);
+  background: transparent;
+}
+
+.ui-mode-gear:hover {
+  color: var(--color-text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ui-mode-gear.is-active {
+  background: #4f46e5;
+  color: #ffffff;
+}
+
+.ui-mode-gear.is-night-on {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.16);
+}
+
+.gear-night-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: #34d399;
+  box-shadow: 0 0 5px rgba(52, 211, 153, 0.85);
 }
 
 .terminal-header {

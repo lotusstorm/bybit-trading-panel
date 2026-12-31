@@ -39,6 +39,7 @@ export interface LadderTradeLike {
   price: number
   qty: number
   amount?: number
+  feeUsd?: number
   timestamp: number
 }
 
@@ -1550,4 +1551,36 @@ export const validateLimitToMarketConversion = ({
   }
 
   return { ok: true, qty, estimatedUsd }
+}
+
+export interface ExpectedExecutionSync {
+  orderId: string
+  side?: OrderSide
+  minQty?: number
+}
+
+/**
+ * Returns expected order executions that have not yet appeared (or not yet reached
+ * their cumulative filled qty) in fetched trade history, handling exchange execution-list lag.
+ */
+export const getUnsyncedExpectedExecutions = (
+  trades: Pick<LadderTradeLike, 'orderId' | 'qty'>[],
+  expected: ExpectedExecutionSync[]
+): ExpectedExecutionSync[] => {
+  if (expected.length === 0) return []
+  const qtyByOrderId = new Map<string, number>()
+  for (const trade of trades) {
+    if (!trade.orderId) continue
+    const qty = Number.isFinite(trade.qty) && trade.qty > 0 ? trade.qty : 0
+    qtyByOrderId.set(trade.orderId, (qtyByOrderId.get(trade.orderId) ?? 0) + qty)
+  }
+  return expected.filter((item) => {
+    if (!item.orderId) return false
+    const observed = qtyByOrderId.get(item.orderId)
+    if (observed === undefined || observed <= LADDER_QTY_EPSILON) return true
+    if (!(item.minQty && Number.isFinite(item.minQty) && item.minQty > 0)) return false
+    // Spot Buy deducts base-coin fee (~0.1%) from trade.qty; Spot Sell deducts quote-coin fee.
+    const tolerance = item.side === OrderSide.BUY ? 0.99 : 0.999
+    return observed < item.minQty * tolerance
+  })
 }

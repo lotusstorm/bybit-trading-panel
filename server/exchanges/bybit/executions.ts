@@ -42,22 +42,28 @@ export function mapBybitExecutionsToTrades(rawTrades: BybitExecution[], symbol?:
       : t.side === 'Sell'
     const isBaseFee = !isQuoteFee && isFeeInBaseCoin(feeCurrency, symbol)
 
+    const parsedPrice = parseFloat(t.execPrice)
     let qty = rawQty
     let amount = rawValue
+    let feeUsd = 0
 
     if (t.side === 'Buy') {
       if (isQuoteFee) {
         // Positive fee in quote currency (e.g., USDT) increases cost; negative maker rebate reduces cost
         amount = Math.max(0, rawValue + signedFee)
+        feeUsd = signedFee
       } else if (isBaseFee && signedFee !== 0 && signedFee < rawQty) {
         // Standard Bybit spot Buy: base-coin fee deducted from bought qty (or rebate credited); third-party fee tokens (e.g. MNT) leave base qty untouched
         qty = rawQty - signedFee
+        feeUsd = Number.isFinite(parsedPrice) && parsedPrice > 0 ? signedFee * parsedPrice : 0
       }
     } else if (isQuoteFee) {
       // Standard Bybit spot Sell: quote fee deducted from proceeds (negative rebate credited)
       amount = Math.max(0, rawValue - signedFee)
+      feeUsd = signedFee
     } else if (isBaseFee) {
       qty = rawQty + signedFee
+      feeUsd = Number.isFinite(parsedPrice) && parsedPrice > 0 ? signedFee * parsedPrice : 0
     }
 
     return {
@@ -65,9 +71,10 @@ export function mapBybitExecutionsToTrades(rawTrades: BybitExecution[], symbol?:
       orderId: t.orderId,
       orderLinkId: t.orderLinkId || undefined,
       type: t.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
-      price: parseFloat(t.execPrice),
+      price: parsedPrice,
       qty,
       amount,
+      feeUsd: Number.isFinite(feeUsd) ? feeUsd : 0,
       timestamp: parseInt(t.execTime, 10),
     }
   })

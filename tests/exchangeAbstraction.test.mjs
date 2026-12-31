@@ -188,6 +188,7 @@ describe('exchange dependency inversion (ports & adapters)', () => {
       orderStatus: 'Filled',
     })
     assert.equal(quoteMarketFill.qty, 0.001)
+    assert.equal(quoteMarketFill.filledQty, 0.001)
     assert.equal(quoteMarketFill.avgPrice, 50000)
     assert.equal(quoteMarketFill.price, 0)
 
@@ -198,10 +199,12 @@ describe('exchange dependency inversion (ports & adapters)', () => {
       price: '50000',
       qty: '0.02',
       leavesQty: '0.015',
+      cumExecQty: '0.005',
       orderStatus: 'PartiallyFilled',
     })
     assert.equal(active.side, 'SELL')
     assert.equal(active.qty, 0.015)
+    assert.equal(active.filledQty, 0.005)
     assert.equal(active.isActive, true)
     assert.equal(active.isPartiallyFilled, true)
     assert.equal(active.isClosed, false)

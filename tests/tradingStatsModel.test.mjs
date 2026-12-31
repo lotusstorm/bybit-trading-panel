@@ -3,7 +3,7 @@ import { describe, test } from 'bun:test'
 
 import { applyLivePriceToBlocks, buildPriceLadderBlocks } from '../utils/priceLadderModel.ts'
 import { matchTradeHistory } from '../utils/tradeMatchingEngine.ts'
-import { applyLivePriceToStats, buildClosedDealsCsv, buildTradingStats } from '../utils/tradingStatsModel.ts'
+import { applyLivePriceToStats, buildBuyDealsCsv, buildClosedDealsCsv, buildTradingStats } from '../utils/tradingStatsModel.ts'
 
 describe('trading stats model', () => {
   test('computes realized/unrealized PnL, winrate, profit factor, BE, and equity curve', () => {
@@ -158,5 +158,90 @@ describe('trading stats model', () => {
     assert.equal(stats.breakEvenPrice, 0)
     assert.equal(stats.walletReconciliation.status, 'synced')
     assert.ok(Math.abs(stats.walletReconciliation.historyOpenQty - 0.0000003982) < 1e-12)
+  })
+
+  test('computes buy/sell/total paid fees and effective fee rate from explicit feeUsd and cached amount-vs-gross fallback', () => {
+    const now = 20 * 86_400_000 + 12 * 3_600_000
+    const trades = [
+      // Outside 7d window -> must be excluded from window fee totals
+      { id: 'old-buy', orderId: 'ob', type: 'BUY', price: 100, qty: 0.999, amount: 100, timestamp: now - 15 * 86_400_000 },
+      // Cached legacy Buy (no feeUsd): 1000 USDT spent, 0.1% base fee deducted -> qty=9.99 @ 100 -> feeUsd = 1.0
+      { id: 'b1', orderId: 'o1', type: 'BUY', price: 100, qty: 9.99, amount: 1000, timestamp: now - 2 * 86_400_000 },
+      // Cached legacy Sell (no feeUsd): 5 @ 110 = 550 gross, 0.18% quote fee (0.99) -> amount = 549.01
+      { id: 's1', orderId: 'o2', type: 'SELL', price: 110, qty: 5, amount: 549.01, timestamp: now - 86_400_000 },
+      // Explicit feeUsd (including negative maker rebate) overrides fallback
+      { id: 's2', orderId: 'o3', type: 'SELL', price: 120, qty: 2, amount: 240.05, feeUsd: -0.05, timestamp: now - 10_000 },
+    ]
+    const blocks = buildPriceLadderBlocks({ trades, currentPrice: 115 })
+    const stats = buildTradingStats({ trades, blocks, currentPrice: 115, windowDays: 7, now })
+
+    assert.ok(Math.abs(stats.buyFeesUsd - 1.0) < 1e-9)
+    assert.ok(Math.abs(stats.sellFeesUsd - 0.94) < 1e-9) // 0.99 - 0.05
+    assert.ok(Math.abs(stats.totalFeesUsd - 1.94) < 1e-9)
+    const expectedTurnover = 1000 + 549.01 + 240.05
+    assert.ok(Math.abs(stats.totalTurnover - expectedTurnover) < 1e-9)
+    assert.ok(Math.abs(stats.effectiveFeePct - (1.94 / expectedTurnover) * 100) < 1e-9)
+
+    // Equity curve tracks cumulative fees up to each closed sell; daily bars track daily buy+sell fees
+    assert.equal(stats.equityCurve.length, 2)
+    assert.ok(Math.abs(stats.equityCurve[0].cumulativeFeeUsd - 1.99) < 1e-9) // b1 (1.0) + s1 (0.99)
+    assert.ok(Math.abs(stats.equityCurve[1].cumulativeFeeUsd - 1.94) < 1e-9) // + s2 (-0.05 rebate)
+    assert.equal(stats.dailyPnlBars.length, 2)
+    assert.ok(Math.abs(stats.dailyPnlBars[0].feeUsd - 0.99) < 1e-9) // s1 day
+    assert.ok(Math.abs(stats.dailyPnlBars[1].feeUsd - (-0.05)) < 1e-9) // s2 day
+
+    // Live-price overlay preserves fee totals cleanly
+    const liveStats = applyLivePriceToStats(stats, blocks, 125)
+    assert.equal(liveStats.totalFeesUsd, stats.totalFeesUsd)
+    assert.equal(liveStats.effectiveFeePct, stats.effectiveFeePct)
+    assert.equal(liveStats.allBuyDeals, stats.allBuyDeals)
+  })
+
+  test('groups partial buy fills by orderId, tracks open/partial/closed status ignoring dust, and exports buy CSV', () => {
+    const now = 20 * 86_400_000
+    const trades = [
+      // Outside 7d window -> excluded from allBuyDeals
+      { id: 'old', orderId: 'o0', type: 'BUY', price: 90, qty: 1, amount: 90, timestamp: now - 10 * 86_400_000 },
+      // Two partial fills of the same bot buy order -> merged into 1 row, partially sold (50% left)
+      { id: 'b1a', orderId: 'o1', orderLinkId: 'tb_abc123', type: 'BUY', price: 100, qty: 1, amount: 100.1, feeUsd: 0.1, timestamp: now - 3 * 86_400_000 },
+      { id: 'b1b', orderId: 'o1', orderLinkId: 'tb_abc123', type: 'BUY', price: 102, qty: 1, amount: 102.1, feeUsd: 0.1, timestamp: now - 3 * 86_400_000 + 500 },
+      // Fully sold buy leaving unsellable dust (< $0.05 & < 1%) -> status must be 'closed'
+      { id: 'b2', orderId: 'o2', type: 'BUY', price: 110, qty: 1.0001, amount: 110.011, timestamp: now - 2 * 86_400_000 },
+      // Still 100% open buy (above sell prices)
+      { id: 'b3', orderId: 'o3', type: 'BUY', price: 125, qty: 2, amount: 250, timestamp: now - 1 * 86_400_000 },
+      // Sell 1 from o2 (grid matches nearest below 120 -> o2, leaving 0.0001 dust = $0.011)
+      { id: 's1', orderId: 'os1', type: 'SELL', price: 120, qty: 1, amount: 120, timestamp: now - 12 * 3_600_000 },
+      // Sell 1 linked directly to o1 (leaving 1 of 2 remaining -> status 'partial')
+      { id: 's2', orderId: 'os2', orderLinkId: 'blk_o1_xyz123456', type: 'SELL', price: 115, qty: 1, amount: 115, timestamp: now - 6 * 3_600_000 },
+    ]
+    const matched = matchTradeHistory({ trades, method: 'grid' })
+    const blocks = buildPriceLadderBlocks({ trades, currentPrice: 115, prematchedOpenLots: matched.openLots })
+    const stats = buildTradingStats({ trades, blocks, currentPrice: 115, windowDays: 7, now, prematched: matched })
+
+    // Sorted newest first: o3 (open), o2 (closed despite 0.0001 dust), o1 (merged partial bot buy)
+    assert.equal(stats.allBuyDeals.length, 3)
+    assert.equal(stats.allBuyDeals[0].id, 'order-o3')
+    assert.equal(stats.allBuyDeals[0].status, 'open')
+    assert.equal(stats.allBuyDeals[0].remainingQty, 2)
+
+    assert.equal(stats.allBuyDeals[1].id, 'order-o2')
+    assert.equal(stats.allBuyDeals[1].status, 'closed')
+    assert.equal(stats.allBuyDeals[1].remainingQty, 0)
+
+    assert.equal(stats.allBuyDeals[2].id, 'order-o1')
+    assert.equal(stats.allBuyDeals[2].status, 'partial')
+    assert.equal(stats.allBuyDeals[2].qty, 2)
+    assert.equal(stats.allBuyDeals[2].price, 101)
+    assert.ok(Math.abs(stats.allBuyDeals[2].cost - 202.2) < 1e-9)
+    assert.ok(Math.abs(stats.allBuyDeals[2].feeUsd - 0.2) < 1e-9)
+    assert.equal(stats.allBuyDeals[2].remainingQty, 1)
+    assert.equal(stats.allBuyDeals[2].buyOrigin, 'bot')
+
+    const csv = buildBuyDealsCsv(stats.allBuyDeals, 'ETH/USDT')
+    assert.ok(csv.startsWith('\uFEFFPair,TimestampUTC,BuyPrice,Qty,CostUSDT,FeeUSDT,RemainingQty,Status,Origin'))
+    assert.ok(csv.includes('101.000000,2.000000,202.2000,0.2000,1.000000,partial,bot'))
+
+    const formulaCsv = buildBuyDealsCsv([stats.allBuyDeals[0]], '=CMD()')
+    assert.ok(formulaCsv.includes("'=CMD()"))
   })
 })

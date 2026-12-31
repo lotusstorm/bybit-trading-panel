@@ -80,6 +80,7 @@ export const mapBybitOrderPayload = (raw: BybitOrderPayload): OrderStreamUpdate 
     side: raw.side === 'Buy' ? OrderSide.BUY : OrderSide.SELL,
     price: parsedPrice > 0 ? parsedPrice : Number(raw.triggerPrice) || 0,
     qty,
+    filledQty: Number.isFinite(cumExec) && cumExec > 0 ? cumExec : undefined,
     avgPrice: Number.isFinite(avgPrice) && avgPrice > 0 ? avgPrice : undefined,
     status: raw.orderStatus,
     isActive: ACTIVE_STATUSES.has(raw.orderStatus),

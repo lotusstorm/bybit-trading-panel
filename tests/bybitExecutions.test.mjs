@@ -31,6 +31,7 @@ describe('bybit executions mapping and cache merge', () => {
     assert.equal(trades.length, 1)
     assert.equal(trades[0].qty, 99.9)
     assert.equal(trades[0].amount, 200)
+    assert.ok(Math.abs((trades[0].feeUsd ?? 0) - 0.2) < 1e-9)
     assert.equal(trades[0].orderLinkId, 'blk_123_abc')
   })
 
@@ -62,8 +63,10 @@ describe('bybit executions mapping and cache merge', () => {
 
     assert.equal(trades[0].qty, 2)
     assert.equal(trades[0].amount, 200.2)
+    assert.equal(trades[0].feeUsd, 0.2)
     assert.equal(trades[1].qty, 2)
     assert.ok(Math.abs(trades[1].amount - 219.78) < 1e-9)
+    assert.equal(trades[1].feeUsd, 0.22)
   })
 
   test('deduplicates executions by execId and drops entries older than cutoff', () => {
@@ -214,8 +217,10 @@ describe('bybit executions mapping and cache merge', () => {
     // MNT fee must NOT be subtracted from 0.01 BTC
     assert.equal(trades[0].qty, 0.01)
     assert.equal(trades[0].amount, 500)
+    assert.equal(trades[0].feeUsd, 0)
     // Negative maker rebate credits +0.05 USDT to sell proceeds
     assert.ok(Math.abs(trades[1].amount - 510.05) < 1e-9)
+    assert.equal(trades[1].feeUsd, -0.05)
   })
 
   test('in-flight getCachedTradeHistory preserves mid-flight invalidateTradeHistoryCache so new fills are never hidden for 3m', async () => {
